@@ -21,6 +21,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paramiko  # noqa: E402
 
+IGP_COMMAND_MAX_BYTES = 8 * 1024 * 1024
+
 from frr_interface_capture import (  # noqa: E402
     BATCH_DEADLINE_SECS,
     COMMAND_DEADLINE_SECS,
@@ -125,7 +127,9 @@ def main():
         }
 
         commands = {}
-        version_result = execute_command(client, "version", VERSION_COMMAND, remaining_budget)
+        version_result = execute_command(
+            client, "version", VERSION_COMMAND, remaining_budget, IGP_COMMAND_MAX_BYTES
+        )
         commands["version"] = version_result
         if version_result["outcome"] != "complete" or not version_result.get("output"):
             raise ValueError("mandatory FRR version/release identity capture failed")
@@ -142,7 +146,9 @@ def main():
                     "protocol family was not applicable in the approved acquisition plan",
                 )
                 continue
-            commands[family] = execute_command(client, family, command, remaining_budget)
+            commands[family] = execute_command(
+                client, family, command, remaining_budget, IGP_COMMAND_MAX_BYTES
+            )
 
         batch_completed_at_ns = time.time_ns()
         print(

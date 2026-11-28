@@ -1589,7 +1589,7 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     parsers: vec!["native_rust_json".into()],
                     scope_notes: vec![
                         "OSPFv2 neighbor and LSDB evidence normalized as protocol-specific operational state".into(),
-                        "fixture-qualified synthetic control only; live acquisition and topology authority remain unqualified".into(),
+                        "fixture-qualified synthetic control only; this IGP feature is not release-qualified and live acquisition/topology authority remain unqualified".into(),
                         "2-Way, Full and other FRR states are preserved rather than collapsed into generic health".into(),
                     ],
                     requires: vec![],
@@ -1599,14 +1599,17 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                         ApplicabilityEvidence {
                             kind: "vendor_document".into(),
                             source: "FRRouting ospfd vtysh JSON neighbor/database implementation contract".into(),
-                            revision: None,
+                            revision: Some(
+                                "frr-10.6.1 commit 71da51baee6fb2a02b24262defc46591c86e8a81"
+                                    .into(),
+                            ),
                             scope: Some("platform=frr namespace=default feature=ospf.frr_json".into()),
                             claim: SupportState::Unknown,
                         },
                         ApplicabilityEvidence {
                             kind: "internal_test".into(),
                             source: "tests/fixtures/igp synthetic control corpus".into(),
-                            revision: Some("frr_igp_operational_synthetic_control_v1".into()),
+                            revision: Some("frr_igp_operational_synthetic_control_v2".into()),
                             scope: Some("normalization only; not genuine operational evidence".into()),
                             claim: SupportState::Unknown,
                         },
@@ -1634,7 +1637,7 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     parsers: vec!["native_rust_json".into()],
                     scope_notes: vec![
                         "IS-IS neighbor and LSP evidence normalized as protocol-specific operational state".into(),
-                        "fixture-qualified synthetic control only; live acquisition and topology authority remain unqualified".into(),
+                        "fixture-qualified synthetic control only; this IGP feature is not release-qualified and live acquisition/topology authority remain unqualified".into(),
                         "dynamic-hostname adjacency labels are not reclassified as system identifiers".into(),
                     ],
                     requires: vec![],
@@ -1644,14 +1647,17 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                         ApplicabilityEvidence {
                             kind: "vendor_document".into(),
                             source: "FRRouting isisd vtysh JSON neighbor/database implementation contract".into(),
-                            revision: None,
+                            revision: Some(
+                                "frr-10.6.1 commit 71da51baee6fb2a02b24262defc46591c86e8a81"
+                                    .into(),
+                            ),
                             scope: Some("platform=frr namespace=default feature=isis.frr_json".into()),
                             claim: SupportState::Unknown,
                         },
                         ApplicabilityEvidence {
                             kind: "internal_test".into(),
                             source: "tests/fixtures/igp synthetic control corpus".into(),
-                            revision: Some("frr_igp_operational_synthetic_control_v1".into()),
+                            revision: Some("frr_igp_operational_synthetic_control_v2".into()),
                             scope: Some("normalization only; not genuine operational evidence".into()),
                             claim: SupportState::Unknown,
                         },

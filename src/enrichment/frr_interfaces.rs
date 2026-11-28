@@ -5,6 +5,10 @@
 //! interface observation through the offline normalizer registry, and persists
 //! bounded shadow evidence. It performs no device writes and no authoritative
 //! graph projection.
+pub use crate::acquisition_envelope::{
+    RawAcquisitionBatchEnvelope, RawCommandCaptureEnvelope, VerifiedHostKey,
+    rfc3339_precision_tolerance_ns, sha256_text, validate_timing_pair,
+};
 use crate::{
     config::TargetConfig,
     credentials::ResolvedCredential,
@@ -294,12 +298,6 @@ pub(crate) async fn run_capture_helper_bounded(
         stdout_bytes: stdout.total_bytes,
         stderr_bytes: stderr.total_bytes,
     })
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct VerifiedHostKey {
-    pub algorithm: String,
-    pub sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -712,48 +710,6 @@ fn classify_interpretation(output: &NormalizationOutput) -> (&'static str, bool,
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RawCommandCaptureEnvelope {
-    pub command_key: String,
-    pub command: String,
-    pub outcome: String,
-    #[serde(default)]
-    pub started_at: Option<String>,
-    #[serde(default)]
-    pub completed_at: Option<String>,
-    #[serde(default)]
-    pub started_at_ns: Option<i64>,
-    #[serde(default)]
-    pub completed_at_ns: Option<i64>,
-    #[serde(default)]
-    pub output: Option<String>,
-    #[serde(default)]
-    pub output_bytes: Option<usize>,
-    #[serde(default)]
-    pub output_sha256: Option<String>,
-    #[serde(default)]
-    pub detail: Option<String>,
-    #[serde(default)]
-    pub stderr_bytes: Option<usize>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RawAcquisitionBatchEnvelope {
-    pub started_at: String,
-    pub started_at_ns: i64,
-    pub completed_at: String,
-    pub completed_at_ns: i64,
-    pub deadline_seconds: u64,
-    pub atomic_snapshot: bool,
-    /// Feature families admitted by the approved Rust acquisition plan and
-    /// passed to the fixed helper. `version` is mandatory identity evidence
-    /// and is not a feature family. Missing/empty is not executable evidence.
-    #[serde(default)]
-    pub approved_families: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RawCaptureEnvelope {
     pub host: String,
     pub port: u16,
@@ -797,10 +753,6 @@ fn interface_identity_evidence(
     InterfaceIdentityEvidence { by_native_name }
 }
 
-fn sha256_text(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
-}
-
 fn expected_family_command(key: &str) -> &'static str {
     match key {
         "version" => FRR_VERSION_COMMAND,
@@ -812,117 +764,14 @@ fn expected_family_command(key: &str) -> &'static str {
     }
 }
 
-fn rfc3339_precision_tolerance_ns(value: &str) -> Option<i64> {
-    let time_part = value.split_once('T').map(|(_, time)| time).unwrap_or(value);
-    let zone_start = time_part
-        .find('Z')
-        .or_else(|| time_part.find('+'))
-        .or_else(|| time_part.rfind('-'))
-        .unwrap_or(time_part.len());
-    let local_time = &time_part[..zone_start];
-    let fraction_digits = local_time
-        .rsplit_once('.')
-        .map(|(_, fraction)| fraction.len())
-        .unwrap_or(0);
-    if fraction_digits == 0 {
-        return Some(1_000_000_000);
-    }
-    let zeros = fraction_digits.min(9) as u32;
-    Some(10i64.pow(9_u32.saturating_sub(zeros)))
-}
-
-fn validate_timing_pair(
-    label: &str,
-    started_at: Option<&str>,
-    completed_at: Option<&str>,
-    started_at_ns: Option<i64>,
-    completed_at_ns: Option<i64>,
-) -> Result<(i64, i64)> {
-    let (Some(started_text), Some(completed_text), Some(started_ns), Some(completed_ns)) =
-        (started_at, completed_at, started_at_ns, completed_at_ns)
-    else {
-        bail!("{label} lacks execution timing evidence")
-    };
-    let started_time = crate::semantic_evidence::parse_time(started_text)
-        .ok_or_else(|| anyhow::anyhow!("{label} start timestamp is not RFC-3339"))?;
-    let completed_time = crate::semantic_evidence::parse_time(completed_text)
-        .ok_or_else(|| anyhow::anyhow!("{label} completion timestamp is not RFC-3339"))?;
-    let parsed_started_ns = started_time.timestamp_nanos_opt().ok_or_else(|| {
-        anyhow::anyhow!("{label} start timestamp is outside the representable range")
-    })?;
-    let parsed_completed_ns = completed_time.timestamp_nanos_opt().ok_or_else(|| {
-        anyhow::anyhow!("{label} completion timestamp is outside the representable range")
-    })?;
-    let started_tolerance = rfc3339_precision_tolerance_ns(started_text)
-        .ok_or_else(|| anyhow::anyhow!("{label} start timestamp precision is invalid"))?;
-    let completed_tolerance = rfc3339_precision_tolerance_ns(completed_text)
-        .ok_or_else(|| anyhow::anyhow!("{label} completion timestamp precision is invalid"))?;
-    if (parsed_started_ns - started_ns).abs() > started_tolerance
-        || (parsed_completed_ns - completed_ns).abs() > completed_tolerance
-    {
-        bail!("{label} RFC-3339 and epoch-nanosecond timing evidence disagree")
-    }
-    if started_ns > completed_ns {
-        bail!("{label} command start is after its completion")
-    }
-    Ok((started_ns, completed_ns))
-}
-
 fn validate_command_capture(raw: &RawCaptureEnvelope, key: &str) -> Result<()> {
-    let command = raw
-        .command(key)
-        .ok_or_else(|| anyhow::anyhow!("frr capture envelope is missing command slot {key}"))?;
-    if command.command_key != key || command.command != expected_family_command(key) {
-        bail!("frr interface capture envelope identity/contract mismatch")
-    }
-    let valid_outcome = matches!(
-        command.outcome.as_str(),
-        "complete" | "failed" | "timed_out" | "unsupported" | "truncated" | "not_attempted"
-    );
-    if !valid_outcome {
-        bail!("frr capture envelope command {key} has an unknown execution outcome")
-    }
-    validate_timing_pair(
-        &format!("frr capture envelope command {key}"),
-        command.started_at.as_deref(),
-        command.completed_at.as_deref(),
-        command.started_at_ns,
-        command.completed_at_ns,
-    )?;
-    if let Some(output) = command.output.as_ref() {
-        if output.len() > 4 * 1024 * 1024 {
-            bail!("frr interface capture exceeds helper bounds")
-        }
-        if command.output_bytes != Some(output.len())
-            || command.output_sha256.as_deref() != Some(sha256_text(output).as_str())
-        {
-            bail!("frr capture envelope command {key} output digest/count mismatch")
-        }
-    } else if command.output_bytes.is_some() || command.output_sha256.is_some() {
-        bail!("frr capture envelope command {key} has output metadata without output bytes")
-    }
-    match command.outcome.as_str() {
-        "complete" if command.output.is_none() => {
-            bail!("frr capture envelope command {key} is missing successful output")
-        }
-        "unsupported" | "not_attempted" if command.output.is_some() => {
-            bail!(
-                "frr capture envelope command {key} cannot carry output for its execution outcome"
-            )
-        }
-        "failed" | "timed_out"
-            if command
-                .output
-                .as_ref()
-                .is_some_and(|output| output.is_empty()) =>
-        {
-            bail!(
-                "frr capture envelope command {key} represents a failed capture through synthesized empty output"
-            )
-        }
-        _ => {}
-    }
-    Ok(())
+    crate::acquisition_envelope::validate_command_capture(
+        &raw.commands,
+        key,
+        expected_family_command(key),
+        "frr capture",
+        4 * 1024 * 1024,
+    )
 }
 
 fn validate_capture_envelope(raw: &RawCaptureEnvelope, address: &str) -> Result<()> {
@@ -4298,6 +4147,7 @@ mod tests {
                 completed_at: "2026-11-27T00:00:06.000Z".into(),
                 completed_at_ns: TEST_BATCH_STARTED_NS + 6_000_000_000,
                 deadline_seconds: 40,
+                command_deadline_seconds: None,
                 atomic_snapshot: false,
                 approved_families: vec![
                     "interfaces".into(),

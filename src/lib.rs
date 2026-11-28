@@ -1,5 +1,6 @@
 #![recursion_limit = "512"]
 
+pub mod acquisition_envelope;
 pub mod ai_provider;
 pub mod api;
 pub mod archive;

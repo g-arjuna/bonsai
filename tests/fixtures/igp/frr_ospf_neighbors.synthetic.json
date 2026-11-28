@@ -11,11 +11,13 @@
           "converged": "Full",
           "role": "DR",
           "nbrPriority": 1,
-          "deadTimeMsecs": 40000,
-          "helloTimerMsecs": 10000,
           "upTimeInMsec": 63000,
           "cost": 10,
-          "networkType": "broadcast"
+          "networkType": "broadcast",
+          "routerDeadIntervalTimerDueMsec": 40000,
+          "localIfaceAddress": "10.0.0.2",
+          "stateChangeCounter": 1,
+          "lsaRetransmissions": 0
         }
       ],
       "192.0.2.3": [
@@ -27,11 +29,13 @@
           "converged": "2-Way",
           "role": "DROther",
           "nbrPriority": 1,
-          "deadTimeMsecs": 40000,
-          "helloTimerMsecs": 10000,
           "upTimeInMsec": 62000,
           "cost": 10,
-          "networkType": "broadcast"
+          "networkType": "broadcast",
+          "routerDeadIntervalTimerDueMsec": 40000,
+          "localIfaceAddress": "10.0.0.1",
+          "stateChangeCounter": 1,
+          "lsaRetransmissions": 0
         }
       ]
     }

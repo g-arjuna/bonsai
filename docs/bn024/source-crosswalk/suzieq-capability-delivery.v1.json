@@ -7090,8 +7090,8 @@
           "production collection wiring and durable lifecycle projection",
           "OSPF interface cost/network-type/hello-interval correlation",
           "adjacency uptime acquisition correlation",
-          "duplicate router-ID conflict handling",
-          "operator/API assertion workflow"
+          "operator/API assertion workflow",
+          "operational duplicate/conflicting adjacency reconciliation beyond normalized evidence flags"
         ],
         "beyond_upstream": [],
         "implementation_state": "partially_implemented",
@@ -9068,9 +9068,9 @@
         "implementation_source_locations": [
           "src/igp.rs",
           "scripts/frr_igp_capture.py",
-          "tests/fixtures/igp/frr_ospf_neighbors.synthetic.json",
-          "tests/fixtures/igp/frr_ospf_lsdb.synthetic.json",
-          "tests/test_frr_igp_capture.py"
+          "tests/test_frr_igp_capture.py",
+          "tests/fixtures/igp/frr_isis_neighbors.synthetic.json",
+          "tests/fixtures/igp/frr_isis_lsdb.synthetic.json"
         ],
         "actual_qualification_evidence": [
           "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"
@@ -9133,9 +9133,12 @@
         "implementation_source_locations": [
           "src/igp.rs",
           "scripts/frr_igp_capture.py",
+          "tests/test_frr_igp_capture.py",
           "tests/fixtures/igp/frr_ospf_neighbors.synthetic.json",
           "tests/fixtures/igp/frr_ospf_lsdb.synthetic.json",
-          "tests/test_frr_igp_capture.py"
+          "tests/fixtures/igp/frr_isis_neighbors.synthetic.json",
+          "tests/fixtures/igp/frr_isis_lsdb.synthetic.json",
+          "tests/fixtures/igp/MANIFEST.md"
         ],
         "actual_qualification_evidence": [
           "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"

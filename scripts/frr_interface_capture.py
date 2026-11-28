@@ -58,16 +58,22 @@ def read_bounded(stream):
     return data.decode("utf-8", errors="strict")
 
 
-def _append_bounded(retained, chunk, total):
+def _append_bounded(retained, chunk, total, max_bytes=MAX_BYTES):
     total += len(chunk)
-    if len(retained) <= MAX_BYTES:
-        remaining = (MAX_BYTES + 1) - len(retained)
+    if len(retained) <= max_bytes:
+        remaining = (max_bytes + 1) - len(retained)
         if remaining > 0:
             retained.extend(chunk[:remaining])
     return total
 
 
-def run_command(client, command, timeout_seconds=COMMAND_DEADLINE_SECS):
+def _byte_bound_message(max_bytes):
+    if max_bytes == MAX_BYTES:
+        return "frr capture exceeds 4 MiB"
+    return f"frr capture exceeds {max_bytes} bytes"
+
+
+def run_command(client, command, timeout_seconds=COMMAND_DEADLINE_SECS, max_bytes=MAX_BYTES):
     """Run one fixed command while draining stdout and stderr independently.
 
     Both streams share the SSH channel window, so neither may starve the other.
@@ -99,10 +105,12 @@ def run_command(client, command, timeout_seconds=COMMAND_DEADLINE_SECS):
         # evaluation (and vice versa).
         if channel.recv_ready():
             progressed = True
-            out_total = _append_bounded(out, channel.recv(65536), out_total)
-            if out_total > MAX_BYTES:
+            out_total = _append_bounded(out, channel.recv(65536), out_total, max_bytes)
+            if out_total > max_bytes:
                 channel.close()
-                raise CommandFailure("truncated", "frr capture exceeds 4 MiB", err_total)
+                raise CommandFailure(
+                    "truncated", _byte_bound_message(max_bytes), err_total
+                )
             if time.monotonic() > deadline:
                 channel.close()
                 raise CommandFailure(
@@ -112,10 +120,12 @@ def run_command(client, command, timeout_seconds=COMMAND_DEADLINE_SECS):
                 )
         if channel.recv_stderr_ready():
             progressed = True
-            err_total = _append_bounded(err, channel.recv_stderr(65536), err_total)
-            if err_total > MAX_BYTES:
+            err_total = _append_bounded(err, channel.recv_stderr(65536), err_total, max_bytes)
+            if err_total > max_bytes:
                 channel.close()
-                raise CommandFailure("truncated", "frr capture exceeds 4 MiB", err_total)
+                raise CommandFailure(
+                    "truncated", _byte_bound_message(max_bytes), err_total
+                )
 
         if channel.exit_status_ready():
             exit_status_ready = True
@@ -177,7 +187,7 @@ def command_result(command_key, command, outcome, started_at, completed_at, star
     return result
 
 
-def execute_command(client, command_key, command, remaining_budget):
+def execute_command(client, command_key, command, remaining_budget, max_bytes=MAX_BYTES):
     started_at = rfc3339_now()
     started_at_ns = time.time_ns()
     if remaining_budget() <= 0.25:
@@ -193,7 +203,9 @@ def execute_command(client, command_key, command, remaining_budget):
             detail="acquisition batch deadline budget exhausted",
         )
     try:
-        output = run_command(client, command, min(COMMAND_DEADLINE_SECS, remaining_budget()))
+        output = run_command(
+            client, command, min(COMMAND_DEADLINE_SECS, remaining_budget()), max_bytes
+        )
         completed_at_ns = time.time_ns()
         return command_result(
             command_key,

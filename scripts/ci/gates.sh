@@ -235,6 +235,11 @@ gate_l2() {
   require_test_files l2 $L2_INTEGRATION_TESTS
   echo "L2: $(echo "$L2_INTEGRATION_TESTS" | wc -w) integration targets + bonsai lib + rbmp crates"
 
+  # Focused IGP evidence-boundary regressions, then the complete library
+  # suite. The focused target is explicit so parser/admission acceptance is
+  # never only implicit in a broad test count.
+  cargo test -p bonsai --lib --profile "$PROFILE" --offline igp::tests
+
   # Library unit tests (371 tests at BN-022 baseline).
   cargo test -p bonsai --lib --profile "$PROFILE" --offline
 
@@ -312,6 +317,7 @@ gate_l3() {
   cargo test -p bonsai --profile "$PROFILE" --offline "${args[@]}"
 
   # Python suites. Root tests/ = bonsai unit tests; python/tests = SDK suite.
+  PYTHONPATH=.:python "$PY" -m pytest tests/test_frr_igp_capture.py -q
   PYTHONPATH=.:python "$PY" -m pytest tests/ -q
   (cd python && PYTHONPATH=. "$PY" -m pytest tests/ -q)
   echo "L3: OK"
