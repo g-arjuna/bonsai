@@ -1,0 +1,64 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --profile ci --lib igp -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-operational)
+    Finished `ci` profile [optimized] target(s) in 4m 33s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 30 tests
+test igp::tests::empty_shapes_distinguish_positive_empty_from_inactive_protocol_scope ... ok
+test igp::tests::duplicate_json_keys_are_rejected_before_normalization ... ok
+test igp::tests::exact_duplicate_and_conflicting_advertisements_are_explicit ... ok
+test igp::tests::invalid_lsa_records_are_not_positive_empty_population ... ok
+test igp::tests::genuine_frr_summary_shape_preserves_hex_sequence_and_route_prefix ... ok
+test enrichment::igp::tests::igp_feature_admission_is_not_inherited_from_interface_artifact_alone ... ok
+test igp::tests::capture_envelope_preserves_command_times_and_rejects_digest_mismatch ... ok
+test igp::tests::frr_source_shape_control_preserves_typed_links_and_canonical_prefixes ... ok
+test igp::tests::isis_neighbor_identity_is_not_reclassified_as_system_id ... ok
+test igp::tests::isis_lsdb_preserves_level_sequence_metric_prefix_and_extensions ... ok
+test igp::tests::malformed_and_deep_json_are_rejected_without_panic ... ok
+test igp::tests::normalization_scaling_measurements ... ignored, measurement-only regression; run explicitly for performance evidence
+test igp::tests::extension_budget_omissions_propagate_to_coverage ... ok
+test igp::tests::malformed_populations_are_not_positive_empty ... ok
+test igp::tests::live_envelope_admission_requires_source_command_and_version_identity ... ok
+test igp::tests::ospf_lsdb_preserves_advertised_links_and_boundary ... ok
+test igp::tests::ospf_neighbors_preserve_two_way_and_full_states ... ok
+test igp::tests::timers_prefixes_and_advertisement_lifecycle_keep_narrow_semantics ... ok
+test igp_topology::tests::all_conflicting_advertisements_cannot_establish_current_topology ... ok
+test igp_topology::tests::advertisement_lifetime_is_evaluated_at_analysis_time ... ok
+test igp::tests::vrf_and_isis_instance_identity_remain_distinct ... ok
+test igp_topology::tests::isis_pseudonodes_levels_fragments_and_expired_lsp_are_distinct ... ok
+test igp_topology::tests::logical_edge_identity_is_stable_across_metric_change_but_unresolved_parallel_evidence_is_not_collapsed ... ok
+test igp_topology::tests::logical_topology_scaling_measurements ... ignored, measurement-only topology scaling evidence; run explicitly
+test igp_topology::tests::partial_input_contract_prevents_definitive_complete_topology ... ok
+test igp::tests::synthetic_fixture_files_parse_with_explicit_control_provenance ... ok
+test igp_topology::tests::scoped_vertex_identity_differs_across_independent_scopes ... ok
+test igp_topology::tests::ospf_transit_network_is_a_vertex_not_pairwise_physical_links ... ok
+test igp_topology::tests::vertex_edge_prefix_and_evidence_reference_bounds_are_explicit ... ok
+test igp_topology::tests::logical_topology_large_input_terminates_at_explicit_resource_bounds ... ok
+
+test result: ok. 28 passed; 0 failed; 2 ignored; 0 measured; 903 filtered out; finished in 0.58s
+
+	Command being timed: "scripts/ci/build-lane.sh --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 cargo test -p bonsai --profile ci --lib igp -- --nocapture"
+	User time (seconds): 1226.97
+	System time (seconds): 21.86
+	Percent of CPU this job got: 446%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 4:39.89
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 6216888
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 3
+	Minor (reclaiming a frame) page faults: 4973325
+	Voluntary context switches: 2681
+	Involuntary context switches: 470414
+	Swaps: 0
+	File system inputs: 1200
+	File system outputs: 5090536
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
