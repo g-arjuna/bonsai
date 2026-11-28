@@ -1,0 +1,69 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib igp --profile ci --offline -- --nocapture
+    Finished `ci` profile [optimized] target(s) in 0.48s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 55 tests
+test igp::tests::duplicate_json_keys_are_rejected_before_normalization ... ok
+test igp::tests::empty_shapes_distinguish_positive_empty_from_inactive_protocol_scope ... ok
+test enrichment::igp::tests::igp_feature_admission_is_not_inherited_from_interface_artifact_alone ... ok
+test igp::tests::exact_duplicate_and_conflicting_advertisements_are_explicit ... ok
+test igp::tests::frr_source_shape_control_preserves_typed_links_and_canonical_prefixes ... ok
+test igp::tests::isis_lsdb_preserves_level_sequence_metric_prefix_and_extensions ... ok
+test igp::tests::isis_multi_topology_name_conflicts_and_numeric_bounds_remain_unresolved ... ok
+test igp::tests::invalid_lsa_records_are_not_positive_empty_population ... ok
+test igp::tests::genuine_frr_summary_shape_preserves_hex_sequence_and_route_prefix ... ok
+test igp::tests::normalization_scaling_measurements ... ignored, measurement-only regression; run explicitly for performance evidence
+test igp::tests::malformed_and_deep_json_are_rejected_without_panic ... ok
+test igp::tests::isis_neighbor_identity_is_not_reclassified_as_system_id ... ok
+test igp::tests::capture_envelope_preserves_command_times_and_rejects_digest_mismatch ... ok
+test igp::tests::isis_prefix_validation_enforces_declared_address_family_and_canonical_form ... ok
+test igp::tests::ospf_neighbors_preserve_two_way_and_full_states ... ok
+test igp::tests::extension_budget_omissions_propagate_to_coverage ... ok
+test igp::tests::ospfv3_link_lsas_on_distinct_interfaces_have_distinct_lsdb_identities ... ok
+test igp::tests::ospf_lsdb_preserves_advertised_links_and_boundary ... ok
+test igp::tests::live_envelope_admission_requires_source_command_and_version_identity ... ok
+test igp::tests::malformed_populations_are_not_positive_empty ... ok
+test igp::tests::ospfv3_neighbor_interface_key_contradiction_is_not_positive_evidence ... ok
+test igp::tests::ospfv3_lsdb_rejects_noncanonical_ipv6_reachability_without_positive_empty ... ok
+test igp::tests::ospfv3_neighbors_preserve_link_local_identity_without_inventing_instance_id ... ok
+test igp_spf::tests::accumulated_cost_overflow_is_explicitly_excluded ... ok
+test igp_spf::tests::duplicate_vertex_or_edge_identity_is_rejected_as_malformed_input ... ok
+test igp::tests::ospfv3_neighbor_rejects_malformed_non_link_local_and_overlapping_addresses ... ok
+test igp::tests::ospfv3_lsdb_preserves_ipv6_scopes_interface_ids_and_reachability_separation ... ok
+test igp_spf::tests::exact_return_limit_is_not_confused_with_population_truncation ... ok
+test igp_spf::tests::missing_metric_is_not_substituted_and_does_not_prove_unreachability ... ok
+test igp_spf::tests::parallel_links_remain_distinct_equal_cost_alternatives ... ok
+test igp_spf::tests::incomplete_topology_cannot_establish_definitive_absence ... ok
+test igp::tests::timers_prefixes_and_advertisement_lifecycle_keep_narrow_semantics ... ok
+test igp_spf::tests::path_enumeration_bound_is_explicit_and_deterministic ... ok
+test igp_spf::tests::repeated_evidence_references_are_not_counted_as_repeat_omissions ... ok
+test igp_spf::tests::relaxation_bound_makes_discovered_distance_and_ecmp_population_provisional ... ok
+test igp::tests::synthetic_fixture_files_parse_with_explicit_control_provenance ... ok
+test igp_spf::tests::unresolved_or_missing_endpoint_edges_do_not_participate_in_definitive_spf ... ok
+test igp_spf::tests::unresolved_source_or_destination_is_preserved ... ok
+test igp_spf::tests::zero_cost_cycles_terminate_without_revisiting_vertices ... ok
+test igp_topology::tests::advertisement_lifetime_is_evaluated_at_analysis_time ... ok
+test igp_topology::tests::all_conflicting_advertisements_cannot_establish_current_topology ... ok
+spf-chain-size=100 elapsed_ms=0 relaxations=99
+test igp_topology::tests::isis_pseudonodes_levels_fragments_and_expired_lsp_are_distinct ... ok
+test igp_topology::tests::legacy_compatible_parser_revision_restricts_current_topology_completeness ... ok
+test igp_topology::tests::logical_edge_identity_is_stable_across_metric_change_but_unresolved_parallel_evidence_is_not_collapsed ... ok
+test igp_topology::tests::logical_topology_scaling_measurements ... ignored, measurement-only topology scaling evidence; run explicitly
+test igp_spf::tests::dense_unsuccessful_branches_consume_global_enumeration_work ... ok
+test igp_topology::tests::partial_input_contract_prevents_definitive_complete_topology ... ok
+test igp::tests::vrf_and_isis_instance_identity_remain_distinct ... ok
+test igp_topology::tests::scoped_vertex_identity_differs_across_independent_scopes ... ok
+test igp_topology::tests::ospf_transit_network_is_a_vertex_not_pairwise_physical_links ... ok
+test igp_topology::tests::unknown_isis_topology_membership_restricts_spf_analytical_completeness ... ok
+test igp_spf::tests::diamond_topology_preserves_both_equal_cost_alternatives ... ok
+spf-chain-size=1000 elapsed_ms=8 relaxations=999
+test igp_topology::tests::vertex_edge_prefix_and_evidence_reference_bounds_are_explicit ... ok
+spf-chain-size=10000 elapsed_ms=59 relaxations=9999
+test igp_spf::tests::spf_representative_chain_workloads_are_bounded_and_deterministic ... ok
+test igp_topology::tests::logical_topology_large_input_terminates_at_explicit_resource_bounds ... ok
+
+test result: ok. 53 passed; 0 failed; 2 ignored; 0 measured; 903 filtered out; finished in 0.80s
+
+WALL=9.44 RSS_KB=120824

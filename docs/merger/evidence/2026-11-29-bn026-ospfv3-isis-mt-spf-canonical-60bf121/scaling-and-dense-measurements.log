@@ -1,0 +1,49 @@
+=== normalization scaling explicit ===
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib igp::tests::normalization_scaling_measurements --profile ci --offline -- --exact --ignored --nocapture
+    Finished `ci` profile [optimized] target(s) in 0.34s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 1 test
+igp-normalization-scaling records=100 input_bytes=22237 retained=100 retained_bytes=118781 elapsed_ms=3
+igp-normalization-scaling records=1000 input_bytes=222607 retained=1000 retained_bytes=1189121 elapsed_ms=41
+igp-normalization-scaling records=10000 input_bytes=2233171 retained=10000 retained_bytes=11906249 elapsed_ms=457
+igp-normalization-scaling records=max practical input_bytes=6708959 retained=10000 elapsed_ms=666
+test igp::tests::normalization_scaling_measurements ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 957 filtered out; finished in 1.33s
+
+NORM_WALL=9.37 NORM_RSS_KB=133544
+NORM_EXIT=0
+=== topology scaling explicit ===
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib igp_topology::tests::logical_topology_scaling_measurements --profile ci --offline -- --exact --ignored --nocapture
+    Finished `ci` profile [optimized] target(s) in 0.34s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 1 test
+igp-topology-scaling records=100 vertices=101 edges=100 prefixes=0 elapsed_ms=6
+igp-topology-scaling records=1000 vertices=1000 edges=1000 prefixes=0 elapsed_ms=90
+igp-topology-scaling records=10000 vertices=10000 edges=10000 prefixes=0 elapsed_ms=824
+test igp_topology::tests::logical_topology_scaling_measurements ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 957 filtered out; finished in 1.03s
+
+TOPO_WALL=9.13 TOPO_RSS_KB=120780
+TOPO_EXIT=0
+=== dense unsuccessful branches ===
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib igp_spf::tests::dense_unsuccessful_branches_consume_global_enumeration_work --profile ci --offline -- --exact --nocapture
+    Finished `ci` profile [optimized] target(s) in 0.54s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 1 test
+test igp_spf::tests::dense_unsuccessful_branches_consume_global_enumeration_work ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 957 filtered out; finished in 0.00s
+
+DENSE_WALL=8.63 DENSE_RSS_KB=120632
+DENSE_EXIT=0
