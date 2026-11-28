@@ -637,6 +637,22 @@ fn isis_ipv6_multi_topology_metrics_and_reachability_are_scope_specific() {
             .iter()
             .all(|prefix| prefix.topology_id.as_deref() == Some("0"))
     );
+    let mut implicit_base_scope = scope_for("0");
+    implicit_base_scope.topology_id = None;
+    let implicit_base_topology = derive_logical_topology(synthetic_topology_input(
+        &parsed.entries,
+        implicit_base_scope,
+    ));
+    assert_eq!(
+        implicit_base_topology.scope.topology_id.as_deref(),
+        Some("0")
+    );
+    assert_eq!(implicit_base_topology.edges.len(), 1);
+    assert_eq!(implicit_base_topology.edges[0].metric, Some(10));
+    assert_eq!(
+        implicit_base_topology.edges[0].id,
+        ipv4_topology.edges[0].id
+    );
 
     let ipv6_topology =
         derive_logical_topology(synthetic_topology_input(&parsed.entries, scope_for("2")));
@@ -1059,7 +1075,7 @@ async fn authorized_query_returns_retained_evidence_and_topology() {
         .unwrap();
     let current_body: serde_json::Value = serde_json::from_slice(&current_bytes).unwrap();
     assert_eq!(
-        current_body["analysis_time"]["retained_observation_freshness"],
+        current_body["analysis_time"]["latest_acquisition_freshness"],
         "stale"
     );
     assert_ne!(
@@ -1291,6 +1307,7 @@ async fn scoped_authorization_and_selector_validation_are_enforced() {
         "/api/devices/192.0.2.11/igp-evidence/frr?protocol=isis&level=3",
         "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=red",
         "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=4096",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=0",
         "/api/devices/192.0.2.11/igp-evidence/frr?network_instance=",
         "/api/devices/192.0.2.11/igp-evidence/frr?as_of_ns=-1",
         "/api/devices/192.0.2.11/igp-evidence/frr?analysis_mode=guess",

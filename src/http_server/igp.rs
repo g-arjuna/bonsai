@@ -155,11 +155,13 @@ fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
     }
     let protocol_is_ospf = matches!(params.protocol.as_deref(), Some("ospf" | "ospfv2"));
     let protocol_is_isis = matches!(params.protocol.as_deref(), Some("isis" | "is-is"));
-    if (protocol_is_ospf && params.level.is_some()) || (protocol_is_isis && params.area.is_some()) {
+    if (protocol_is_ospf && (params.level.is_some() || params.topology_id.is_some()))
+        || (protocol_is_isis && params.area.is_some())
+    {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_protocol_scope_combination",
-            "OSPF uses area scope and IS-IS uses level scope; do not mix them",
+            "OSPF uses area scope; IS-IS uses level and numeric multi-topology scope; do not mix them",
         ));
     }
     if let Some(level) = params.level
@@ -637,7 +639,7 @@ pub(super) async fn query(
                 "mode": analysis_mode,
                 "as_of_ns": analysis_time_ns,
                 "current_operational_max_observation_age_seconds": 300,
-                "retained_observation_freshness": observation_freshness,
+                "latest_acquisition_freshness": observation_freshness,
             },
             "families": observation.families.values()
                 .map(|family| json!({

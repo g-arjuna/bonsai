@@ -302,7 +302,12 @@ fn advertisement_temporal_state(
     }
     if matches!(
         entry.lifecycle_state.as_deref(),
-        Some("expired") | Some("purged") | Some("max_age") | Some("withdrawn")
+        Some("expired")
+            | Some("purged")
+            | Some("max_age")
+            | Some("withdrawn")
+            | Some("ospf_maxage_stale")
+            | Some("isis_purged_or_expired")
     ) {
         return "expired_at_capture";
     }
@@ -428,7 +433,10 @@ fn isis_topology_selection(
 /// advertisements are counted and excluded rather than silently reinterpreted.
 pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopology {
     let entries = input.entries;
-    let scope = input.scope;
+    let mut scope = input.scope;
+    if scope.protocol == IgpProtocol::Isis && scope.topology_id.is_none() {
+        scope.topology_id = Some("0".into());
+    }
     let mut vertices = BTreeMap::new();
     let mut edges = Vec::new();
     let mut prefixes = Vec::new();
@@ -1097,6 +1105,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(topology.excluded_advertisements, 1);
+        assert_eq!(topology.unknown_lifetime_advertisements, 0);
         assert!(!topology.edges.iter().any(|edge| edge.metric == Some(30)));
         assert!(
             topology
@@ -1253,7 +1262,8 @@ mod tests {
                         "mt": [{"mtid": 2, "mtDescription": "ipv6-unicast"}],
                         "extReach": [
                             {"mtId": "MT", "mtName": "missing-mapping", "id": "0000.0000.0001.00", "metric": 1},
-                            {"mtId": "MT", "mtName": "ipv6-unicast", "id": "0000.0000.0001.00", "metric": 10}
+                            {"mtId": "MT", "mtName": "ipv6-unicast", "id": "0000.0000.0001.00", "metric": 10},
+                            {"mtId": "Extended", "id": "0000.0000.0001.00", "metric": 10}
                         ]
                     }]
                 }]
@@ -1297,6 +1307,34 @@ mod tests {
         assert_eq!(spf.distance_status, "provisional");
         assert_eq!(
             spf.calculation_status,
+            "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
+        );
+
+        let implicit_base_scope = LogicalTopologyScope {
+            protocol: IgpProtocol::Isis,
+            network_namespace: "default".into(),
+            network_instance: None,
+            protocol_instance: Some("core".into()),
+            area: None,
+            level: Some(2),
+            topology_id: None,
+        };
+        let implicit_base =
+            derive_logical_topology(topology_input(&parsed.entries, implicit_base_scope));
+        assert_eq!(implicit_base.scope.topology_id.as_deref(), Some("0"));
+        assert_eq!(implicit_base.unknown_topology_memberships, 1);
+        assert_eq!(implicit_base.edges.len(), 1);
+        assert_eq!(implicit_base.edges[0].metric, Some(10));
+        let implicit_spf = crate::igp_spf::calculate_logical_spf(crate::igp_spf::LogicalSpfInput {
+            topology: &implicit_base,
+            source_vertex_id: &implicit_base.edges[0].source_vertex_id,
+            destination_vertex_id: &implicit_base.edges[0].target_vertex_id,
+            resource_limits: Default::default(),
+        });
+        assert_eq!(implicit_spf.paths[0].cost, 10);
+        assert_eq!(implicit_spf.distance_status, "provisional");
+        assert_eq!(
+            implicit_spf.calculation_status,
             "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
         );
     }
