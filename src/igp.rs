@@ -17,11 +17,18 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, net::Ipv4Addr, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+    sync::Arc,
+};
 
 pub const IGP_PARSER_ID: &str = "frr_igp_operational_normalizer";
 pub const IGP_PARSER_REVISION: &str = "2026-11-28.review-corrected-v2";
 pub const MAX_IGP_INPUT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_IGP_ENVELOPE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_IGP_AGGREGATE_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const IGP_CLOCK_SKEW_TOLERANCE_NS: i64 = 2_000_000_000;
 pub const MAX_JSON_DEPTH: usize = 64;
 pub const MAX_IGP_ADJACENCIES: usize = 10_000;
 pub const MAX_IGP_LSDB_ENTRIES: usize = 100_000;
@@ -62,6 +69,19 @@ impl IgpProtocol {
 pub enum IgpEvidenceClass {
     DirectlyObservedAdjacency,
     AdvertisedLinkStateRelationship,
+}
+
+/// How much scoped semantic identity is positively established for a decoded
+/// record. Topology eligibility is stricter than presence of a nonempty remote
+/// label: dynamic hostnames and unresolved scopes remain explicit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IgpIdentityCompleteness {
+    #[default]
+    RecordDecoded,
+    ProtocolIdentityPartiallyEstablished,
+    CompleteScopedSemanticIdentity,
+    TopologyEligible,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,6 +180,8 @@ pub struct IgpAdjacencyEvidence {
     pub missing_or_invalid_fields: Vec<String>,
     #[serde(default)]
     pub identity_complete: bool,
+    #[serde(default)]
+    pub identity_completeness: IgpIdentityCompleteness,
     #[serde(default)]
     pub identity_conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +331,8 @@ pub struct LinkStateEvidence {
     #[serde(default)]
     pub identity_complete: bool,
     #[serde(default)]
+    pub identity_completeness: IgpIdentityCompleteness,
+    #[serde(default)]
     pub identity_conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum: Option<String>,
@@ -423,10 +447,17 @@ impl<T> IgpNormalization<T> {
             || self.accounting.extension_fields_omitted > 0
             || self.accounting.extension_bytes_omitted > 0
             || self.accounting.diagnostics_omitted > 0;
+        // Centralize the positive-empty decision at the coverage boundary.
+        // Zero retained records is positive evidence only when traversal of the
+        // declared scope is complete and no rejection, conflict or omission
+        // leaves the denominator uncertain.
+        self.positive_empty_population = self.positive_empty_population
+            && self.entries.is_empty()
+            && !invalid_population_evidence
+            && !incomplete
+            && !self.scope_absent_or_inactive;
         self.population_coverage = if self.scope_absent_or_inactive {
             ScopedPopulationCoverage::Unknown
-        } else if self.positive_empty_population {
-            ScopedPopulationCoverage::Complete
         } else if incomplete && self.entries.is_empty() {
             ScopedPopulationCoverage::Unknown
         } else if incomplete {
@@ -434,14 +465,14 @@ impl<T> IgpNormalization<T> {
         } else {
             ScopedPopulationCoverage::Complete
         };
-        self.declared_scope =
-            if self.positive_empty_population || (!incomplete && !self.scope_absent_or_inactive) {
-                AcquisitionScopeContract::CompleteScopedTable
-            } else if incomplete {
-                AcquisitionScopeContract::ScopedSubset
-            } else {
-                AcquisitionScopeContract::Unknown
-            };
+        // Declared scope is the acquisition contract (these fixed commands are
+        // whole-table commands), not a claim about decode completeness. Actual
+        // population completeness is carried only by population_coverage.
+        self.declared_scope = if self.scope_absent_or_inactive {
+            AcquisitionScopeContract::Unknown
+        } else {
+            AcquisitionScopeContract::CompleteScopedTable
+        };
     }
 }
 
@@ -531,6 +562,7 @@ fn base_adjacency(
         acquisition_coverage: "single_fixed_command_bounded".into(),
         missing_or_invalid_fields: Vec::new(),
         identity_complete: false,
+        identity_completeness: IgpIdentityCompleteness::RecordDecoded,
         identity_conflict: false,
         ospf: None,
         isis: None,
@@ -570,6 +602,7 @@ fn base_lsdb(
         evidence_boundary: IGP_EVIDENCE_BOUNDARY.into(),
         missing_or_invalid_fields: Vec::new(),
         identity_complete: false,
+        identity_completeness: IgpIdentityCompleteness::RecordDecoded,
         identity_conflict: false,
         checksum: None,
         sequence_number: None,
@@ -725,79 +758,242 @@ fn parse_isis_lsp_identity(
     }
 }
 
+fn structured_identity_key<T: Serialize>(identity: &T) -> String {
+    // The LLDP/native-normalizer convention is a serialized structured array:
+    // JSON quoting and nulls keep opaque delimiters and absent values distinct.
+    serde_json::to_string(identity).expect("structured IGP identity serializes")
+}
+
 fn adjacency_identity_key(entry: &IgpAdjacencyEvidence) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        entry.protocol.as_str(),
-        entry.network_namespace,
-        entry.network_instance.as_deref().unwrap_or("<unresolved>"),
-        entry.protocol_instance.as_deref().unwrap_or("<unresolved>"),
+    structured_identity_key(&(
+        &entry.canonical_device,
+        &entry.identity_scope,
+        &entry.network_namespace,
+        &entry.network_instance,
+        &entry.protocol_instance,
+        entry.protocol,
+        entry
+            .ospf
+            .as_ref()
+            .and_then(|details| details.area_id.as_deref()),
+        entry.isis.as_ref().and_then(|details| details.level),
         entry
             .isis
             .as_ref()
-            .and_then(|details| details.isis_area_tag.as_deref())
-            .unwrap_or(""),
+            .and_then(|details| details.isis_area_tag.as_deref()),
+        &entry.local_interface_name,
         entry
-            .local_interface_name
-            .as_deref()
-            .unwrap_or("<unresolved>"),
-        entry.remote_adjacency_identity
-    )
+            .isis
+            .as_ref()
+            .and_then(|details| details.circuit_identity.as_deref()),
+        &entry.remote_adjacency_identity,
+        &entry.remote_identity_kind,
+        &entry.provenance.command,
+    ))
 }
 
 fn lsdb_identity_key(entry: &LinkStateEvidence) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        entry.protocol.as_str(),
-        entry.network_namespace,
-        entry.network_instance.as_deref().unwrap_or("<unresolved>"),
-        entry.protocol_instance.as_deref().unwrap_or("<unresolved>"),
-        entry.isis_area_tag.as_deref().unwrap_or(""),
-        entry.area.as_deref().unwrap_or(""),
-        entry.level.map(|v| v.to_string()).unwrap_or_default(),
-        entry.lsa_type.as_deref().unwrap_or(""),
-        entry.lsa_lsp_identity,
-        entry.advertising_router_or_system,
-        entry.topology_id.as_deref().unwrap_or("")
-    )
+    structured_identity_key(&(
+        &entry.canonical_device,
+        &entry.identity_scope,
+        &entry.network_namespace,
+        &entry.network_instance,
+        &entry.protocol_instance,
+        entry.protocol,
+        &entry.isis_area_tag,
+        &entry.area,
+        entry.level,
+        &entry.flooding_scope,
+        &entry.lsa_type,
+        &entry.lsa_lsp_identity,
+        &entry.advertising_router_or_system,
+        &entry.advertising_identity_kind,
+        &entry.topology_id,
+        &entry.provenance.command,
+    ))
+}
+
+fn adjacency_identity_completeness(entry: &IgpAdjacencyEvidence) -> IgpIdentityCompleteness {
+    let remote_missing =
+        entry.remote_adjacency_identity.is_empty() || entry.remote_adjacency_identity == "noNbrId";
+    if remote_missing || entry.local_interface_name.is_none() {
+        return IgpIdentityCompleteness::RecordDecoded;
+    }
+    let protocol_scope_missing = match entry.protocol {
+        IgpProtocol::Ospfv2 => entry
+            .ospf
+            .as_ref()
+            .and_then(|details| details.area_id.as_deref())
+            .is_none(),
+        IgpProtocol::Isis => entry
+            .isis
+            .as_ref()
+            .and_then(|details| details.level)
+            .is_none(),
+    };
+    if entry.canonical_device.is_none()
+        || entry.network_instance.is_none()
+        || entry.protocol_instance.is_none()
+        || protocol_scope_missing
+    {
+        return IgpIdentityCompleteness::ProtocolIdentityPartiallyEstablished;
+    }
+    let remote_is_topology_identity = match entry.protocol {
+        IgpProtocol::Ospfv2 => {
+            entry.remote_identity_kind == "ospf_neighbor_router_id"
+                && valid_dotted_quads(&entry.remote_adjacency_identity)
+        }
+        IgpProtocol::Isis => entry
+            .isis
+            .as_ref()
+            .and_then(|details| details.neighbor_system_id.as_deref())
+            .is_some(),
+    };
+    if remote_is_topology_identity {
+        IgpIdentityCompleteness::TopologyEligible
+    } else {
+        IgpIdentityCompleteness::CompleteScopedSemanticIdentity
+    }
+}
+
+fn lsdb_identity_completeness(entry: &LinkStateEvidence) -> IgpIdentityCompleteness {
+    if entry.lsa_lsp_identity.is_empty() || entry.advertising_router_or_system.is_empty() {
+        return IgpIdentityCompleteness::RecordDecoded;
+    }
+    let flooding_scope_missing = match entry.protocol {
+        IgpProtocol::Ospfv2 => {
+            entry.area.is_none() && entry.flooding_scope.as_deref() != Some("autonomous_system")
+        }
+        IgpProtocol::Isis => entry.level.is_none(),
+    };
+    if entry.canonical_device.is_none()
+        || entry.network_instance.is_none()
+        || entry.protocol_instance.is_none()
+        || flooding_scope_missing
+    {
+        return IgpIdentityCompleteness::ProtocolIdentityPartiallyEstablished;
+    }
+    let advertiser_is_topology_identity = match entry.protocol {
+        IgpProtocol::Ospfv2 => entry.advertising_identity_kind.as_deref() == Some("ospf_router_id"),
+        IgpProtocol::Isis => entry.advertising_identity_kind.as_deref() == Some("isis_system_id"),
+    };
+    if advertiser_is_topology_identity {
+        IgpIdentityCompleteness::TopologyEligible
+    } else {
+        IgpIdentityCompleteness::CompleteScopedSemanticIdentity
+    }
+}
+
+fn canonical_semantic_fingerprint<T: Serialize>(entry: &T) -> String {
+    let mut value = serde_json::to_value(entry).expect("IGP evidence serializes");
+    if let Some(object) = value.as_object_mut() {
+        // Ingestion/provenance metadata is shared acquisition context, not the
+        // semantic content of a duplicate protocol observation. Derived identity
+        // flags likewise cannot participate in the equality input they report.
+        object.remove("provenance");
+        object.remove("identity_complete");
+        object.remove("identity_completeness");
+        object.remove("identity_conflict");
+    }
+    serde_json::to_string(&value).expect("canonical IGP fingerprint serializes")
+}
+
+fn dedup_group<T>(
+    group: Vec<(String, T)>,
+    entries: &mut Vec<T>,
+    exact: &mut usize,
+    conflicting: &mut usize,
+) where
+    T: HasIdentityConflict,
+{
+    let mut distinct: Vec<(String, T)> = Vec::new();
+    for (fingerprint, entry) in group {
+        if distinct.iter().any(|(seen, _)| *seen == fingerprint) {
+            *exact += 1;
+        } else {
+            distinct.push((fingerprint, entry));
+        }
+    }
+    distinct.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let has_conflict = distinct.len() > 1;
+    if has_conflict {
+        *conflicting += 1;
+    }
+    for (_, mut entry) in distinct {
+        if has_conflict {
+            entry.set_identity_conflict();
+        }
+        entries.push(entry);
+    }
+}
+
+trait HasIdentityConflict {
+    fn set_identity_conflict(&mut self);
+}
+
+impl HasIdentityConflict for IgpAdjacencyEvidence {
+    fn set_identity_conflict(&mut self) {
+        self.identity_conflict = true;
+    }
+}
+
+impl HasIdentityConflict for LinkStateEvidence {
+    fn set_identity_conflict(&mut self) {
+        self.identity_conflict = true;
+    }
 }
 
 /// Deterministically order records, omit exact duplicate observations and keep
 /// contradictory same-identity observations explicit. Arrival order is never
-/// used as protocol identity.
+/// used as protocol identity or as a winner-selection rule.
 fn dedup_adjacencies(entries: &mut Vec<IgpAdjacencyEvidence>) -> (usize, usize) {
-    let mut groups: BTreeMap<String, Vec<IgpAdjacencyEvidence>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<(String, IgpAdjacencyEvidence)>> = BTreeMap::new();
     for mut entry in std::mem::take(entries) {
-        entry.identity_complete = entry.local_interface_name.is_some()
-            && !entry.remote_adjacency_identity.is_empty()
-            && entry.remote_adjacency_identity != "noNbrId";
+        entry.identity_completeness = adjacency_identity_completeness(&entry);
+        entry.identity_complete = matches!(
+            entry.identity_completeness,
+            IgpIdentityCompleteness::CompleteScopedSemanticIdentity
+                | IgpIdentityCompleteness::TopologyEligible
+        );
+        let fingerprint = canonical_semantic_fingerprint(&entry);
         groups
             .entry(adjacency_identity_key(&entry))
             .or_default()
-            .push(entry);
+            .push((fingerprint, entry));
     }
     let mut exact = 0;
     let mut conflicting = 0;
-    for (_, mut group) in groups {
-        let first = group[0].clone();
-        let has_conflict = group.iter().any(|entry| *entry != first);
-        let mut retained_one = false;
-        for mut entry in group.drain(..) {
-            if entry == first && retained_one {
-                exact += 1;
-                continue;
-            }
-            if has_conflict {
-                entry.identity_conflict = true;
-            }
-            retained_one = true;
-            entries.push(entry);
-        }
-        if has_conflict {
-            conflicting += 1;
+    let mut retained = Vec::new();
+    for (_, group) in groups {
+        dedup_group(group, &mut retained, &mut exact, &mut conflicting);
+    }
+    *entries = retained;
+    (exact, conflicting)
+}
+
+fn enforce_extension_map_budget(
+    original: Map<String, Value>,
+    output: &mut Map<String, Value>,
+    record_fields: &mut usize,
+    record_bytes: &mut usize,
+    capture_extension_bytes: &mut usize,
+    accounting: &mut IgpResourceAccounting,
+) {
+    for (key, value) in original {
+        let bytes = key.len().saturating_add(value.to_string().len());
+        let retain = *record_fields < MAX_EXTENSION_FIELDS_PER_RECORD
+            && record_bytes.saturating_add(bytes) <= MAX_EXTENSION_BYTES_PER_RECORD
+            && capture_extension_bytes.saturating_add(bytes) <= MAX_CAPTURE_EXTENSION_BYTES;
+        if retain {
+            *record_fields += 1;
+            *record_bytes = record_bytes.saturating_add(bytes);
+            *capture_extension_bytes = capture_extension_bytes.saturating_add(bytes);
+            output.insert(key, value);
+        } else {
+            accounting.extension_fields_omitted += 1;
+            accounting.extension_bytes_omitted += bytes;
         }
     }
-    (exact, conflicting)
 }
 
 fn enforce_capture_content_budgets(
@@ -808,26 +1004,6 @@ fn enforce_capture_content_budgets(
     let mut prefixes_remaining = MAX_IGP_PREFIXES;
     let mut capture_extension_bytes = 0usize;
     for entry in entries {
-        let original = std::mem::take(&mut entry.extensions);
-        let mut record_bytes = 0usize;
-        let mut record_fields = 0usize;
-        for (key, value) in original {
-            let bytes = key.len().saturating_add(value.to_string().len());
-            let retain = record_fields < MAX_EXTENSION_FIELDS_PER_RECORD
-                && record_bytes.saturating_add(bytes) <= MAX_EXTENSION_BYTES_PER_RECORD
-                && capture_extension_bytes.saturating_add(bytes) <= MAX_CAPTURE_EXTENSION_BYTES;
-            if retain {
-                record_fields += 1;
-                record_bytes = record_bytes.saturating_add(bytes);
-                capture_extension_bytes = capture_extension_bytes.saturating_add(bytes);
-                entry.extensions.insert(key, value);
-            } else {
-                accounting.extension_fields_omitted += 1;
-                accounting.extension_bytes_omitted += bytes;
-            }
-        }
-        accounting.extension_fields_retained += record_fields;
-        accounting.extension_bytes_retained += record_bytes;
         let rel_len = entry.advertised_relationships.len();
         if rel_len > relationships_remaining {
             accounting.relationships_omitted += rel_len - relationships_remaining;
@@ -838,6 +1014,7 @@ fn enforce_capture_content_budgets(
         relationships_remaining =
             relationships_remaining.saturating_sub(entry.advertised_relationships.len());
         accounting.relationships_retained += entry.advertised_relationships.len();
+
         let prefix_len = entry.reachability_prefixes.len();
         if prefix_len > prefixes_remaining {
             accounting.prefixes_omitted += prefix_len - prefixes_remaining;
@@ -845,11 +1022,50 @@ fn enforce_capture_content_budgets(
         }
         prefixes_remaining = prefixes_remaining.saturating_sub(entry.reachability_prefixes.len());
         accounting.prefixes_retained += entry.reachability_prefixes.len();
+
+        // Nested relationship/prefix extensions share the same per-record and
+        // capture-wide budget as top-level opaque evidence. Maps are serialized
+        // in canonical key order, so truncation does not depend on input order.
+        let mut record_bytes = 0usize;
+        let mut record_fields = 0usize;
+        let original = std::mem::take(&mut entry.extensions);
+        enforce_extension_map_budget(
+            original,
+            &mut entry.extensions,
+            &mut record_fields,
+            &mut record_bytes,
+            &mut capture_extension_bytes,
+            accounting,
+        );
+        for relationship in &mut entry.advertised_relationships {
+            let original = std::mem::take(&mut relationship.extensions);
+            enforce_extension_map_budget(
+                original,
+                &mut relationship.extensions,
+                &mut record_fields,
+                &mut record_bytes,
+                &mut capture_extension_bytes,
+                accounting,
+            );
+        }
+        for prefix in &mut entry.reachability_prefixes {
+            let original = std::mem::take(&mut prefix.extensions);
+            enforce_extension_map_budget(
+                original,
+                &mut prefix.extensions,
+                &mut record_fields,
+                &mut record_bytes,
+                &mut capture_extension_bytes,
+                accounting,
+            );
+        }
+        accounting.extension_fields_retained += record_fields;
+        accounting.extension_bytes_retained += record_bytes;
     }
 }
 
 fn dedup_lsdb(entries: &mut Vec<LinkStateEvidence>) -> (usize, usize) {
-    let mut groups: BTreeMap<String, Vec<LinkStateEvidence>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<(String, LinkStateEvidence)>> = BTreeMap::new();
     for mut entry in std::mem::take(entries) {
         entry.advertised_relationships.sort_by(|left, right| {
             (
@@ -876,51 +1092,42 @@ fn dedup_lsdb(entries: &mut Vec<LinkStateEvidence>) -> (usize, usize) {
                 &right.topology_id,
             ))
         });
-        entry.identity_complete = !entry.lsa_lsp_identity.is_empty()
-            && !entry.advertising_router_or_system.is_empty()
-            && (entry.area.is_some()
-                || entry.level.is_some()
-                || entry.flooding_scope.as_deref() == Some("autonomous_system"));
+        entry.identity_completeness = lsdb_identity_completeness(&entry);
+        entry.identity_complete = matches!(
+            entry.identity_completeness,
+            IgpIdentityCompleteness::CompleteScopedSemanticIdentity
+                | IgpIdentityCompleteness::TopologyEligible
+        );
+        let fingerprint = canonical_semantic_fingerprint(&entry);
         groups
             .entry(lsdb_identity_key(&entry))
             .or_default()
-            .push(entry);
+            .push((fingerprint, entry));
     }
     let mut exact = 0;
     let mut conflicting = 0;
-    for (_, mut group) in groups {
-        let first = group[0].clone();
-        let has_conflict = group.iter().any(|entry| *entry != first);
-        let mut retained_one = false;
-        for mut entry in group.drain(..) {
-            if entry == first && retained_one {
-                exact += 1;
-                continue;
-            }
-            if has_conflict {
-                entry.identity_conflict = true;
-            }
-            retained_one = true;
-            entries.push(entry);
-        }
-        if has_conflict {
-            conflicting += 1;
-        }
+    let mut retained = Vec::new();
+    for (_, group) in groups {
+        dedup_group(group, &mut retained, &mut exact, &mut conflicting);
     }
+    *entries = retained;
     (exact, conflicting)
 }
 
-fn parse_bounded_json(input: &str) -> Result<Value> {
-    if input.len() > MAX_IGP_INPUT_BYTES {
-        bail!("igp input exceeds {} byte bound", MAX_IGP_INPUT_BYTES);
+fn parse_bounded_json_with_limit(input: &str, max_bytes: usize, label: &str) -> Result<Value> {
+    if input.len() > max_bytes {
+        bail!("{label} exceeds {max_bytes} byte bound");
     }
     if json_depth_exceeds(input, MAX_JSON_DEPTH)? {
-        bail!("igp input exceeds JSON nesting depth bound");
+        bail!("{label} exceeds JSON nesting depth bound");
     }
-    crate::xrd_openconfig_interfaces::reject_duplicate_json_keys(input.as_bytes()).map_err(
-        |error| anyhow::anyhow!("igp input contains duplicate JSON object keys: {error}"),
-    )?;
-    serde_json::from_str(input).context("igp operational output is not valid JSON")
+    crate::xrd_openconfig_interfaces::reject_duplicate_json_keys(input.as_bytes())
+        .map_err(|error| anyhow::anyhow!("{label} contains duplicate JSON object keys: {error}"))?;
+    serde_json::from_str(input).with_context(|| format!("{label} is not valid JSON"))
+}
+
+fn parse_bounded_json(input: &str) -> Result<Value> {
+    parse_bounded_json_with_limit(input, MAX_IGP_INPUT_BYTES, "igp input")
 }
 
 fn vrf_root_objects<'a>(root: &'a Value, key: &str) -> Vec<(String, &'a Value)> {
@@ -2212,6 +2419,14 @@ pub struct IgpCaptureAdmission {
     pub mode: IgpCaptureAdmissionMode,
     pub expected_host: String,
     pub expected_port: u16,
+    /// Trusted family plan established by the Rust dispatch boundary. The
+    /// helper-reported plan is validated against this value and can never widen it.
+    pub approved_families: BTreeSet<String>,
+    /// Exact pinned host-key trust evidence expected for production admission.
+    pub expected_host_key: Option<crate::acquisition_envelope::VerifiedHostKey>,
+    /// Independent digest pinning a genuine historical artifact. Replay mode is
+    /// not qualified merely because a caller selected the replay enum.
+    pub expected_envelope_sha256: Option<String>,
 }
 
 impl IgpCaptureAdmission {
@@ -2220,13 +2435,29 @@ impl IgpCaptureAdmission {
             mode: IgpCaptureAdmissionMode::LiveAcquisition,
             expected_host: expected_host.into(),
             expected_port,
+            approved_families: IGP_FAMILY_ORDER
+                .iter()
+                .map(|(family, _)| (*family).to_string())
+                .collect(),
+            expected_host_key: None,
+            expected_envelope_sha256: None,
         }
     }
-    pub fn historical_replay(expected_host: impl Into<String>, expected_port: u16) -> Self {
+    pub fn historical_replay(
+        expected_host: impl Into<String>,
+        expected_port: u16,
+        expected_envelope_sha256: impl Into<String>,
+    ) -> Self {
         Self {
             mode: IgpCaptureAdmissionMode::QualifiedHistoricalReplay,
             expected_host: expected_host.into(),
             expected_port,
+            approved_families: IGP_FAMILY_ORDER
+                .iter()
+                .map(|(family, _)| (*family).to_string())
+                .collect(),
+            expected_host_key: None,
+            expected_envelope_sha256: Some(expected_envelope_sha256.into()),
         }
     }
     pub fn synthetic_control() -> Self {
@@ -2234,7 +2465,25 @@ impl IgpCaptureAdmission {
             mode: IgpCaptureAdmissionMode::SyntheticControl,
             expected_host: String::new(),
             expected_port: 0,
+            approved_families: BTreeSet::new(),
+            expected_host_key: None,
+            expected_envelope_sha256: None,
         }
+    }
+    pub fn with_approved_families<I, S>(mut self, families: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.approved_families = families.into_iter().map(Into::into).collect();
+        self
+    }
+    pub fn with_expected_host_key(
+        mut self,
+        host_key: crate::acquisition_envelope::VerifiedHostKey,
+    ) -> Self {
+        self.expected_host_key = Some(host_key);
+        self
     }
     fn requires_live_identity(&self) -> bool {
         self.mode != IgpCaptureAdmissionMode::SyntheticControl
@@ -2280,6 +2529,15 @@ fn validate_igp_envelope(
     if batch.atomic_snapshot {
         bail!("igp envelope cannot claim an atomic multi-command snapshot");
     }
+    if strict && (batch.deadline_seconds != 40 || batch.command_deadline_seconds != Some(15)) {
+        bail!("igp envelope acquisition deadlines do not match the approved helper contract");
+    }
+    let now_ns = crate::graph::common::now_ns();
+    if batch_started > now_ns.saturating_add(IGP_CLOCK_SKEW_TOLERANCE_NS)
+        || batch_completed > now_ns.saturating_add(IGP_CLOCK_SKEW_TOLERANCE_NS)
+    {
+        bail!("igp envelope contains contradictory future-dated acquisition evidence");
+    }
     if strict {
         if envelope.get("host").and_then(Value::as_str) != Some(admission.expected_host.as_str()) {
             bail!("igp envelope host does not match the admitted acquisition target");
@@ -2304,6 +2562,11 @@ fn validate_igp_envelope(
             serde_json::from_value(host_key)
                 .context("igp envelope host-key evidence is malformed")?;
         validate_host_key_evidence(&host_key, "igp")?;
+        if let Some(expected) = &admission.expected_host_key
+            && expected != &host_key
+        {
+            bail!("igp envelope host key does not match the pinned trust evidence");
+        }
     }
     let expected_keys: std::collections::BTreeSet<&str> = std::iter::once(IGP_VERSION_COMMAND_KEY)
         .chain(IGP_FAMILY_ORDER.iter().map(|(family, _)| *family))
@@ -2319,29 +2582,60 @@ fn validate_igp_envelope(
         }
     }
     if strict {
-        let approved: std::collections::BTreeSet<&str> =
+        let reported_approved: BTreeSet<&str> =
             batch.approved_families.iter().map(String::as_str).collect();
-        let families: std::collections::BTreeSet<&str> =
+        let trusted_approved: BTreeSet<&str> = admission
+            .approved_families
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let supported: BTreeSet<&str> =
             IGP_FAMILY_ORDER.iter().map(|(family, _)| *family).collect();
-        if !approved.is_subset(&families) {
-            bail!("igp envelope approved-family plan contains an unapproved family");
+        if !trusted_approved.is_subset(&supported) {
+            bail!("trusted IGP acquisition plan contains an unsupported family");
         }
-        for family in families {
-            let expected_outcome = if approved.contains(family) {
-                "complete-or-independent-failure"
-            } else {
-                "not_attempted"
-            };
+        if reported_approved != trusted_approved {
+            bail!("igp envelope approved-family plan does not match trusted acquisition admission");
+        }
+        for family in supported {
             let outcome = commands
                 .get(family)
                 .map(|c| c.outcome.as_str())
                 .unwrap_or("missing");
-            if expected_outcome == "not_attempted" && outcome != "not_attempted" {
-                bail!(
-                    "igp envelope executed family {family} outside the approved acquisition plan"
-                );
+            if !trusted_approved.contains(family) && outcome != "not_attempted" {
+                bail!("igp envelope executed family {family} outside the trusted acquisition plan");
             }
         }
+    }
+    let aggregate_output_bytes = commands.values().try_fold(0usize, |total, command| {
+        total
+            .checked_add(command.output.as_ref().map_or(0, String::len))
+            .ok_or_else(|| anyhow::anyhow!("igp aggregate output byte accounting overflowed"))
+    })?;
+    if aggregate_output_bytes > MAX_IGP_AGGREGATE_OUTPUT_BYTES {
+        bail!("igp envelope aggregate decoded output exceeds the bounded acquisition budget");
+    }
+    let mut previous_completed: Option<(&str, i64)> = None;
+    for key in std::iter::once(IGP_VERSION_COMMAND_KEY)
+        .chain(IGP_FAMILY_ORDER.iter().map(|(family, _)| *family))
+    {
+        let Some(command) = commands.get(key) else {
+            continue;
+        };
+        let started = command
+            .started_at_ns
+            .ok_or_else(|| anyhow::anyhow!("igp command {key} lacks start timing"))?;
+        let completed = command
+            .completed_at_ns
+            .ok_or_else(|| anyhow::anyhow!("igp command {key} lacks completion timing"))?;
+        if let Some((previous_key, previous_completed_at)) = previous_completed
+            && started < previous_completed_at
+        {
+            bail!(
+                "igp command {key} overlaps earlier command {previous_key}; fixed acquisition must be sequential"
+            );
+        }
+        previous_completed = Some((key, completed));
     }
     for (key, command) in commands {
         let expected = if key == IGP_VERSION_COMMAND_KEY {
@@ -2435,10 +2729,15 @@ pub fn parse_frr_igp_capture_envelope_admitted(
     input: &str,
     admission: &IgpCaptureAdmission,
 ) -> Result<IgpCaptureNormalization> {
-    let envelope = parse_bounded_json(input)?;
+    let envelope_sha256 = sha256_hex(input.as_bytes());
+    let envelope = parse_bounded_json_with_limit(input, MAX_IGP_ENVELOPE_BYTES, "igp envelope")?;
+    if admission.mode == IgpCaptureAdmissionMode::QualifiedHistoricalReplay
+        && admission.expected_envelope_sha256.as_deref() != Some(envelope_sha256.as_str())
+    {
+        bail!("historical IGP replay artifact does not match independently pinned provenance");
+    }
     let commands = parse_command_envelopes(&envelope)?;
     let (batch, batch_identity) = validate_igp_envelope(&envelope, &commands, admission)?;
-    let envelope_sha256 = sha256_hex(input.as_bytes());
     let software_release = s(&envelope, "release_raw").or(base_context.software_release.clone());
     let mut normalization = IgpCaptureNormalization {
         adjacencies: Vec::new(),
@@ -2686,8 +2985,8 @@ mod tests {
                 "started_at_ns":100,
                 "completed_at":chrono::DateTime::from_timestamp_nanos(900).to_rfc3339(),
                 "completed_at_ns":900,
-                "deadline_seconds":45,
-                "command_deadline_seconds":10,
+                "deadline_seconds":40,
+                "command_deadline_seconds":15,
                 "atomic_snapshot":false,
                 "approved_families":["ospf_neighbors","ospf_lsdb","isis_neighbors","isis_lsdb"]
             },
@@ -3260,7 +3559,7 @@ mod tests {
         );
         assert_eq!(
             parsed.declared_scope,
-            AcquisitionScopeContract::ScopedSubset
+            AcquisitionScopeContract::CompleteScopedTable
         );
     }
 
