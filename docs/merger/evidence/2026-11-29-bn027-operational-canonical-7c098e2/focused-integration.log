@@ -1,0 +1,54 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --profile ci --test bn027_igp_operational -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-operational)
+    Finished `ci` profile [optimized] target(s) in 5.43s
+     Running tests/bn027_igp_operational.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn027_igp_operational-f5aadb3c6728e038)
+
+running 20 tests
+test duplicate_and_conflict_accounting_is_permutation_independent ... ok
+test genuine_empty_scope_can_establish_positive_empty_coverage ... ok
+test logical_topology_preserves_transit_vertices_and_directed_metrics ... ok
+test first_partial_population_is_explicitly_partial_current ... ok
+test consecutive_failures_preserve_successful_evidence_timing_and_identity ... ok
+test contradictory_nested_evidence_is_rejected_at_persistence_boundary ... ok
+test first_failed_acquisition_is_attempt_only_not_positive_empty_coverage ... ok
+test complete_retained_population_is_not_replaced_by_partial_normalization ... ok
+test concurrent_acquisition_persistence_converges_on_newer_start ... ok
+test older_start_and_conflicting_replay_are_rejected_exact_replay_is_idempotent ... ok
+test truncated_scope_cannot_establish_positive_empty_coverage ... ok
+test same_batch_and_envelope_digest_with_different_normalization_is_conflict ... ok
+test management_address_reassignment_preserves_canonical_evidence_boundary ... ok
+test authorized_query_returns_retained_evidence_and_topology ... ok
+test persistence_survives_restart_and_preserves_independent_family_lifecycle ... ok
+test valid_empty_and_inactive_scope_can_replace_nonempty_retained_population ... ok
+test scoped_authorization_and_selector_validation_are_enforced ... ok
+test unauthorized_query_is_rejected_and_missing_evidence_is_explicit ... ok
+test operator_role_passes_collection_admission_before_environment_dependencies ... ok
+test readonly_viewer_is_denied_collection ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.16s
+
+	Command being timed: "scripts/ci/build-lane.sh --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 cargo test -p bonsai --profile ci --test bn027_igp_operational -- --nocapture"
+	User time (seconds): 26.20
+	System time (seconds): 11.22
+	Percent of CPU this job got: 128%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:29.08
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 4670544
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 120
+	Minor (reclaiming a frame) page faults: 2894768
+	Voluntary context switches: 61181
+	Involuntary context switches: 6905
+	Swaps: 0
+	File system inputs: 22992
+	File system outputs: 5017168
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -52,6 +52,7 @@ mod frr_interfaces;
 mod governance;
 mod ha;
 mod identity;
+mod igp;
 mod managed_devices;
 mod mcp_routes;
 pub mod ml_jobs;
@@ -1882,6 +1883,11 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/native-interfaces/frr/collect",
             post(frr_interfaces::collect),
+        )
+        .route("/api/devices/{address}/igp-evidence/frr", get(igp::query))
+        .route(
+            "/api/devices/{address}/igp-evidence/frr/collect",
+            post(igp::collect),
         )
         .route(
             "/api/devices/{address}/selected-paths",

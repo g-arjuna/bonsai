@@ -7081,17 +7081,21 @@
           "scripts/frr_igp_capture.py",
           "tests/fixtures/igp/frr_ospf_neighbors.synthetic.json",
           "tests/fixtures/igp/frr_ospf_lsdb.synthetic.json",
-          "tests/test_frr_igp_capture.py"
+          "tests/test_frr_igp_capture.py",
+          "src/enrichment/igp.rs",
+          "src/http_server/igp.rs",
+          "tests/bn027_igp_operational.rs"
         ],
         "actual_qualification_evidence": [
-          "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"
+          "focused candidate verification: Rust igp parser/topology tests, Python fixed-command capture tests and bn027 operational persistence/restart/authorized-query regressions; synthetic control evidence only, not live operational qualification"
         ],
         "missing_functionality": [
-          "production collection wiring and durable lifecycle projection",
           "OSPF interface cost/network-type/hello-interval correlation",
           "adjacency uptime acquisition correlation",
-          "operator/API assertion workflow",
-          "operational duplicate/conflicting adjacency reconciliation beyond normalized evidence flags"
+          "operational duplicate/conflicting adjacency reconciliation beyond normalized evidence flags",
+          "live operational qualification against genuine device capture (containerlab control-plane daemons unavailable in qualification window)",
+          "fleet-wide multi-source LSDB snapshot reconciliation",
+          "SPF path derivation and route evidence comparison"
         ],
         "beyond_upstream": [],
         "implementation_state": "partially_implemented",
@@ -7543,7 +7547,7 @@
         ],
         "actual_qualification_evidence": [
           "offline genuine EOS/NXOS/Cumulus fixture normalization unit tests in src/vlan_normalizer.rs",
-          "same-device EOS and NXOS VLAN→forwarding-domain→neighbor reconciliation tests in src/forwarding_domain_derivation.rs",
+          "same-device EOS and NXOS VLAN\u2192forwarding-domain\u2192neighbor reconciliation tests in src/forwarding_domain_derivation.rs",
           "canonical provenance validator: python3 scripts/bn024/upstream_provenance.py validate docs/bn024/provenance/upstream-sources.json"
         ],
         "missing_functionality": [
@@ -7614,7 +7618,7 @@
           "src/neighbor_reconciliation.rs"
         ],
         "actual_qualification_evidence": [
-          "bounded deterministic interface→domain and domain→binding unit tests in src/forwarding_domain_queries.rs",
+          "bounded deterministic interface\u2192domain and domain\u2192binding unit tests in src/forwarding_domain_queries.rs",
           "stale/ineligible evidence and scope isolation tests in src/forwarding_domain_queries.rs"
         ],
         "missing_functionality": [
@@ -9070,16 +9074,22 @@
           "scripts/frr_igp_capture.py",
           "tests/test_frr_igp_capture.py",
           "tests/fixtures/igp/frr_isis_neighbors.synthetic.json",
-          "tests/fixtures/igp/frr_isis_lsdb.synthetic.json"
+          "tests/fixtures/igp/frr_isis_lsdb.synthetic.json",
+          "src/enrichment/igp.rs",
+          "src/http_server/igp.rs",
+          "src/igp_topology.rs",
+          "tests/bn027_igp_operational.rs"
         ],
         "actual_qualification_evidence": [
-          "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"
+          "focused candidate verification: Rust igp parser/topology tests, Python fixed-command capture tests and bn027 operational persistence/restart/authorized-query regressions; synthetic control evidence only, not live operational qualification"
         ],
         "missing_functionality": [
           "production collection wiring and durable lifecycle projection",
           "interface metric correlation",
           "system-id canonicalization only after explicit identifier evidence",
-          "operator/API assertion workflow"
+          "operator/API assertion workflow",
+          "live operational qualification against genuine device capture (containerlab control-plane daemons unavailable in qualification window)",
+          "fleet-wide multi-source LSDB snapshot reconciliation"
         ],
         "beyond_upstream": [],
         "implementation_state": "partially_implemented",

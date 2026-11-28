@@ -1406,6 +1406,7 @@ fn required_role(method: &str, path: &str) -> Role {
     if method == "GET" || method == "HEAD" || method == "OPTIONS" {
         if path.starts_with("/api/routing/")
             || (path.starts_with("/api/devices/") && path.contains("/native-interfaces/frr"))
+            || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
         {
             return Role::ApiReadonly;
         }
@@ -1891,10 +1892,13 @@ pub async fn auth_middleware(
         // Restrict scoped keys to an explicit allowlist of scope-aware HTTP routes
         let native_interface_route =
             path.starts_with("/api/devices/") && path.contains("/native-interfaces/frr");
+        let igp_evidence_route =
+            path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");
         let is_scope_aware_route = path.starts_with("/api/routing/")
             || path == "/api/investigations"
             || path.starts_with("/api/investigations/")
             || native_interface_route
+            || igp_evidence_route
             || path == "/mcp"
             || path.starts_with("/mcp/");
 

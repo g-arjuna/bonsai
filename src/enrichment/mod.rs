@@ -11,6 +11,7 @@
 
 pub mod factory;
 pub mod frr_interfaces;
+pub mod igp;
 pub mod multi_source;
 pub mod native_bgp;
 pub mod native_routes;

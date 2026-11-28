@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct VerifiedHostKey {
     pub algorithm: String,
     pub sha256: String,
@@ -110,8 +110,10 @@ pub fn validate_timing_pair(
         .ok_or_else(|| anyhow::anyhow!("{label} start timestamp precision is invalid"))?;
     let completed_tolerance = rfc3339_precision_tolerance_ns(completed_text)
         .ok_or_else(|| anyhow::anyhow!("{label} completion timestamp precision is invalid"))?;
-    if (parsed_started_ns - started_ns).abs() > started_tolerance
-        || (parsed_completed_ns - completed_ns).abs() > completed_tolerance
+    let started_delta = (parsed_started_ns as i128 - started_ns as i128).abs();
+    let completed_delta = (parsed_completed_ns as i128 - completed_ns as i128).abs();
+    if started_delta > i128::from(started_tolerance)
+        || completed_delta > i128::from(completed_tolerance)
     {
         bail!("{label} RFC-3339 and epoch-nanosecond timing evidence disagree")
     }
