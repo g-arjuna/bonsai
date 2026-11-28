@@ -5,6 +5,7 @@
 //! coverage is never treated as proof of absence.
 
 use crate::igp::{IgpIdentityCompleteness, IgpProtocol, LinkStateEvidence};
+use crate::semantic_evidence::{AcquisitionScopeContract, ScopedPopulationCoverage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -12,6 +13,26 @@ use std::collections::BTreeMap;
 pub const MAX_LOGICAL_TOPOLOGY_VERTICES: usize = 100_000;
 pub const MAX_LOGICAL_TOPOLOGY_EDGES: usize = 200_000;
 pub const MAX_LOGICAL_TOPOLOGY_PREFIXES: usize = 200_000;
+const MAX_VERTEX_EVIDENCE_REFS: usize = 256;
+
+/// Caller-selected computation bounds. Production API callers use the defaults;
+/// focused tests can select small bounds without constructing unbounded input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogicalTopologyResourceLimits {
+    pub max_vertices: usize,
+    pub max_edges: usize,
+    pub max_prefixes: usize,
+}
+
+impl Default for LogicalTopologyResourceLimits {
+    fn default() -> Self {
+        Self {
+            max_vertices: MAX_LOGICAL_TOPOLOGY_VERTICES,
+            max_edges: MAX_LOGICAL_TOPOLOGY_EDGES,
+            max_prefixes: MAX_LOGICAL_TOPOLOGY_PREFIXES,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LogicalTopologyScope {
@@ -27,6 +48,25 @@ pub struct LogicalTopologyScope {
     pub level: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LogicalTopologyInput<'a> {
+    pub entries: &'a [LinkStateEvidence],
+    pub scope: LogicalTopologyScope,
+    pub analysis_time_ns: i64,
+    pub analysis_mode: String,
+    pub source_qualification: String,
+    pub observation_freshness: String,
+    pub population_coverage: ScopedPopulationCoverage,
+    pub declared_scope: AcquisitionScopeContract,
+    pub capture_identity: Option<String>,
+    pub observation_started_at_ns: Option<i64>,
+    pub observation_completed_at_ns: Option<i64>,
+    pub normalization_omissions: usize,
+    pub retention_omissions: usize,
+    pub input_conflicts: usize,
+    pub resource_limits: LogicalTopologyResourceLimits,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -51,6 +91,8 @@ pub struct LogicalTopologyVertex {
     pub fragment_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence_refs: Vec<String>,
+    #[serde(default)]
+    pub evidence_refs_omitted: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,9 +139,19 @@ pub struct LogicalTopology {
     pub prefixes: Vec<LogicalTopologyPrefix>,
     pub construction_eligibility: String,
     pub evidence_boundary: String,
+    pub analysis_time_ns: i64,
+    pub analysis_mode: String,
+    pub source_qualification: String,
+    pub observation_freshness: String,
+    pub population_coverage: ScopedPopulationCoverage,
+    pub declared_scope: AcquisitionScopeContract,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_identity: Option<String>,
     pub input_advertisements: usize,
     pub compatible_advertisements: usize,
+    pub incompatible_advertisements: usize,
     pub excluded_advertisements: usize,
+    pub unknown_lifetime_advertisements: usize,
     pub omitted_vertices: usize,
     pub omitted_edges: usize,
     pub omitted_prefixes: usize,
@@ -113,7 +165,7 @@ fn stable_hash<T: Serialize>(value: &T) -> String {
     ))
 }
 
-fn vertex_id(kind: &LogicalVertexKind, identity: &str) -> String {
+fn vertex_id(scope: &LogicalTopologyScope, kind: &LogicalVertexKind, identity: &str) -> String {
     let prefix = match kind {
         LogicalVertexKind::OspfRouter => "ospf-router",
         LogicalVertexKind::OspfTransitNetwork => "ospf-transit-network",
@@ -121,7 +173,20 @@ fn vertex_id(kind: &LogicalVertexKind, identity: &str) -> String {
         LogicalVertexKind::IsisPseudonode => "isis-pseudonode",
         LogicalVertexKind::Unresolved => "unresolved",
     };
-    format!("{prefix}-{}", stable_hash(&(prefix, identity)))
+    format!(
+        "{prefix}-{}",
+        stable_hash(&(
+            prefix,
+            scope.protocol,
+            &scope.network_namespace,
+            &scope.network_instance,
+            &scope.protocol_instance,
+            &scope.area,
+            scope.level,
+            &scope.topology_id,
+            identity
+        ))
+    )
 }
 
 fn evidence_ref(entry: &LinkStateEvidence) -> String {
@@ -145,12 +210,13 @@ fn evidence_ref(entry: &LinkStateEvidence) -> String {
 }
 
 fn topology_value(entry_topology: Option<&String>, numeric: Option<u64>) -> Option<String> {
-    entry_topology
-        .cloned()
-        .or_else(|| numeric.map(|value| value.to_string()))
+    numeric
+        .map(|value| value.to_string())
+        .or_else(|| entry_topology.cloned())
 }
 
 fn add_vertex(
+    scope: &LogicalTopologyScope,
     vertices: &mut BTreeMap<String, LogicalTopologyVertex>,
     kind: LogicalVertexKind,
     identity: &str,
@@ -159,7 +225,7 @@ fn add_vertex(
     fragment: Option<&str>,
     evidence_ref: &str,
 ) -> String {
-    let id = vertex_id(&kind, identity);
+    let id = vertex_id(scope, &kind, identity);
     let vertex = vertices
         .entry(id.clone())
         .or_insert_with(|| LogicalTopologyVertex {
@@ -170,6 +236,7 @@ fn add_vertex(
             unresolved,
             fragment_ids: Vec::new(),
             evidence_refs: Vec::new(),
+            evidence_refs_omitted: 0,
         });
     vertex.unresolved |= unresolved;
     if let Some(fragment) = fragment
@@ -179,8 +246,12 @@ fn add_vertex(
         vertex.fragment_ids.sort();
     }
     if !vertex.evidence_refs.iter().any(|item| item == evidence_ref) {
-        vertex.evidence_refs.push(evidence_ref.to_string());
-        vertex.evidence_refs.sort();
+        if vertex.evidence_refs.len() >= MAX_VERTEX_EVIDENCE_REFS {
+            vertex.evidence_refs_omitted += 1;
+        } else {
+            vertex.evidence_refs.push(evidence_ref.to_string());
+            vertex.evidence_refs.sort();
+        }
     }
     id
 }
@@ -212,14 +283,75 @@ fn compatible(entry: &LinkStateEvidence, scope: &LogicalTopologyScope) -> bool {
         && entry.level == scope.level
 }
 
-fn active(entry: &LinkStateEvidence) -> bool {
-    entry.lifecycle_state.as_deref() == Some("current_advertisement") && !entry.identity_conflict
+fn advertisement_temporal_state(
+    entry: &LinkStateEvidence,
+    analysis_time_ns: i64,
+    fallback_observation_time_ns: Option<i64>,
+) -> &'static str {
+    if entry.identity_conflict {
+        return "conflicting";
+    }
+    if matches!(
+        entry.lifecycle_state.as_deref(),
+        Some("expired") | Some("purged") | Some("max_age") | Some("withdrawn")
+    ) {
+        return "expired_at_capture";
+    }
+    if entry.lifecycle_state.as_deref() != Some("current_advertisement") {
+        return "unknown_capture_lifecycle";
+    }
+    let Some(observed_at_ns) = entry
+        .provenance
+        .acquired_at_ns
+        .or(entry.provenance.command_completed_at_ns)
+        .or(entry.provenance.command_started_at_ns)
+        .or(fallback_observation_time_ns)
+    else {
+        return "missing_observation_time";
+    };
+    if analysis_time_ns < observed_at_ns {
+        return "not_yet_valid_at_analysis_time";
+    }
+    let elapsed_seconds = (analysis_time_ns - observed_at_ns) / 1_000_000_000;
+    match entry.protocol {
+        IgpProtocol::Ospfv2 => {
+            let Some(age) = entry.age_seconds else {
+                return "missing_lifetime_evidence";
+            };
+            let age_at_analysis = age.saturating_add(elapsed_seconds.max(0) as u64);
+            if age_at_analysis >= 3600 {
+                "expired_at_analysis_time"
+            } else {
+                "current_at_analysis_time"
+            }
+        }
+        IgpProtocol::Isis => {
+            let Some(remaining) = entry.remaining_lifetime_seconds else {
+                return "missing_lifetime_evidence";
+            };
+            if remaining <= elapsed_seconds.max(0) as u64 {
+                "expired_at_analysis_time"
+            } else {
+                "current_at_analysis_time"
+            }
+        }
+    }
+}
+
+fn active_at(
+    entry: &LinkStateEvidence,
+    analysis_time_ns: i64,
+    fallback_observation_time_ns: Option<i64>,
+) -> bool {
+    advertisement_temporal_state(entry, analysis_time_ns, fallback_observation_time_ns)
+        == "current_at_analysis_time"
 }
 
 #[allow(clippy::too_many_arguments)]
 fn push_edge(
     edges: &mut Vec<LogicalTopologyEdge>,
     omitted_edges: &mut usize,
+    max_edges: usize,
     source: String,
     target: String,
     relationship_type: &str,
@@ -231,21 +363,26 @@ fn push_edge(
     resolution_status: &str,
     evidence_ref: String,
 ) {
-    if edges.len() >= MAX_LOGICAL_TOPOLOGY_EDGES {
+    if edges.len() >= max_edges {
         *omitted_edges += 1;
         return;
     }
+    let identity_evidence_ref =
+        if local_interface_address.is_none() || remote_interface_address.is_none() {
+            Some(&evidence_ref)
+        } else {
+            None
+        };
     let id = format!(
         "logical-edge-{}",
         stable_hash(&(
             &source,
             &target,
             relationship_type,
-            metric,
             &topology_id,
             &local_interface_address,
             &remote_interface_address,
-            &evidence_ref,
+            identity_evidence_ref,
         ))
     );
     edges.push(LogicalTopologyEdge {
@@ -267,29 +404,48 @@ fn push_edge(
 /// Derive one bounded logical topology from advertisements already selected
 /// for one compatible scope. Incompatible, expired, purged or conflicting
 /// advertisements are counted and excluded rather than silently reinterpreted.
-pub fn derive_logical_topology(
-    entries: &[LinkStateEvidence],
-    scope: LogicalTopologyScope,
-) -> LogicalTopology {
+pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopology {
+    let entries = input.entries;
+    let scope = input.scope;
     let mut vertices = BTreeMap::new();
     let mut edges = Vec::new();
     let mut prefixes = Vec::new();
     let mut warnings = Vec::new();
     let mut compatible_count = 0usize;
     let mut excluded = 0usize;
+    let mut incompatible = 0usize;
+    let mut unknown_lifetime = 0usize;
     let mut omitted_vertices = 0usize;
     let mut omitted_edges = 0usize;
     let mut omitted_prefixes = 0usize;
+    let limits = input.resource_limits;
     let mut unresolved_identity = false;
 
     let mut ordered: Vec<&LinkStateEvidence> = entries.iter().collect();
     ordered.sort_by_key(|entry| evidence_ref(entry));
     for entry in ordered {
         if !compatible(entry, &scope) {
+            incompatible += 1;
             continue;
         }
         compatible_count += 1;
-        if !active(entry) {
+        let fallback_observation_time_ns = input
+            .observation_completed_at_ns
+            .or(input.observation_started_at_ns);
+        let temporal_state = advertisement_temporal_state(
+            entry,
+            input.analysis_time_ns,
+            fallback_observation_time_ns,
+        );
+        if !active_at(entry, input.analysis_time_ns, fallback_observation_time_ns) {
+            if matches!(
+                temporal_state,
+                "missing_lifetime_evidence"
+                    | "missing_observation_time"
+                    | "unknown_capture_lifecycle"
+            ) {
+                unknown_lifetime += 1;
+            }
             excluded += 1;
             continue;
         }
@@ -300,7 +456,18 @@ pub fn derive_logical_topology(
         match entry.protocol {
             IgpProtocol::Ospfv2 => {
                 let advertiser_kind = LogicalVertexKind::OspfRouter;
+                let advertiser_key = vertex_id(
+                    &scope,
+                    &advertiser_kind,
+                    &entry.advertising_router_or_system,
+                );
+                if vertices.len() >= limits.max_vertices && !vertices.contains_key(&advertiser_key)
+                {
+                    omitted_vertices += 1;
+                    continue;
+                }
                 let advertiser_id = add_vertex(
+                    &scope,
                     &mut vertices,
                     advertiser_kind,
                     &entry.advertising_router_or_system,
@@ -310,7 +477,18 @@ pub fn derive_logical_topology(
                     &reference,
                 );
                 let source_id = if entry.lsa_type.as_deref() == Some("network") {
+                    let network_key = vertex_id(
+                        &scope,
+                        &LogicalVertexKind::OspfTransitNetwork,
+                        &entry.lsa_lsp_identity,
+                    );
+                    if vertices.len() >= limits.max_vertices && !vertices.contains_key(&network_key)
+                    {
+                        omitted_vertices += 1;
+                        continue;
+                    }
                     add_vertex(
+                        &scope,
                         &mut vertices,
                         LogicalVertexKind::OspfTransitNetwork,
                         &entry.lsa_lsp_identity,
@@ -324,6 +502,13 @@ pub fn derive_logical_topology(
                 };
                 for relationship in &entry.advertised_relationships {
                     if relationship.relationship_type == "stub_network" {
+                        continue;
+                    }
+                    let relationship_topology = topology_value(
+                        relationship.topology_id.as_ref(),
+                        relationship.topology_id_numeric,
+                    );
+                    if relationship_topology != scope.topology_id {
                         continue;
                     }
                     let (target_kind, target_identity, target_unresolved) =
@@ -350,13 +535,14 @@ pub fn derive_logical_topology(
                                 true,
                             ),
                         };
-                    if vertices.len() >= MAX_LOGICAL_TOPOLOGY_VERTICES
-                        && !vertices.contains_key(&vertex_id(&target_kind, target_identity))
+                    if vertices.len() >= limits.max_vertices
+                        && !vertices.contains_key(&vertex_id(&scope, &target_kind, target_identity))
                     {
                         omitted_vertices += 1;
                         continue;
                     }
                     let target = add_vertex(
+                        &scope,
                         &mut vertices,
                         target_kind,
                         target_identity,
@@ -384,15 +570,13 @@ pub fn derive_logical_topology(
                     push_edge(
                         &mut edges,
                         &mut omitted_edges,
+                        limits.max_edges,
                         source_id.clone(),
                         target,
                         &relationship.relationship_type,
                         metric,
                         metric_source,
-                        topology_value(
-                            relationship.topology_id.as_ref(),
-                            relationship.topology_id_numeric,
-                        ),
+                        relationship_topology,
                         relationship.local_interface_address.clone(),
                         relationship.remote_interface_address.clone(),
                         status,
@@ -400,7 +584,12 @@ pub fn derive_logical_topology(
                     );
                 }
                 for prefix in &entry.reachability_prefixes {
-                    if prefixes.len() >= MAX_LOGICAL_TOPOLOGY_PREFIXES {
+                    let prefix_topology =
+                        topology_value(prefix.topology_id.as_ref(), prefix.topology_id_numeric);
+                    if prefix_topology != scope.topology_id {
+                        continue;
+                    }
+                    if prefixes.len() >= limits.max_prefixes {
                         omitted_prefixes += 1;
                         continue;
                     }
@@ -410,10 +599,7 @@ pub fn derive_logical_topology(
                         metric: prefix.metric,
                         external: prefix.external,
                         address_family: prefix.address_family.clone(),
-                        topology_id: topology_value(
-                            prefix.topology_id.as_ref(),
-                            prefix.topology_id_numeric,
-                        ),
+                        topology_id: prefix_topology,
                         evidence_refs: vec![reference.clone()],
                     });
                 }
@@ -427,13 +613,14 @@ pub fn derive_logical_topology(
                 };
                 let (source_kind, canonical_source, source_unresolved) =
                     isis_vertex(&source_identity);
-                if vertices.len() >= MAX_LOGICAL_TOPOLOGY_VERTICES
-                    && !vertices.contains_key(&vertex_id(&source_kind, &canonical_source))
+                if vertices.len() >= limits.max_vertices
+                    && !vertices.contains_key(&vertex_id(&scope, &source_kind, &canonical_source))
                 {
                     omitted_vertices += 1;
                     continue;
                 }
                 let source_id = add_vertex(
+                    &scope,
                     &mut vertices,
                     source_kind,
                     &canonical_source,
@@ -456,13 +643,18 @@ pub fn derive_logical_topology(
                     }
                     let (target_kind, target_identity, target_unresolved) =
                         isis_vertex(&relationship.remote_identity);
-                    if vertices.len() >= MAX_LOGICAL_TOPOLOGY_VERTICES
-                        && !vertices.contains_key(&vertex_id(&target_kind, &target_identity))
+                    if vertices.len() >= limits.max_vertices
+                        && !vertices.contains_key(&vertex_id(
+                            &scope,
+                            &target_kind,
+                            &target_identity,
+                        ))
                     {
                         omitted_vertices += 1;
                         continue;
                     }
                     let target = add_vertex(
+                        &scope,
                         &mut vertices,
                         target_kind,
                         &target_identity,
@@ -480,6 +672,7 @@ pub fn derive_logical_topology(
                     push_edge(
                         &mut edges,
                         &mut omitted_edges,
+                        limits.max_edges,
                         source_id.clone(),
                         target,
                         &relationship.relationship_type,
@@ -498,7 +691,7 @@ pub fn derive_logical_topology(
                     if prefix_topology != scope.topology_id {
                         continue;
                     }
-                    if prefixes.len() >= MAX_LOGICAL_TOPOLOGY_PREFIXES {
+                    if prefixes.len() >= limits.max_prefixes {
                         omitted_prefixes += 1;
                         continue;
                     }
@@ -542,10 +735,34 @@ pub fn derive_logical_topology(
     if omitted_vertices > 0 || omitted_edges > 0 || omitted_prefixes > 0 {
         warnings.push("logical topology output reached a resource bound".into());
     }
+    let vertex_evidence_omitted = vertices
+        .values()
+        .map(|vertex| vertex.evidence_refs_omitted)
+        .sum::<usize>();
+    let input_limited = input.population_coverage != ScopedPopulationCoverage::Complete
+        || input.declared_scope != AcquisitionScopeContract::CompleteScopedTable
+        || input.normalization_omissions > 0
+        || input.retention_omissions > 0
+        || input.input_conflicts > 0
+        || vertex_evidence_omitted > 0;
+    let experimental_current = input.analysis_mode == "current_operational"
+        && input.source_qualification != "feature_qualified_operational_acquisition";
     let eligibility = if compatible_count == 0 {
         "unresolved_no_compatible_evidence"
-    } else if unresolved_identity || omitted_edges > 0 || omitted_vertices > 0 {
+    } else if unresolved_identity
+        || omitted_edges > 0
+        || omitted_vertices > 0
+        || omitted_prefixes > 0
+        || excluded == compatible_count
+        || input_limited
+    {
         "provisional_incomplete_or_unresolved_identity"
+    } else if input.analysis_mode == "current_operational"
+        && input.observation_freshness != "current"
+    {
+        "provisional_current_operational_evidence_stale_or_unknown"
+    } else if experimental_current {
+        "provisional_current_operational_source_not_live_qualified"
     } else {
         "logical_topology_derived_from_compatible_lsdb_evidence"
     };
@@ -557,9 +774,18 @@ pub fn derive_logical_topology(
         construction_eligibility: eligibility.into(),
         evidence_boundary:
             "advertised_logical_topology_not_physical_connectivity_not_forwarding_state".into(),
+        analysis_time_ns: input.analysis_time_ns,
+        analysis_mode: input.analysis_mode,
+        source_qualification: input.source_qualification,
+        observation_freshness: input.observation_freshness.clone(),
+        population_coverage: input.population_coverage,
+        declared_scope: input.declared_scope,
+        capture_identity: input.capture_identity,
         input_advertisements: entries.len(),
         compatible_advertisements: compatible_count,
+        incompatible_advertisements: incompatible,
         excluded_advertisements: excluded,
+        unknown_lifetime_advertisements: unknown_lifetime,
         omitted_vertices,
         omitted_edges,
         omitted_prefixes,
@@ -584,6 +810,29 @@ pub fn scope_for_entry(entry: &LinkStateEvidence) -> LogicalTopologyScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn topology_input<'a>(
+        entries: &'a [LinkStateEvidence],
+        scope: LogicalTopologyScope,
+    ) -> LogicalTopologyInput<'a> {
+        LogicalTopologyInput {
+            entries,
+            scope,
+            analysis_time_ns: 1_000_000_000,
+            analysis_mode: "synthetic_control".into(),
+            source_qualification: "synthetic_control".into(),
+            observation_freshness: "synthetic_control".into(),
+            population_coverage: ScopedPopulationCoverage::Complete,
+            declared_scope: AcquisitionScopeContract::CompleteScopedTable,
+            capture_identity: None,
+            observation_started_at_ns: Some(1_000_000_000),
+            observation_completed_at_ns: Some(1_000_000_000),
+            normalization_omissions: 0,
+            retention_omissions: 0,
+            input_conflicts: 0,
+            resource_limits: LogicalTopologyResourceLimits::default(),
+        }
+    }
     use crate::igp::{IgpCaptureContext, parse_frr_isis_lsdb, parse_frr_ospf_lsdb};
 
     fn context(command: &str) -> IgpCaptureContext {
@@ -648,7 +897,7 @@ mod tests {
             level: None,
             topology_id: None,
         };
-        let topology = derive_logical_topology(&parsed.entries, scope);
+        let topology = derive_logical_topology(topology_input(&parsed.entries, scope));
         assert_eq!(
             topology
                 .vertices
@@ -740,7 +989,7 @@ mod tests {
             level: Some(2),
             topology_id: None,
         };
-        let topology = derive_logical_topology(&parsed.entries, scope);
+        let topology = derive_logical_topology(topology_input(&parsed.entries, scope));
         assert!(
             topology
                 .vertices
@@ -761,5 +1010,283 @@ mod tests {
                 .iter()
                 .any(|vertex| !vertex.fragment_ids.is_empty())
         );
+    }
+
+    fn simple_ospf_entries() -> Vec<LinkStateEvidence> {
+        let input = serde_json::json!({
+            "default": {
+                "vrfName": "default",
+                "routerLinkStates": {"areas": {"0.0.0.0": [
+                    {
+                        "lsaAge": 1,
+                        "linkStateId": "192.0.2.1",
+                        "advertisingRouter": "192.0.2.1",
+                        "lsaSeqNumber": "80000001",
+                        "checksum": "aaaa",
+                        "routerLinks": {
+                            "link0": {
+                                "linkType": "another Router (point-to-point)",
+                                "neighborRouterId": "192.0.2.2",
+                                "routerInterfaceAddress": "10.0.0.1",
+                                "tos0Metric": 10
+                            }
+                        }
+                    }
+                ]}}
+            }
+        })
+        .to_string();
+        parse_frr_ospf_lsdb(&context(crate::igp::FRR_OSPF_LSDB_COMMAND), &input)
+            .unwrap()
+            .entries
+    }
+
+    fn ospf_scope() -> LogicalTopologyScope {
+        LogicalTopologyScope {
+            protocol: IgpProtocol::Ospfv2,
+            network_namespace: "default".into(),
+            network_instance: Some("default".into()),
+            protocol_instance: Some("0".into()),
+            area: Some("0.0.0.0".into()),
+            level: None,
+            topology_id: None,
+        }
+    }
+
+    #[test]
+    fn advertisement_lifetime_is_evaluated_at_analysis_time() {
+        let entries = simple_ospf_entries();
+        let mut input = topology_input(&entries, ospf_scope());
+        let valid = derive_logical_topology(topology_input(&entries, ospf_scope()));
+        assert!(!valid.edges.is_empty());
+        input.analysis_time_ns = 1_000_000_000 + 3_600_000_000_000;
+        let expired = derive_logical_topology(input);
+        assert!(expired.edges.is_empty());
+        assert_eq!(
+            expired.excluded_advertisements,
+            expired.compatible_advertisements
+        );
+        assert_eq!(
+            expired.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+
+        let mut future = topology_input(&entries, ospf_scope());
+        future.analysis_time_ns = 999_999_999;
+        let future_topology = derive_logical_topology(future);
+        assert!(future_topology.edges.is_empty());
+
+        let mut missing_lifetime = entries.clone();
+        missing_lifetime[0].age_seconds = None;
+        let unknown = derive_logical_topology(topology_input(&missing_lifetime, ospf_scope()));
+        assert!(unknown.edges.is_empty());
+        assert_eq!(unknown.unknown_lifetime_advertisements, 1);
+    }
+
+    #[test]
+    fn scoped_vertex_identity_differs_across_independent_scopes() {
+        let entries = simple_ospf_entries();
+        let first = derive_logical_topology(topology_input(&entries, ospf_scope()));
+        let mut second_scope = ospf_scope();
+        second_scope.network_instance = Some("other-vrf".into());
+        let second = derive_logical_topology(topology_input(&entries, second_scope));
+        assert!(first.edges.is_empty() || second.edges.is_empty());
+        let first_id = vertex_id(&ospf_scope(), &LogicalVertexKind::OspfRouter, "192.0.2.1");
+        let second_id = vertex_id(
+            &LogicalTopologyScope {
+                network_instance: Some("other-vrf".into()),
+                ..ospf_scope()
+            },
+            &LogicalVertexKind::OspfRouter,
+            "192.0.2.1",
+        );
+        assert_ne!(first_id, second_id);
+    }
+
+    #[test]
+    fn partial_input_contract_prevents_definitive_complete_topology() {
+        let entries = simple_ospf_entries();
+        let mut input = topology_input(&entries, ospf_scope());
+        input.population_coverage = ScopedPopulationCoverage::Partial;
+        let topology = derive_logical_topology(input);
+        assert!(!topology.edges.is_empty());
+        assert_eq!(
+            topology.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+    }
+
+    #[test]
+    fn logical_edge_identity_is_stable_across_metric_change_but_unresolved_parallel_evidence_is_not_collapsed()
+     {
+        let entries = simple_ospf_entries();
+        let first = derive_logical_topology(topology_input(&entries, ospf_scope()));
+        let mut changed = entries.clone();
+        changed[0].advertised_relationships[0].metric = Some(99);
+        let second = derive_logical_topology(topology_input(&changed, ospf_scope()));
+        assert_eq!(first.edges.len(), 1);
+        assert_eq!(second.edges.len(), 1);
+        assert_eq!(
+            first.edges[0].id, second.edges[0].id,
+            "a metric observation change must not manufacture a different logical relationship identity"
+        );
+
+        let mut incomplete_a = entries.clone();
+        incomplete_a[0].advertised_relationships[0].local_interface_address = None;
+        incomplete_a[0].advertised_relationships[0].remote_interface_address = None;
+        let mut incomplete_b = incomplete_a.clone();
+        incomplete_b[0].sequence = Some("80000002".into());
+        let a = derive_logical_topology(topology_input(&incomplete_a, ospf_scope()));
+        let b = derive_logical_topology(topology_input(&incomplete_b, ospf_scope()));
+        assert_ne!(
+            a.edges[0].id, b.edges[0].id,
+            "parallel/unresolved advertisements without interface identity must not silently collapse"
+        );
+    }
+
+    #[test]
+    fn logical_topology_large_input_terminates_at_explicit_resource_bounds() {
+        let base = simple_ospf_entries();
+        let mut entries = Vec::new();
+        for index in 0..10_000usize {
+            let mut entry = base[0].clone();
+            entry.lsa_lsp_identity = format!("192.0.{}.{}", index / 250 + 1, index % 250 + 1);
+            entry.advertising_router_or_system = entry.lsa_lsp_identity.clone();
+            entry.sequence = Some(format!("8{index:07x}"));
+            entries.push(entry);
+        }
+        let started = std::time::Instant::now();
+        let mut input = topology_input(&entries, ospf_scope());
+        input.resource_limits = LogicalTopologyResourceLimits {
+            max_vertices: 64,
+            max_edges: 128,
+            max_prefixes: 128,
+        };
+        let topology = derive_logical_topology(input);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert_eq!(topology.input_advertisements, 10_000);
+        assert!(topology.vertices.len() <= MAX_LOGICAL_TOPOLOGY_VERTICES);
+        assert!(topology.edges.len() <= MAX_LOGICAL_TOPOLOGY_EDGES);
+        assert!(topology.omitted_vertices > 0 || topology.omitted_edges > 0);
+        assert_eq!(
+            topology.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+    }
+
+    #[test]
+    fn vertex_edge_prefix_and_evidence_reference_bounds_are_explicit() {
+        let base = simple_ospf_entries();
+        let mut entries = Vec::new();
+        for index in 0..32usize {
+            let mut entry = base[0].clone();
+            entry.lsa_lsp_identity = format!("192.0.{}.{}", index / 250 + 1, index % 250 + 1);
+            entry.advertising_router_or_system = entry.lsa_lsp_identity.clone();
+            entry.sequence = Some(format!("8{index:07x}"));
+            entries.push(entry);
+        }
+
+        let mut vertex_input = topology_input(&entries, ospf_scope());
+        vertex_input.resource_limits.max_vertices = 4;
+        let vertex_limited = derive_logical_topology(vertex_input);
+        assert!(vertex_limited.vertices.len() <= 4);
+        assert!(vertex_limited.omitted_vertices > 0);
+        assert_eq!(
+            vertex_limited.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+
+        let mut edge_input = topology_input(&entries, ospf_scope());
+        edge_input.resource_limits.max_edges = 3;
+        let edge_limited = derive_logical_topology(edge_input);
+        assert!(edge_limited.edges.len() <= 3);
+        assert!(edge_limited.omitted_edges > 0);
+        assert_eq!(
+            edge_limited.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+
+        let mut prefix_entry = base[0].clone();
+        prefix_entry.reachability_prefixes = (0..4)
+            .map(|index| crate::igp::LinkStatePrefix {
+                prefix: format!("198.51.100.{index}/32"),
+                metric: Some(10),
+                topology_id: None,
+                topology_id_numeric: None,
+                external: Some(false),
+                address_family: Some("ipv4-unicast".into()),
+                extensions: Default::default(),
+            })
+            .collect();
+        let prefix_entries = vec![prefix_entry];
+        let mut prefix_input = topology_input(&prefix_entries, ospf_scope());
+        prefix_input.resource_limits.max_prefixes = 2;
+        let prefix_limited = derive_logical_topology(prefix_input);
+        assert_eq!(prefix_limited.prefixes.len(), 2);
+        assert_eq!(prefix_limited.omitted_prefixes, 2);
+        assert_eq!(
+            prefix_limited.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+
+        let mut repeated = Vec::new();
+        for index in 0..300usize {
+            let mut entry = base[0].clone();
+            entry.lsa_lsp_identity = format!("192.0.2.{}", index % 250 + 1);
+            entry.sequence = Some(format!("9{index:07x}"));
+            repeated.push(entry);
+        }
+        let evidence_limited = derive_logical_topology(topology_input(&repeated, ospf_scope()));
+        assert!(
+            evidence_limited
+                .vertices
+                .iter()
+                .any(|vertex| vertex.evidence_refs_omitted > 0),
+            "supporting evidence-reference bound must be explicit"
+        );
+        assert_eq!(
+            evidence_limited.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+    }
+
+    #[test]
+    fn all_conflicting_advertisements_cannot_establish_current_topology() {
+        let mut entries = simple_ospf_entries();
+        for entry in &mut entries {
+            entry.identity_conflict = true;
+        }
+        let topology = derive_logical_topology(topology_input(&entries, ospf_scope()));
+        assert!(topology.edges.is_empty());
+        assert_eq!(topology.excluded_advertisements, entries.len());
+        assert_eq!(
+            topology.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+    }
+
+    #[test]
+    #[ignore = "measurement-only topology scaling evidence; run explicitly"]
+    fn logical_topology_scaling_measurements() {
+        let base = simple_ospf_entries();
+        for records in [100usize, 1_000, 10_000] {
+            let mut entries = Vec::new();
+            for index in 0..records {
+                let mut entry = base[0].clone();
+                entry.lsa_lsp_identity = format!("192.0.{}.{}", index / 250 + 1, index % 250 + 1);
+                entry.advertising_router_or_system = entry.lsa_lsp_identity.clone();
+                entry.sequence = Some(format!("8{index:07x}"));
+                entries.push(entry);
+            }
+            let started = std::time::Instant::now();
+            let topology = derive_logical_topology(topology_input(&entries, ospf_scope()));
+            eprintln!(
+                "igp-topology-scaling records={records} vertices={} edges={} prefixes={} elapsed_ms={}",
+                topology.vertices.len(),
+                topology.edges.len(),
+                topology.prefixes.len(),
+                started.elapsed().as_millis()
+            );
+        }
     }
 }

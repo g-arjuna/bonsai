@@ -1,0 +1,2656 @@
+{
+  "schema": "bonsai.bn026.igp-protocol-extension-coverage.v1",
+  "revision": "2026-11-28.per-feature.initial",
+  "owner_backlog": "BN-026",
+  "authority": "capability tracking only; no entry grants acquisition, normalization, analytics or live qualification",
+  "dimensions": [
+    "protocol_version",
+    "extension",
+    "nos",
+    "exact_release_or_build",
+    "hardware_or_software_applicability",
+    "acquisition_source",
+    "raw_evidence_availability",
+    "normalization_support",
+    "semantic_interpretation",
+    "analytical_support",
+    "operational_qualification"
+  ],
+  "support_states": [
+    "unknown",
+    "unsupported",
+    "reported_by_source",
+    "preserved",
+    "normalized",
+    "semantically_interpreted",
+    "analytical",
+    "independently_validated",
+    "not_implemented",
+    "experimental_shadow"
+  ],
+  "unknown_vs_unsupported": "unknown means the source/support has not been established; unsupported is a positive source or NOS limitation and must not be inferred from absence",
+  "entries": [
+    {
+      "domain": "ospf",
+      "protocol_version": "ospfv2",
+      "extension": "base router/network/stub/external LSAs and neighbor state",
+      "acquisition_sources": [
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "structured CLI JSON neighbor/database detail subset",
+          "normalization_support": "normalized initial subset",
+          "semantic_interpretation": "identity/lifetime/metric/reachability subset interpreted",
+          "analytical_support": "bounded scoped logical topology candidate",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05"
+      ],
+      "notes": "No complete opaque/type-specific LSA or forwarding claim."
+    },
+    {
+      "domain": "ospf",
+      "protocol_version": "ospfv3",
+      "extension": "base OSPFv3 LSA model",
+      "acquisition_sources": [
+        "structured CLI JSON",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-16"
+      ],
+      "notes": "Separate implementation increment; IPv6 prefixes in OSPFv2 structures are not acceptable."
+    },
+    {
+      "domain": "ospf",
+      "protocol_version": "ospfv3",
+      "extension": "address-family extensions",
+      "acquisition_sources": [
+        "structured CLI JSON",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "ospf",
+      "protocol_version": "ospfv2/ospfv3",
+      "extension": "opaque LSAs",
+      "acquisition_sources": [
+        "structured CLI JSON",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "ospf",
+      "protocol_version": "ospfv2/ospfv3",
+      "extension": "extended LSAs and extended LSA TLVs",
+      "acquisition_sources": [
+        "structured CLI JSON",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "isis",
+      "protocol_version": "is-is",
+      "extension": "level-1/level-2 adjacency and LSP base identity",
+      "acquisition_sources": [
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "structured CLI JSON neighbor/database detail subset",
+          "normalization_support": "normalized initial subset",
+          "semantic_interpretation": "level/system/pseudonode/fragment/lifetime subset interpreted",
+          "analytical_support": "bounded scoped logical topology candidate",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05"
+      ]
+    },
+    {
+      "domain": "isis",
+      "protocol_version": "is-is",
+      "extension": "IPv4 reachability",
+      "acquisition_sources": [
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "extIpReach/old-style reachability visible when rendered",
+          "normalization_support": "normalized when exposed",
+          "semantic_interpretation": "metric/address-family subset interpreted",
+          "analytical_support": "prefix evidence attached to logical topology",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05"
+      ]
+    },
+    {
+      "domain": "isis",
+      "protocol_version": "is-is",
+      "extension": "IPv6 reachability and interface addresses",
+      "acquisition_sources": [
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "ipv6Reach/localIfaceIpv6 visible when rendered",
+          "normalization_support": "normalized when exposed",
+          "semantic_interpretation": "IPv6 reachability subset interpreted; topology-specific forwarding not established",
+          "analytical_support": "prefix evidence attached to logical topology",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-16"
+      ],
+      "notes": "Initial parser support exists; stronger IPv4/IPv6 topology separation remains review work."
+    },
+    {
+      "domain": "isis",
+      "protocol_version": "is-is",
+      "extension": "single-topology and multi-topology operation",
+      "acquisition_sources": [
+        "structured CLI JSON",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "mtId/mtName visible only when rendered",
+          "normalization_support": "numeric topology identifier normalized when exposed",
+          "semantic_interpretation": "typed topology selection provisional; unknown membership is not proof of default topology",
+          "analytical_support": "topology-aware scoped derivation candidate",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "isis",
+      "protocol_version": "is-is",
+      "extension": "wide metrics",
+      "acquisition_sources": [
+        "structured CLI JSON",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "rendered metric fields visible",
+          "normalization_support": "metric value normalized when exposed",
+          "semantic_interpretation": "wide-vs-narrow encoding semantics not independently validated",
+          "analytical_support": "metric used only as advertised logical metric",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05"
+      ]
+    },
+    {
+      "domain": "isis",
+      "protocol_version": "is-is",
+      "extension": "pseudonodes and LSP fragments",
+      "acquisition_sources": [
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "structured LSP identity subset",
+          "normalization_support": "pseudonode/fragment identity normalized",
+          "semantic_interpretation": "pseudonode/system semantics interpreted for logical vertices",
+          "analytical_support": "transit/pseudonode logical topology candidate",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "graceful restart",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "non-stop forwarding",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "overload state",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "BFD interaction",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "adjacency lifecycle changes",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "flooding/synchronization state",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "protocol_lifecycle",
+      "protocol_version": "ospf/isis",
+      "extension": "SPF convergence state",
+      "acquisition_sources": [
+        "native structured operational state",
+        "model-driven telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-05",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "administrative groups",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "extended affinities",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "SRLG",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "TE metric",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "bandwidth",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "delay",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "traffic_engineering",
+      "protocol_version": "ospf/isis",
+      "extension": "loss",
+      "acquisition_sources": [
+        "IGP TE extensions",
+        "BGP-LS",
+        "native operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-05",
+        "BN-026-11"
+      ],
+      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+    },
+    {
+      "domain": "sr_mpls",
+      "protocol_version": "ospf/isis",
+      "extension": "SRGB",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native MPLS/LFIB"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "sr_mpls",
+      "protocol_version": "ospf/isis",
+      "extension": "SRLB",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native MPLS/LFIB"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "sr_mpls",
+      "protocol_version": "ospf/isis",
+      "extension": "Prefix-SID",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native MPLS/LFIB"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "sr_mpls",
+      "protocol_version": "ospf/isis",
+      "extension": "Adj-SID",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native MPLS/LFIB"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "sr_mpls",
+      "protocol_version": "ospf/isis",
+      "extension": "LAN Adj-SID",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native MPLS/LFIB"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "sr_mpls",
+      "protocol_version": "ospf/isis",
+      "extension": "algorithm and label/index semantics",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native MPLS/LFIB"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "srv6",
+      "protocol_version": "ospf/isis",
+      "extension": "locators",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native SRv6 operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "srv6",
+      "protocol_version": "ospf/isis",
+      "extension": "endpoint behaviors",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native SRv6 operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "srv6",
+      "protocol_version": "ospf/isis",
+      "extension": "End.X behaviors",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native SRv6 operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "srv6",
+      "protocol_version": "ospf/isis",
+      "extension": "service SIDs",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native SRv6 operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "srv6",
+      "protocol_version": "ospf/isis",
+      "extension": "compressed SID mechanisms",
+      "acquisition_sources": [
+        "IGP extensions",
+        "BGP-LS",
+        "native SRv6 operational state"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "LFA",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "Remote LFA",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "TI-LFA",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "node protection",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "link protection",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "SRLG protection",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "fast_reroute",
+      "protocol_version": "ospf/isis",
+      "extension": "repair-path evidence",
+      "acquisition_sources": [
+        "native operational state",
+        "model-driven telemetry",
+        "independent path computation"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "Flex-Algo",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "SPF",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "ECMP",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "UCMP",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "CSPF",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "disjoint paths",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "advanced_algorithms",
+      "protocol_version": "ospf/isis",
+      "extension": "microloop avoidance",
+      "acquisition_sources": [
+        "normalized scoped topology",
+        "native operational state",
+        "BGP-LS where applicable"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-09",
+        "BN-026-11",
+        "BN-026-12"
+      ]
+    },
+    {
+      "domain": "transport_correlation",
+      "protocol_version": "multi-protocol",
+      "extension": "LDP",
+      "acquisition_sources": [
+        "native operational state",
+        "BGP-LS",
+        "PCEP",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-08",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "transport_correlation",
+      "protocol_version": "multi-protocol",
+      "extension": "RSVP-TE",
+      "acquisition_sources": [
+        "native operational state",
+        "BGP-LS",
+        "PCEP",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-08",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "transport_correlation",
+      "protocol_version": "multi-protocol",
+      "extension": "SR policies",
+      "acquisition_sources": [
+        "native operational state",
+        "BGP-LS",
+        "PCEP",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-08",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "transport_correlation",
+      "protocol_version": "multi-protocol",
+      "extension": "LFIB",
+      "acquisition_sources": [
+        "native operational state",
+        "BGP-LS",
+        "PCEP",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-08",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "transport_correlation",
+      "protocol_version": "multi-protocol",
+      "extension": "native route evidence",
+      "acquisition_sources": [
+        "native operational state",
+        "BGP-LS",
+        "PCEP",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-08",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "transport_correlation",
+      "protocol_version": "multi-protocol",
+      "extension": "installed forwarding evidence",
+      "acquisition_sources": [
+        "native operational state",
+        "BGP-LS",
+        "PCEP",
+        "model-driven telemetry"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-07",
+        "BN-026-08",
+        "BN-026-09",
+        "BN-026-11"
+      ]
+    },
+    {
+      "domain": "external_sources",
+      "protocol_version": "multi-protocol",
+      "extension": "BGP-LS",
+      "acquisition_sources": [
+        "BGP-LS",
+        "PCEP",
+        "gNMI/NETCONF/telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-02",
+        "BN-026-03",
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "external_sources",
+      "protocol_version": "multi-protocol",
+      "extension": "PCEP",
+      "acquisition_sources": [
+        "BGP-LS",
+        "PCEP",
+        "gNMI/NETCONF/telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-02",
+        "BN-026-03",
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "external_sources",
+      "protocol_version": "multi-protocol",
+      "extension": "model-driven telemetry",
+      "acquisition_sources": [
+        "BGP-LS",
+        "PCEP",
+        "gNMI/NETCONF/telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-02",
+        "BN-026-03",
+        "BN-026-16"
+      ]
+    },
+    {
+      "domain": "external_sources",
+      "protocol_version": "multi-protocol",
+      "extension": "native structured operational state",
+      "acquisition_sources": [
+        "BGP-LS",
+        "PCEP",
+        "gNMI/NETCONF/telemetry",
+        "structured CLI JSON"
+      ],
+      "nos": {
+        "frr": {
+          "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
+          "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_linux": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR Linux software applicability unknown; tracked separately from SR OS",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        },
+        "sr_os": {
+          "exact_release_or_build": "unknown",
+          "hardware_or_software_applicability": "SR OS hardware/software applicability unknown; tracked separately from SR Linux",
+          "raw_evidence_availability": "unknown",
+          "normalization_support": "unknown",
+          "semantic_interpretation": "unknown",
+          "analytical_support": "unknown",
+          "operational_qualification": "unqualified"
+        }
+      },
+      "backlog": [
+        "BN-026-01",
+        "BN-026-02",
+        "BN-026-03",
+        "BN-026-16"
+      ]
+    }
+  ],
+  "raw_retention_policy": {
+    "extension_reported_by_source": "visible only if the chosen source exposes it",
+    "extension_preserved": "bounded extension maps or raw artifacts only under explicit retention policy",
+    "extension_normalized": "typed normalized field with parser revision",
+    "extension_semantically_interpreted": "meaning validated against protocol/source contract",
+    "extension_used_in_analysis": "consumed by explicit analytical contract",
+    "extension_independently_validated": "separate genuine evidence or oracle confirms behavior",
+    "limitation": "structured CLI output cannot prove complete unknown-TLV retention for TLVs it never exposed; no unbounded raw-data retention"
+  }
+}

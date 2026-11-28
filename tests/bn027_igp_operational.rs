@@ -5,21 +5,26 @@
 use bonsai::config::TargetConfig;
 use bonsai::enrichment::igp::{
     IGP_FRR_ACQUISITION_PROFILE, IgpEvidenceIdentity, observation_from_normalization,
-    persist_observation, read_observation,
+    persist_observation, read_observation, record_acquisition_failure,
 };
 use bonsai::graph::GraphStore;
 use bonsai::igp::{
     FRR_OSPF_LSDB_COMMAND, FRR_OSPF_NEIGHBOR_COMMAND, IgpCaptureContext, IgpCaptureNormalization,
     IgpFamilyNormalizationSummary, IgpProtocol, parse_frr_ospf_lsdb, parse_frr_ospf_neighbors,
 };
-use bonsai::igp_topology::{LogicalTopologyScope, LogicalVertexKind, derive_logical_topology};
+use bonsai::igp_topology::{
+    LogicalTopologyInput, LogicalTopologyScope, LogicalVertexKind, derive_logical_topology,
+};
 use bonsai::semantic_evidence::ScopedPopulationCoverage;
 use std::sync::Arc;
 
 fn context(command: &str) -> IgpCaptureContext {
     let mut context = IgpCaptureContext::new(command, "synthetic_integration_control");
-    context.canonical_device = Some("fixture-device".into());
+    context.canonical_device = Some(bonsai::enrichment::native_routing::canonical_device_id(
+        &test_target(),
+    ));
     context.protocol_instance = Some("0".into());
+    context.batch_identity = Some("synchronous-synthetic-control-batch".into());
     context
 }
 
@@ -370,6 +375,116 @@ async fn older_start_and_conflicting_replay_are_rejected_exact_replay_is_idempot
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_acquisition_persistence_converges_on_newer_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = std::sync::Arc::new(GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap());
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    let older = observation(1_000_000, &complete);
+    let newer = observation(2_000_000, &complete);
+    let (older_result, newer_result) = tokio::join!(
+        persist_observation(&store, &older),
+        persist_observation(&store, &newer)
+    );
+    assert!(
+        older_result.is_ok() || newer_result.is_ok(),
+        "at least one transactional persistence attempt must succeed"
+    );
+    let target = test_target();
+    let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+    let retained = read_observation(&store, &identity).await.unwrap();
+    assert_eq!(retained.batch_identity, "batch-2000000");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_batch_and_envelope_digest_with_different_normalization_is_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    let original = observation(2_000_000, &complete);
+    persist_observation(&store, &original).await.unwrap();
+
+    let different = normalization_with_families(None, Some(&populated_lsdb_input()));
+    let conflicting = observation(2_000_000, &different);
+    assert_eq!(conflicting.batch_identity, original.batch_identity);
+    assert_eq!(conflicting.envelope_sha256, original.envelope_sha256);
+    let error = persist_observation(&store, &conflicting).await.unwrap_err();
+    assert!(
+        error.to_string().contains("equal-position"),
+        "same digest/different normalization must not be replay: {error}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contradictory_nested_evidence_is_rejected_at_persistence_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    let mut bad = observation(1_000_000, &complete);
+    bad.families.get_mut("ospf_neighbors").unwrap().adjacencies[0].canonical_device =
+        Some("different-device".into());
+    let error = persist_observation(&store, &bad).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("canonical device identity mismatch"),
+        "{error}"
+    );
+
+    let mut wrong_command = observation(1_000_000, &complete);
+    let entry = &mut wrong_command
+        .families
+        .get_mut("ospf_neighbors")
+        .unwrap()
+        .adjacencies[0];
+    entry.provenance = std::sync::Arc::new(bonsai::igp::IgpSourceProvenance {
+        command: FRR_OSPF_LSDB_COMMAND.into(),
+        ..entry.provenance.as_ref().clone()
+    });
+    let error = persist_observation(&store, &wrong_command)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("command does not match"),
+        "{error}"
+    );
+}
+
+fn synthetic_topology_input<'a>(
+    entries: &'a [bonsai::igp::LinkStateEvidence],
+    scope: LogicalTopologyScope,
+) -> LogicalTopologyInput<'a> {
+    LogicalTopologyInput {
+        entries,
+        scope,
+        analysis_time_ns: 1_000_000_000,
+        analysis_mode: "synthetic_control".into(),
+        source_qualification: "synthetic_control".into(),
+        observation_freshness: "synthetic_control".into(),
+        population_coverage: ScopedPopulationCoverage::Complete,
+        declared_scope: bonsai::semantic_evidence::AcquisitionScopeContract::CompleteScopedTable,
+        capture_identity: None,
+        observation_started_at_ns: Some(1_000_000_000),
+        observation_completed_at_ns: Some(1_000_000_000),
+        normalization_omissions: 0,
+        retention_omissions: 0,
+        input_conflicts: 0,
+        resource_limits: Default::default(),
+    }
+}
+
 #[test]
 fn logical_topology_preserves_transit_vertices_and_directed_metrics() {
     let input = serde_json::json!({
@@ -389,7 +504,7 @@ fn logical_topology_preserves_transit_vertices_and_directed_metrics() {
     })
     .to_string();
     let parsed = parse_frr_ospf_lsdb(&context(FRR_OSPF_LSDB_COMMAND), &input).unwrap();
-    let topology = derive_logical_topology(
+    let topology = derive_logical_topology(synthetic_topology_input(
         &parsed.entries,
         LogicalTopologyScope {
             protocol: IgpProtocol::Ospfv2,
@@ -400,7 +515,7 @@ fn logical_topology_preserves_transit_vertices_and_directed_metrics() {
             level: None,
             topology_id: None,
         },
-    );
+    ));
     assert!(
         topology
             .vertices
@@ -439,6 +554,263 @@ fn logical_topology_preserves_transit_vertices_and_directed_metrics() {
     );
 }
 
+fn empty_neighbor_input() -> String {
+    serde_json::json!({
+        "default": {"vrfName": "default", "neighbors": {}}
+    })
+    .to_string()
+}
+
+fn with_lsdb_coverage(
+    normalization: &mut IgpCaptureNormalization,
+    coverage: ScopedPopulationCoverage,
+) {
+    let summary = normalization
+        .families
+        .iter_mut()
+        .find(|family| family.family == "ospf_lsdb")
+        .expect("ospf lsdb summary");
+    summary.population_coverage = coverage;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn complete_retained_population_is_not_replaced_by_partial_normalization() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(1_000_000, &complete))
+        .await
+        .unwrap();
+
+    let mut partial = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    with_lsdb_coverage(&mut partial, ScopedPopulationCoverage::Partial);
+    persist_observation(&store, &observation(2_000_000, &partial))
+        .await
+        .unwrap();
+
+    let target = test_target();
+    let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+    let retained = read_observation(&store, &identity).await.unwrap();
+    let lsdb = retained.families.get("ospf_lsdb").unwrap();
+    assert_eq!(
+        lsdb.summary.population_coverage,
+        ScopedPopulationCoverage::Partial,
+        "latest attempt must remain partial"
+    );
+    assert_eq!(
+        lsdb.retained_summary.as_ref().unwrap().population_coverage,
+        ScopedPopulationCoverage::Complete,
+        "retained evidence must keep its original complete coverage"
+    );
+    assert_eq!(lsdb.link_state_entries.len(), 1);
+    assert_eq!(lsdb.latest_partial_link_state_entries.len(), 1);
+    assert_eq!(
+        lsdb.retained.as_ref().unwrap().evidence_state,
+        "stale_last_usable"
+    );
+    assert_ne!(
+        lsdb.retained.as_ref().unwrap().capture_id,
+        lsdb.latest_attempt.capture_id.as_deref().unwrap(),
+        "failed/partial latest capture must not rewrite retained capture identity"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_partial_population_is_explicitly_partial_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let mut partial = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    with_lsdb_coverage(&mut partial, ScopedPopulationCoverage::Partial);
+    persist_observation(&store, &observation(1_000_000, &partial))
+        .await
+        .unwrap();
+    let target = test_target();
+    let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+    let retained = read_observation(&store, &identity).await.unwrap();
+    let lsdb = retained.families.get("ospf_lsdb").unwrap();
+    assert_eq!(lsdb.link_state_entries.len(), 1);
+    assert_eq!(
+        lsdb.retained.as_ref().unwrap().evidence_state,
+        "partial_current"
+    );
+    assert_eq!(
+        lsdb.retained_summary.as_ref().unwrap().population_coverage,
+        ScopedPopulationCoverage::Partial
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn valid_empty_and_inactive_scope_can_replace_nonempty_retained_population() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let populated = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(1_000_000, &populated))
+        .await
+        .unwrap();
+
+    let empty =
+        normalization_with_families(Some(&empty_neighbor_input()), Some(&populated_lsdb_input()));
+    persist_observation(&store, &observation(2_000_000, &empty))
+        .await
+        .unwrap();
+    let target = test_target();
+    let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+    let retained = read_observation(&store, &identity).await.unwrap();
+    let neighbors = retained.families.get("ospf_neighbors").unwrap();
+    assert!(neighbors.adjacencies.is_empty());
+    assert!(
+        neighbors
+            .retained_summary
+            .as_ref()
+            .unwrap()
+            .positive_empty_population
+    );
+    assert_eq!(
+        neighbors.retained.as_ref().unwrap().evidence_state,
+        "current"
+    );
+
+    let mut inactive =
+        normalization_with_families(Some(&empty_neighbor_input()), Some(&populated_lsdb_input()));
+    let summary = inactive
+        .families
+        .iter_mut()
+        .find(|family| family.family == "ospf_neighbors")
+        .unwrap();
+    summary.scope_absent_or_inactive = true;
+    summary.positive_empty_population = false;
+    summary.population_coverage = ScopedPopulationCoverage::Unknown;
+    summary.declared_scope = bonsai::semantic_evidence::AcquisitionScopeContract::Unknown;
+    persist_observation(&store, &observation(3_000_000, &inactive))
+        .await
+        .unwrap();
+    let retained = read_observation(&store, &identity).await.unwrap();
+    let neighbors = retained.families.get("ospf_neighbors").unwrap();
+    assert!(neighbors.adjacencies.is_empty());
+    assert!(
+        neighbors
+            .retained_summary
+            .as_ref()
+            .unwrap()
+            .scope_absent_or_inactive
+    );
+    assert_eq!(
+        neighbors.retained.as_ref().unwrap().evidence_state,
+        "current"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consecutive_failures_preserve_successful_evidence_timing_and_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(1_000_000, &complete))
+        .await
+        .unwrap();
+    let target = test_target();
+    let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+    let before_failure = read_observation(&store, &identity).await.unwrap();
+    let original_lsdb_observed_at = before_failure
+        .families
+        .get("ospf_lsdb")
+        .unwrap()
+        .retained
+        .as_ref()
+        .unwrap()
+        .observed_at
+        .clone();
+    record_acquisition_failure(
+        &store,
+        &target,
+        3_000_000,
+        "transport_failure",
+        "first synthetic failure",
+    )
+    .await
+    .unwrap();
+    record_acquisition_failure(
+        &store,
+        &target,
+        4_000_000,
+        "transport_failure",
+        "second synthetic failure",
+    )
+    .await
+    .unwrap();
+    let retained = read_observation(&store, &identity).await.unwrap();
+    assert_eq!(retained.acquisition_started_at_ns, Some(1_000_000));
+    assert_eq!(retained.acquisition_completed_at_ns, Some(1_001_000));
+    assert_eq!(retained.batch_identity, "batch-1000000");
+    let attempt = retained.latest_attempt.as_ref().unwrap();
+    assert_eq!(attempt.outcome, "failed");
+    assert_eq!(attempt.started_at_ns, Some(4_000_000));
+    assert_eq!(
+        attempt.completed_at_ns, None,
+        "a transport failure must not fabricate acquisition completion"
+    );
+    assert!(
+        attempt
+            .failure_detail
+            .as_deref()
+            .unwrap()
+            .contains("second")
+    );
+    let lsdb = retained.families.get("ospf_lsdb").unwrap();
+    assert_eq!(lsdb.link_state_entries.len(), 1);
+    assert_eq!(lsdb.retained_summary.as_ref().unwrap().outcome, "complete");
+    assert_eq!(
+        lsdb.retained.as_ref().unwrap().observed_at,
+        original_lsdb_observed_at,
+        "consecutive failures must preserve the original retained evidence observation identity"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_failed_acquisition_is_attempt_only_not_positive_empty_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+    let target = test_target();
+    record_acquisition_failure(
+        &store,
+        &target,
+        5_000_000,
+        "transport_failure",
+        "initial synthetic failure",
+    )
+    .await
+    .unwrap();
+    let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+    let retained = read_observation(&store, &identity).await.unwrap();
+    assert!(retained.families.is_empty());
+    assert_eq!(retained.acquisition_started_at_ns, None);
+    assert_eq!(retained.acquisition_completed_at_ns, None);
+    let attempt = retained.latest_attempt.as_ref().unwrap();
+    assert_eq!(attempt.outcome, "failed");
+    assert_eq!(attempt.started_at_ns, Some(5_000_000));
+    assert_eq!(attempt.completed_at_ns, None);
+}
+
 // ---- Authorized HTTP query boundary ----
 
 async fn http_harness() -> (
@@ -456,6 +828,18 @@ async fn http_harness() -> (
             username: "bn027-viewer".into(),
             password_hash: "test-verifier".into(),
             role: "viewer".into(),
+            enabled: true,
+            last_login_ns: 0,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+        })
+        .unwrap();
+    store
+        .auth_store
+        .upsert_user(&bonsai::auth_store::AuthUser {
+            username: "bn027-operator".into(),
+            password_hash: "test-verifier".into(),
+            role: "operator".into(),
             enabled: true,
             last_login_ns: 0,
             created_at_ns: 0,
@@ -495,11 +879,13 @@ async fn authorized_query_returns_retained_evidence_and_topology() {
         .unwrap();
     let request = axum::http::Request::builder()
         .method("GET")
-        .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true")
+        .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true&analysis_mode=synthetic_control&as_of_ns=1001000")
         .header("authorization", format!("Bearer {token}"))
         .body(axum::body::Body::empty())
         .unwrap();
-    let response = tower::ServiceExt::oneshot(router, request).await.unwrap();
+    let response = tower::ServiceExt::oneshot(router.clone(), request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
@@ -509,6 +895,9 @@ async fn authorized_query_returns_retained_evidence_and_topology() {
     assert_eq!(body["adjacency_count"], 1);
     assert!(body["link_state_entry_count"].as_u64().unwrap() >= 1);
     let topology = &body["logical_topology"];
+    assert_eq!(topology["analysis_mode"], "synthetic_control");
+    assert_eq!(topology["analysis_time_ns"], 1001000);
+    assert_eq!(topology["population_coverage"], "complete");
     assert!(
         topology["edges"]
             .as_array()
@@ -524,11 +913,209 @@ async fn authorized_query_returns_retained_evidence_and_topology() {
             .iter()
             .any(|family| family["family"] == "ospf_lsdb")
     );
+    let current_request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true")
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let current_response = tower::ServiceExt::oneshot(router.clone(), current_request)
+        .await
+        .unwrap();
+    assert_eq!(current_response.status(), axum::http::StatusCode::OK);
+    let current_bytes = axum::body::to_bytes(current_response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let current_body: serde_json::Value = serde_json::from_slice(&current_bytes).unwrap();
+    assert_eq!(
+        current_body["analysis_time"]["retained_observation_freshness"],
+        "stale"
+    );
+    assert_ne!(
+        current_body["logical_topology"]["construction_eligibility"],
+        "logical_topology_derived_from_compatible_lsdb_evidence",
+        "stale synthetic evidence must not establish a definitive current topology"
+    );
+
     // No raw command output or secrets are exposed. Fixed command identity is
     // metadata; retained output text and credential material are not.
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(!text.contains("password"));
     assert!(!text.contains("nbrState"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scoped_authorization_and_selector_validation_are_enforced() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(1_000_000, &complete))
+        .await
+        .unwrap();
+
+    let canonical = "containerlab:clab-bonsai-bn027-frr1";
+    let (_id, key) = store
+        .auth_store
+        .create_api_key(
+            "bn027-scoped",
+            &format!("routing:read:speaker={canonical}"),
+            0,
+        )
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2")
+            .header("authorization", format!("Bearer {key}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    let (_id, wrong_key) = store
+        .auth_store
+        .create_api_key(
+            "bn027-wrong-device",
+            "routing:read:speaker=containerlab:clab-bonsai-bn027-other",
+            0,
+        )
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2")
+            .header("authorization", format!("Bearer {wrong_key}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    for uri in [
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=rip",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&level=2",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=isis&area=0.0.0.0",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=isis&level=3",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=red",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=4096",
+        "/api/devices/192.0.2.11/igp-evidence/frr?network_instance=",
+        "/api/devices/192.0.2.11/igp-evidence/frr?as_of_ns=-1",
+    ] {
+        let response = tower::ServiceExt::oneshot(
+            router.clone(),
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "{uri}"
+        );
+    }
+
+    // Tenant/RD ownership remains audit-only in the established BN-005 policy.
+    // The response must expose that mode rather than claiming strict isolation.
+    let (_id, tenant_key) = store
+        .auth_store
+        .create_api_key("bn027-tenant", "routing:read:tenant_id=acme", 0)
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2")
+            .header("authorization", format!("Bearer {tenant_key}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.headers().get("x-bonsai-ownership-mode").unwrap(),
+        "audit-only"
+    );
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    // Authorization is canonical-device scoped, while the inventory selector is
+    // the management address. A canonical external id is not silently accepted
+    // as a management-address selector.
+    let response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/devices/{canonical}/igp-evidence/frr?protocol=ospfv2"
+            ))
+            .header("authorization", format!("Bearer {key}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn readonly_viewer_is_denied_collection() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr/collect")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn operator_role_passes_collection_admission_before_environment_dependencies() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let token = bonsai::http_server::mint_jwt("bn027-operator", "operator", &store)
+        .await
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr/collect")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        response.status(),
+        axum::http::StatusCode::FORBIDDEN,
+        "operator must pass role admission; missing lab dependencies may fail later explicitly"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -561,4 +1148,46 @@ async fn unauthorized_query_is_rejected_and_missing_evidence_is_explicit() {
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["reason_code"], "igp_evidence_unavailable");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn management_address_reassignment_preserves_canonical_evidence_boundary() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(1_000_000, &complete))
+        .await
+        .unwrap();
+    let mut moved = test_target();
+    moved.address = "192.0.2.12".into();
+    assert!(registry.remove_device("192.0.2.11").unwrap().is_some());
+    registry
+        .add_device_with_audit(moved, "bn027-test", "test_reassign_management_address")
+        .expect("reassign inventory management address");
+
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    for (address, expected) in [
+        ("192.0.2.11", axum::http::StatusCode::NOT_FOUND),
+        ("192.0.2.12", axum::http::StatusCode::OK),
+    ] {
+        let response = tower::ServiceExt::oneshot(
+            router.clone(),
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/devices/{address}/igp-evidence/frr?protocol=ospfv2&analysis_mode=synthetic_control&as_of_ns=1001000"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), expected, "{address}");
+    }
 }

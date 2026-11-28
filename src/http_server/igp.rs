@@ -99,6 +99,7 @@ fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::Targe
 
 const MAX_RETURNED_ADJACENCIES: usize = 2048;
 const MAX_RETURNED_LSDB_ENTRIES: usize = 4096;
+const MAX_IGP_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct IgpQueryParams {
@@ -110,6 +111,8 @@ pub struct IgpQueryParams {
     pub topology_id: Option<String>,
     #[serde(default)]
     pub include_topology: bool,
+    pub analysis_mode: Option<String>,
+    pub as_of_ns: Option<i64>,
 }
 
 fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) -> bool {
@@ -119,6 +122,85 @@ fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) 
         Some("isis") | Some("is-is") => protocol == crate::igp::IgpProtocol::Isis,
         _ => false,
     }
+}
+
+fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
+    if let Some(protocol) = params.protocol.as_deref()
+        && !matches!(protocol, "ospf" | "ospfv2" | "isis" | "is-is")
+    {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_igp_protocol_selector",
+            "protocol must be ospf/ospfv2 or isis/is-is",
+        ));
+    }
+    for (name, value) in [
+        ("network_instance", params.network_instance.as_deref()),
+        ("protocol_instance", params.protocol_instance.as_deref()),
+        ("area", params.area.as_deref()),
+        ("topology_id", params.topology_id.as_deref()),
+    ] {
+        if value.is_some_and(|value| {
+            value.trim().is_empty() || value.len() > 128 || value.chars().any(|c| c.is_control())
+        }) {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_igp_selector",
+                &format!("{name} selector is missing, control-bearing or excessively long"),
+            ));
+        }
+    }
+    let protocol_is_ospf = matches!(params.protocol.as_deref(), Some("ospf" | "ospfv2"));
+    let protocol_is_isis = matches!(params.protocol.as_deref(), Some("isis" | "is-is"));
+    if (protocol_is_ospf && params.level.is_some()) || (protocol_is_isis && params.area.is_some()) {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_protocol_scope_combination",
+            "OSPF uses area scope and IS-IS uses level scope; do not mix them",
+        ));
+    }
+    if let Some(level) = params.level
+        && !matches!(level, 1 | 2)
+    {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_igp_level_selector",
+            "IS-IS level must be 1 or 2",
+        ));
+    }
+    if let Some(topology_id) = params.topology_id.as_deref() {
+        let valid_numeric_topology = topology_id
+            .parse::<u64>()
+            .ok()
+            .is_some_and(|value| value <= 4095);
+        if !valid_numeric_topology {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_topology_selector",
+                "topology_id must be a standardized numeric topology identifier in the range 0..=4095; vendor display labels are not authoritative selectors",
+            ));
+        }
+    }
+    if params.as_of_ns.is_some_and(|value| value <= 0) {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_analysis_time",
+            "as_of_ns must be a positive nanosecond timestamp",
+        ));
+    }
+    if let Some(mode) = params.analysis_mode.as_deref()
+        && !matches!(
+            mode,
+            "current_operational" | "historical_retained" | "synthetic_control"
+        )
+    {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_analysis_mode",
+            "analysis_mode must be current_operational, historical_retained or synthetic_control",
+        ));
+    }
+    Ok(())
 }
 
 fn family_summary_json(summary: &crate::igp::IgpFamilyNormalizationSummary) -> Value {
@@ -135,6 +217,7 @@ pub(super) async fn query(
     Query(params): Query<IgpQueryParams>,
 ) -> ApiResult {
     let target = lookup_target(&state, &address)?;
+    validate_selectors(&params)?;
     if !native_cli_scope_allows(&extensions, &target) {
         return Err(api_error(
             StatusCode::FORBIDDEN,
@@ -156,10 +239,25 @@ pub(super) async fn query(
             )
         })?;
 
+    let analysis_mode = params
+        .analysis_mode
+        .clone()
+        .unwrap_or_else(|| "current_operational".into());
+    let analysis_time_ns = params.as_of_ns.unwrap_or_else(crate::graph::common::now_ns);
+    let observation_freshness = match observation.acquisition_completed_at_ns {
+        Some(completed) if analysis_time_ns >= completed => {
+            if analysis_time_ns - completed <= 300 * 1_000_000_000 {
+                "current"
+            } else {
+                "stale"
+            }
+        }
+        Some(_) => "future_dated_observation",
+        None => "no_retained_observation_time",
+    };
+
     let mut adjacencies: Vec<&crate::igp::IgpAdjacencyEvidence> = Vec::new();
     let mut lsdb_entries: Vec<&crate::igp::LinkStateEvidence> = Vec::new();
-    let mut adjacency_truncated = false;
-    let mut lsdb_truncated = false;
     for family in observation.families.values() {
         for entry in &family.adjacencies {
             if !protocol_matches(&params.protocol, entry.protocol) {
@@ -186,10 +284,6 @@ pub(super) async fn query(
             if params.level.is_some() && adjacency_level != params.level {
                 continue;
             }
-            if adjacencies.len() >= MAX_RETURNED_ADJACENCIES {
-                adjacency_truncated = true;
-                continue;
-            }
             adjacencies.push(entry);
         }
         for entry in &family.link_state_entries {
@@ -212,13 +306,14 @@ pub(super) async fn query(
             if params.level.is_some() && entry.level != params.level {
                 continue;
             }
-            if lsdb_entries.len() >= MAX_RETURNED_LSDB_ENTRIES {
-                lsdb_truncated = true;
-                continue;
-            }
             lsdb_entries.push(entry);
         }
     }
+
+    let adjacency_truncated = adjacencies.len() > MAX_RETURNED_ADJACENCIES;
+    let lsdb_truncated = lsdb_entries.len() > MAX_RETURNED_LSDB_ENTRIES;
+    let returned_adjacencies = &adjacencies[..adjacencies.len().min(MAX_RETURNED_ADJACENCIES)];
+    let returned_lsdb_entries = &lsdb_entries[..lsdb_entries.len().min(MAX_RETURNED_LSDB_ENTRIES)];
 
     let mut topology_json = Value::Null;
     if params.include_topology {
@@ -274,9 +369,66 @@ pub(super) async fn query(
                 level: params.level,
                 topology_id: params.topology_id.clone(),
             };
+            let family_name = if protocol == crate::igp::IgpProtocol::Ospfv2 {
+                "ospf_lsdb"
+            } else {
+                "isis_lsdb"
+            };
+            let retained_summary = observation
+                .families
+                .get(family_name)
+                .and_then(|family| family.retained_summary.as_ref())
+                .or_else(|| {
+                    observation
+                        .families
+                        .get(family_name)
+                        .map(|family| &family.summary)
+                });
+            let accounting = retained_summary.map(|summary| &summary.accounting);
+            let normalization_omissions = accounting
+                .map(|a| {
+                    a.records_omitted
+                        + a.relationships_omitted
+                        + a.prefixes_omitted
+                        + a.extension_fields_omitted
+                })
+                .unwrap_or(0);
+            let input_conflicts = accounting.map(|a| a.conflicting_identities).unwrap_or(0);
+            let retention_omissions = observation
+                .families
+                .get(family_name)
+                .and_then(|family| family.retained.as_ref())
+                .map(|retained| retained.facts_omitted_by_retention)
+                .unwrap_or(0);
             let owned: Vec<crate::igp::LinkStateEvidence> =
                 lsdb_entries.iter().map(|e| (*e).clone()).collect();
-            let topology = crate::igp_topology::derive_logical_topology(&owned, scope);
+            let topology = crate::igp_topology::derive_logical_topology(
+                crate::igp_topology::LogicalTopologyInput {
+                    entries: &owned,
+                    scope,
+                    analysis_time_ns,
+                    analysis_mode: analysis_mode.clone(),
+                    source_qualification: observation.identity.source_provenance.clone(),
+                    observation_freshness: observation_freshness.into(),
+                    population_coverage: retained_summary
+                        .map(|summary| summary.population_coverage)
+                        .unwrap_or(crate::semantic_evidence::ScopedPopulationCoverage::Unknown),
+                    declared_scope: retained_summary
+                        .map(|summary| summary.declared_scope)
+                        .unwrap_or(crate::semantic_evidence::AcquisitionScopeContract::Unknown),
+                    capture_identity: observation
+                        .families
+                        .get(family_name)
+                        .and_then(|family| family.retained.as_ref())
+                        .map(|retained| retained.capture_id.clone()),
+                    observation_started_at_ns: observation.acquisition_started_at_ns,
+                    observation_completed_at_ns: observation.acquisition_completed_at_ns,
+                    normalization_omissions,
+                    retention_omissions,
+                    input_conflicts,
+                    resource_limits: Default::default(),
+                },
+            );
             topology_json = serde_json::to_value(&topology)
                 .unwrap_or_else(|_| json!({"error": "topology_encoding_failed"}));
         } else {
@@ -301,7 +453,7 @@ pub(super) async fn query(
         })
         .count();
 
-    Ok(Json(json!({
+    let payload = json!({
         "device_id": observation.identity.canonical_device_id,
         "network_namespace": observation.identity.network_namespace,
         "acquisition_profile": observation.identity.acquisition_profile,
@@ -310,20 +462,35 @@ pub(super) async fn query(
         "acquisition_completed_at_ns": observation.acquisition_completed_at_ns,
         "software_release": observation.software_release,
         "envelope_sha256": observation.envelope_sha256,
+        "latest_attempt": observation.latest_attempt,
+        "analysis_time": {
+            "mode": analysis_mode,
+            "as_of_ns": analysis_time_ns,
+            "current_operational_max_observation_age_seconds": 300,
+            "retained_observation_freshness": observation_freshness,
+        },
         "families": observation.families.values()
             .map(|family| json!({
                 "family": family.family,
                 "command": family.command,
-                "summary": family_summary_json(&family.summary),
+                "latest_attempt": &family.latest_attempt,
+                "latest_summary": family_summary_json(&family.summary),
+                "retained": &family.retained,
+                "retained_summary": family.retained_summary.as_ref().map(family_summary_json),
                 "retained_adjacencies": family.adjacencies.len(),
                 "retained_link_state_entries": family.link_state_entries.len(),
+                "latest_partial_adjacencies": family.latest_partial_adjacencies.len(),
+                "latest_partial_link_state_entries": family.latest_partial_link_state_entries.len(),
             }))
             .collect::<Vec<_>>(),
-        "adjacencies": adjacencies,
-        "adjacency_count": adjacencies.len(),
+        "adjacencies": returned_adjacencies,
+        "adjacency_count": returned_adjacencies.len(),
+        "adjacency_total_matching": adjacencies.len(),
         "adjacency_truncated": adjacency_truncated,
-        "link_state_entries": lsdb_entries,
-        "link_state_entry_count": lsdb_entries.len(),
+        "link_state_entries": returned_lsdb_entries,
+        "link_state_entry_count": returned_lsdb_entries.len(),
+        "link_state_entries_total_matching": lsdb_entries.len(),
+        "link_state_entries_analyzed": lsdb_entries.len(),
         "link_state_entries_truncated": lsdb_truncated,
         "unresolved_adjacency_identities": unresolved_adjacency_identities,
         "unresolved_link_state_identities": unresolved_lsdb_identities,
@@ -332,7 +499,24 @@ pub(super) async fn query(
         "missing_analytical_prerequisites": missing_prerequisites(&observation),
         "evidence_boundary": "retained_protocol_evidence_not_physical_topology_not_forwarding_state",
         "authoritative_projection": "none",
-    })))
+    });
+    let serialized_bytes = serde_json::to_vec(&payload)
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "igp_response_encoding_failed",
+                "IGP evidence response could not be encoded",
+            )
+        })?
+        .len();
+    if serialized_bytes > MAX_IGP_RESPONSE_BYTES {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "igp_response_too_large",
+            "IGP evidence response exceeded the bounded serialized response size; narrow the selector",
+        ));
+    }
+    Ok(Json(payload))
 }
 
 fn missing_prerequisites(
@@ -340,24 +524,36 @@ fn missing_prerequisites(
 ) -> Vec<String> {
     let mut missing = Vec::new();
     for (family, snapshot) in &observation.families {
-        if snapshot.summary.outcome != "complete" {
-            missing.push(format!(
-                "{family}:latest outcome {}",
-                snapshot.summary.outcome
-            ));
-        }
-        if snapshot.summary.population_coverage
+        let Some(retained_summary) = snapshot.retained_summary.as_ref() else {
+            missing.push(format!("{family}:no retained evidence"));
+            continue;
+        };
+        if retained_summary.population_coverage
             != crate::semantic_evidence::ScopedPopulationCoverage::Complete
-            && !snapshot.summary.scope_absent_or_inactive
+            && !retained_summary.scope_absent_or_inactive
         {
             missing.push(format!(
-                "{family}:coverage {:?}",
-                snapshot.summary.population_coverage
+                "{family}:retained coverage {:?}",
+                retained_summary.population_coverage
             ));
+        }
+        if snapshot
+            .retained
+            .as_ref()
+            .is_none_or(|retained| retained.evidence_state == "stale_last_usable")
+        {
+            missing.push(format!("{family}:retained evidence is stale last usable"));
         }
     }
     if observation.families.is_empty() {
         missing.push("no IGP family evidence retained".into());
+    }
+    if observation
+        .latest_attempt
+        .as_ref()
+        .is_some_and(|attempt| attempt.outcome == "failed")
+    {
+        missing.push("latest acquisition attempt failed; response is retained evidence".into());
     }
     missing
 }
@@ -386,7 +582,7 @@ pub(super) async fn collect(
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported_or_unqualified_release",
-            "IGP release/build evidence does not satisfy the qualified FRR operational profile",
+            "IGP release/build evidence does not satisfy the experimental shadow FRR feature profile",
         ));
     }
     let credentials =
@@ -434,6 +630,21 @@ pub(super) async fn collect(
         .await;
         match result {
             Ok(observation) => {
+                let current_target = lookup_target(&operation_state, &target.primary_ip())?;
+                let original_canonical =
+                    crate::enrichment::native_routing::canonical_device_id(&target);
+                let current_canonical =
+                    crate::enrichment::native_routing::canonical_device_id(&current_target);
+                if current_canonical != original_canonical
+                    || current_target.software_build != target.software_build
+                    || !current_target.enabled
+                {
+                    return Err(api_error(
+                        StatusCode::CONFLICT,
+                        "inventory_identity_changed_during_acquisition",
+                        "inventory identity or release changed during acquisition; stale acquisition authority was not persisted",
+                    ));
+                }
                 let id = crate::enrichment::igp::persist_observation(
                     &operation_state.store,
                     &observation,
@@ -448,7 +659,7 @@ pub(super) async fn collect(
                 })?;
                 Ok(Json(json!({
                     "observation_id": id,
-                    "outcome": "success",
+                    "outcome": observation.latest_attempt.as_ref().map(|a| a.outcome.as_str()).unwrap_or("unknown"),
                     "device_id": observation.identity.canonical_device_id,
                     "batch_identity": observation.batch_identity,
                     "acquisition_started_at_ns": observation.acquisition_started_at_ns,
@@ -456,10 +667,14 @@ pub(super) async fn collect(
                     "families": observation.families.values()
                         .map(|family| json!({
                             "family": family.family,
-                            "outcome": family.summary.outcome,
+                            "command_outcome": family.summary.outcome,
+                            "normalization_outcome": family.latest_attempt.normalization_outcome.as_deref(),
                             "population_coverage": format!("{:?}", family.summary.population_coverage),
+                            "retained_evidence_state": family.retained.as_ref().map(|r| r.evidence_state.as_str()),
                             "retained_adjacencies": family.adjacencies.len(),
                             "retained_link_state_entries": family.link_state_entries.len(),
+                            "latest_partial_adjacencies": family.latest_partial_adjacencies.len(),
+                            "latest_partial_link_state_entries": family.latest_partial_link_state_entries.len(),
                         }))
                         .collect::<Vec<_>>(),
                     "authoritative_projection": "none",
@@ -467,6 +682,21 @@ pub(super) async fn collect(
                 })))
             }
             Err(error) => {
+                let current_target = lookup_target(&operation_state, &target.primary_ip())?;
+                let original_canonical =
+                    crate::enrichment::native_routing::canonical_device_id(&target);
+                let current_canonical =
+                    crate::enrichment::native_routing::canonical_device_id(&current_target);
+                if current_canonical != original_canonical
+                    || current_target.software_build != target.software_build
+                    || !current_target.enabled
+                {
+                    return Err(api_error(
+                        StatusCode::CONFLICT,
+                        "inventory_identity_changed_during_acquisition",
+                        "inventory identity or release changed during acquisition; stale acquisition authority was not persisted",
+                    ));
+                }
                 let text = error.to_string();
                 let class = if text.contains("shadow dispatch refused") {
                     "unsupported_or_unqualified_release"
@@ -475,7 +705,7 @@ pub(super) async fn collect(
                 } else {
                     "capture_transport_or_interpretation_failed"
                 };
-                crate::enrichment::igp::record_acquisition_failure(
+                if let Err(persist_error) = crate::enrichment::igp::record_acquisition_failure(
                     &operation_state.store,
                     &target,
                     attempt_started_at_ns,
@@ -483,7 +713,15 @@ pub(super) async fn collect(
                     &text,
                 )
                 .await
-                .ok();
+                {
+                    return Err(api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "igp_failure_persistence_failed",
+                        &format!(
+                            "IGP acquisition failed and the failure attempt could not be persisted: {persist_error}"
+                        ),
+                    ));
+                }
                 Err(api_error(
                     StatusCode::FAILED_DEPENDENCY,
                     class,

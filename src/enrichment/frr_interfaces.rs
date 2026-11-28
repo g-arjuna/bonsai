@@ -324,7 +324,7 @@ pub struct CommandExecutionMetadata {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct FamilyAcquisitionAttemptState {
     pub outcome: String,
     #[serde(default)]
