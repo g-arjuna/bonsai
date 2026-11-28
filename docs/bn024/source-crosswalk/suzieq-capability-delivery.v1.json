@@ -1,6 +1,6 @@
 {
   "ledger_version": "suzieq-capability-delivery.v1",
-  "generated_at": "2026-11-27T04:00:13Z",
+  "generated_at": "2026-11-28T14:12:03Z",
   "upstream": {
     "repository": "https://github.com/netenglabs/suzieq",
     "revision": "75198b5585ebef91f0659b6b1ec3c964cc2cd1ad",
@@ -14,19 +14,19 @@
   },
   "counting_methodology": {
     "capability_family_denominator": "27 upstream object families: 19 polled service YAML families plus 8 derived/virtual sqobject families",
-    "individual_capability_denominator": "66 curated capabilities generated from actual upstream acquisition, query, summarize, assert, specialized object and cross-cutting lifecycle behaviors; not one per schema field or command",
+    "individual_capability_denominator": "68 curated capabilities generated from actual upstream acquisition, query, summarize, assert, specialized object and cross-cutting lifecycle behaviors plus explicitly bounded Bonsai/BN-026 improvements; not one per schema field or command",
     "upstream_capability_count": 64,
-    "enterprise_or_bonsai_improvement_entries_without_upstream_implementation": 2,
+    "enterprise_or_bonsai_improvement_entries_without_upstream_implementation": 4,
     "warning": "Do not compute a single overall SuzieQ parity percentage across unlike domains. Use per-domain/per-family numerators and denominators.",
     "implementation_completion_definition": "Completed equivalent credit is limited to EXISTING_EQUIVALENT plus completed NATIVE_PORT_IMPLEMENTED slices. IMPROVE_UPON_UPSTREAM entries that are not implemented are planned improvements, not completed equivalence. EXISTING_PARTIAL and PORT_REQUIRED are never completion credit."
   },
   "summary_counts": {
     "by_disposition": {
       "EXISTING_EQUIVALENT": 1,
-      "EXISTING_PARTIAL": 25,
-      "IMPROVE_UPON_UPSTREAM": 1,
+      "EXISTING_PARTIAL": 26,
+      "IMPROVE_UPON_UPSTREAM": 3,
       "NATIVE_PORT_IMPLEMENTED": 1,
-      "PORT_REQUIRED": 38
+      "PORT_REQUIRED": 37
     },
     "by_domain": {
       "Neighbor intelligence": {
@@ -44,14 +44,14 @@
       },
       "Routing": {
         "upstream_capabilities": 10,
-        "ledger_capabilities": 10,
+        "ledger_capabilities": 12,
         "bonsai_equivalent": 1,
         "existing_equivalent": 1,
         "native_port_implemented": 0,
         "completed_improvement": 0,
         "planned_improvement": 0,
-        "partial": 3,
-        "missing": 6,
+        "partial": 6,
+        "missing": 5,
         "unassessed": 0,
         "deliberately_excluded": 0
       },
@@ -128,8 +128,8 @@
         "native_port_implemented": 0,
         "completed_improvement": 0,
         "planned_improvement": 0,
-        "partial": 4,
-        "missing": 7,
+        "partial": 5,
+        "missing": 6,
         "unassessed": 0,
         "deliberately_excluded": 0
       },
@@ -190,9 +190,9 @@
       "completed_existing_equivalent": 1,
       "completed_native_port_implemented": 1,
       "completed_improvement": 0,
-      "partially_implemented": 25,
+      "partially_implemented": 29,
       "planned_improvement_not_completed": 1,
-      "not_implemented_port_required": 38
+      "not_implemented_port_required": 36
     }
   },
   "nos_service_depth": {
@@ -7075,16 +7075,26 @@
       "historical_lifecycle_requirements": "explicit active/withdrawn/stale/gap lifecycle; observation time distinct from validity",
       "known_upstream_defaults_and_limitations": "Exact commands, version selectors, cleaner functions and schema defaults are inventoried in nos_service_depth and suzieq-upstream-inventory.v1.json; upstream commonly uses all-version selectors and normalize-time defaults.",
       "bonsai": {
-        "disposition": "PORT_REQUIRED",
-        "implementation_source_locations": [],
-        "actual_qualification_evidence": [],
+        "disposition": "EXISTING_PARTIAL",
+        "implementation_source_locations": [
+          "src/igp.rs",
+          "scripts/frr_igp_capture.py",
+          "tests/fixtures/igp/frr_ospf_neighbors.synthetic.json",
+          "tests/fixtures/igp/frr_ospf_lsdb.synthetic.json",
+          "tests/test_frr_igp_capture.py"
+        ],
+        "actual_qualification_evidence": [
+          "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"
+        ],
         "missing_functionality": [
-          "OSPF neighbor normalizer",
-          "adjacency state machine",
-          "duplicate router-ID conflict handling"
+          "production collection wiring and durable lifecycle projection",
+          "OSPF interface cost/network-type/hello-interval correlation",
+          "adjacency uptime acquisition correlation",
+          "operator/API assertion workflow",
+          "operational duplicate/conflicting adjacency reconciliation beyond normalized evidence flags"
         ],
         "beyond_upstream": [],
-        "implementation_state": "not_implemented_port_required",
+        "implementation_state": "partially_implemented",
         "counts_as_completed_equivalent": false,
         "counts_as_planned_improvement": false
       },
@@ -9021,6 +9031,140 @@
       "acceptance_scenarios": [
         "unknown construct is hole not permissive",
         "policy inheritance deterministic"
+      ],
+      "reuse_license_disposition": "Apache-2.0 upstream study/reimplementation permitted by BN-024-00; no SuzieQ runtime dependency; verbatim fixture/template reuse requires separate approved_reuse review."
+    },
+    {
+      "capability_id": "isisAdj.acquisition",
+      "domain": "Routing",
+      "enterprise_use_case": "IS-IS adjacency state, level, circuit, topology and holdtime evidence",
+      "upstream": {
+        "implemented_in_pinned_release": false,
+        "revision": "75198b5585ebef91f0659b6b1ec3c964cc2cd1ad",
+        "service_or_object": null,
+        "source_paths_functions": [],
+        "schema": null,
+        "nos_depth_key": null,
+        "observed_behavior": "Bonsai/BN-026 requirement; no equivalent polled upstream service implementation in the pinned SuzieQ inventory",
+        "inventory_reference": "suzieq-upstream-inventory.v1.json"
+      },
+      "required_acquisition_sources": "vendor structured JSON/XML/CLI/TextFSM commands recorded in upstream YAML where applicable; Bonsai should prefer native structured/model-driven sources and never use arbitrary writes",
+      "required_typed_semantics": "schema-shaped acquisition, cleaner extraction, malformed/missing handling and qualification",
+      "required_identity_dimensions": [
+        "canonical_device",
+        "namespace/tenant/scope",
+        "service-specific key fields",
+        "network_namespace_or_asic where applicable",
+        "vrf/network-instance where applicable",
+        "parent/subinterface axes where applicable",
+        "source/session_epoch",
+        "evidence_digest"
+      ],
+      "required_query_assertion_behavior": "schema-shaped acquisition, cleaner extraction, malformed/missing handling and qualification",
+      "historical_lifecycle_requirements": "explicit active/withdrawn/stale/gap lifecycle; observation time distinct from validity",
+      "known_upstream_defaults_and_limitations": "Exact commands, version selectors, cleaner functions and schema defaults are inventoried in nos_service_depth and suzieq-upstream-inventory.v1.json; upstream commonly uses all-version selectors and normalize-time defaults.",
+      "bonsai": {
+        "disposition": "IMPROVE_UPON_UPSTREAM",
+        "implementation_source_locations": [
+          "src/igp.rs",
+          "scripts/frr_igp_capture.py",
+          "tests/test_frr_igp_capture.py",
+          "tests/fixtures/igp/frr_isis_neighbors.synthetic.json",
+          "tests/fixtures/igp/frr_isis_lsdb.synthetic.json"
+        ],
+        "actual_qualification_evidence": [
+          "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"
+        ],
+        "missing_functionality": [
+          "production collection wiring and durable lifecycle projection",
+          "interface metric correlation",
+          "system-id canonicalization only after explicit identifier evidence",
+          "operator/API assertion workflow"
+        ],
+        "beyond_upstream": [],
+        "implementation_state": "partially_implemented",
+        "counts_as_completed_equivalent": false,
+        "counts_as_planned_improvement": false
+      },
+      "dependencies": [
+        "BN-021 trusted identity",
+        "BN-022 scoped reads",
+        "BN-024 typed facts/normalizer registry"
+      ],
+      "existing_backlog_owner": "BN-026-05",
+      "acceptance_scenarios": [
+        "genuine vendor fixture or typed synthetic regression labeled correctly",
+        "missing/malformed evidence remains explicit unknown or partial",
+        "identity collision regression passes"
+      ],
+      "reuse_license_disposition": "Apache-2.0 upstream study/reimplementation permitted by BN-024-00; no SuzieQ runtime dependency; verbatim fixture/template reuse requires separate approved_reuse review."
+    },
+    {
+      "capability_id": "igpLsdb.acquisition",
+      "domain": "Routing",
+      "enterprise_use_case": "OSPF LSDB and IS-IS LSP link-state evidence with sequence, lifetime, advertised relationships, metrics, prefixes, MT context and provenance",
+      "upstream": {
+        "implemented_in_pinned_release": false,
+        "revision": "75198b5585ebef91f0659b6b1ec3c964cc2cd1ad",
+        "service_or_object": null,
+        "source_paths_functions": [],
+        "schema": null,
+        "nos_depth_key": null,
+        "observed_behavior": "Bonsai/BN-026 requirement; no equivalent polled upstream service implementation in the pinned SuzieQ inventory",
+        "inventory_reference": "suzieq-upstream-inventory.v1.json"
+      },
+      "required_acquisition_sources": "vendor structured JSON/XML/CLI/TextFSM commands recorded in upstream YAML where applicable; Bonsai should prefer native structured/model-driven sources and never use arbitrary writes",
+      "required_typed_semantics": "schema-shaped acquisition, cleaner extraction, malformed/missing handling and qualification",
+      "required_identity_dimensions": [
+        "canonical_device",
+        "namespace/tenant/scope",
+        "service-specific key fields",
+        "network_namespace_or_asic where applicable",
+        "vrf/network-instance where applicable",
+        "parent/subinterface axes where applicable",
+        "source/session_epoch",
+        "evidence_digest"
+      ],
+      "required_query_assertion_behavior": "schema-shaped acquisition, cleaner extraction, malformed/missing handling and qualification",
+      "historical_lifecycle_requirements": "explicit active/withdrawn/stale/gap lifecycle; observation time distinct from validity",
+      "known_upstream_defaults_and_limitations": "Exact commands, version selectors, cleaner functions and schema defaults are inventoried in nos_service_depth and suzieq-upstream-inventory.v1.json; upstream commonly uses all-version selectors and normalize-time defaults.",
+      "bonsai": {
+        "disposition": "IMPROVE_UPON_UPSTREAM",
+        "implementation_source_locations": [
+          "src/igp.rs",
+          "scripts/frr_igp_capture.py",
+          "tests/test_frr_igp_capture.py",
+          "tests/fixtures/igp/frr_ospf_neighbors.synthetic.json",
+          "tests/fixtures/igp/frr_ospf_lsdb.synthetic.json",
+          "tests/fixtures/igp/frr_isis_neighbors.synthetic.json",
+          "tests/fixtures/igp/frr_isis_lsdb.synthetic.json",
+          "tests/fixtures/igp/MANIFEST.md"
+        ],
+        "actual_qualification_evidence": [
+          "focused candidate verification: Rust igp parser tests and Python fixed-command capture tests; synthetic control evidence only, not live operational qualification"
+        ],
+        "missing_functionality": [
+          "coherent snapshot completeness and replay journal",
+          "OSPFv3 support",
+          "opaque/type-specific TLV completeness",
+          "derived topology construction and SPF validation",
+          "multi-vantage disagreement reconciliation"
+        ],
+        "beyond_upstream": [],
+        "implementation_state": "partially_implemented",
+        "counts_as_completed_equivalent": false,
+        "counts_as_planned_improvement": false
+      },
+      "dependencies": [
+        "BN-021 trusted identity",
+        "BN-022 scoped reads",
+        "BN-024 typed facts/normalizer registry"
+      ],
+      "existing_backlog_owner": "BN-026-05",
+      "acceptance_scenarios": [
+        "genuine vendor fixture or typed synthetic regression labeled correctly",
+        "missing/malformed evidence remains explicit unknown or partial",
+        "identity collision regression passes"
       ],
       "reuse_license_disposition": "Apache-2.0 upstream study/reimplementation permitted by BN-024-00; no SuzieQ runtime dependency; verbatim fixture/template reuse requires separate approved_reuse review."
     }

@@ -1,5 +1,6 @@
 #![recursion_limit = "512"]
 
+pub mod acquisition_envelope;
 pub mod ai_provider;
 pub mod api;
 pub mod archive;
@@ -30,6 +31,7 @@ pub mod graph;
 pub mod ha_coordinator;
 pub mod health_emitter;
 pub mod http_server;
+pub mod igp;
 pub mod ingest;
 pub mod integrations;
 pub mod interface_facts;

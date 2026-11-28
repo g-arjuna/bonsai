@@ -1,0 +1,58 @@
+utc=2026-11-28T17:55:37Z
+sha=3fa33f471db05a58727fbd1bed38fa50c915e0c7
+branch=feat/bn026-igp-lsdb
+rustc=rustc 1.95.0 (59807616e 2026-04-14) binary: rustc commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860 commit-date: 2026-04-14 host: x86_64-unknown-linux-gnu release: 1.95.0 LLVM version: 22.1.2 
+cargo=cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+sccache_stats_before:
+Compile requests                      0
+Compile requests executed             0
+Cache hits                            0
+Cache misses                          0
+Cache hits rate                       -
+Cache timeouts                        0
+Cache read errors                     0
+Forced recaches                       0
+Cache write errors                    0
+Cache errors                          0
+Compilations                          0
+Compilation failures                  0
+Non-cacheable compilations            0
+Non-cacheable calls                   0
+Non-compilation calls                 0
+Unsupported compiler calls            0
+Average cache write               0.000 s
+Average compiler                  0.000 s
+Average cache read hit            0.000 s
+Failed distributed compilations       0
+Cache location                  Local disk: "/home/arjuna/.cache/sccache"
+Base directories                (none)
+Use direct/preprocessor mode?   yes
+Version (client)                0.15.0
+Max cache size                       10 GiB
+memory:
+               total        used        free      shared  buff/cache   available
+Mem:            46Gi        11Gi       8.6Gi       1.0Gi        27Gi        34Gi
+Swap:          8.0Gi       742Mi       7.3Gi
+disk:
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p2  468G  300G  144G  68% /
+/dev/nvme0n1p2  468G  300G  144G  68% /
+native_verify:
+{"ok": true, "dest": "/home/arjuna/.cache/bonsai-ci/lbug-native", "failures": [], "archive_count": 19, "lib_total_bytes": 2504708628, "include_files": 862, "bundle_id": "2b38794b29bd4307f5945da07637e9a9866944ebf3a06b0c74633b60cae58031", "lbug_version": "0.15.3", "materialize": "hardlink", "gate_env": false, "symlink_targets_outside_dest": []}
+lane_marker:
+{
+  "marker_version": 1,
+  "lane_id": "19a1042a50c96f93",
+  "cxxflags_fp": "d9c269ef0f298a6a0b1e808b5c8d2c627403d0bcf8efd730e2c5efcb33eeac67",
+  "created_utc": "2026-11-28T16:44:06Z",
+  "updated_utc": "2026-11-28T16:44:06Z",
+  "label": "",
+  "lbug_mode": "prebuilt",
+  "lbug_native_id": "2b38794b29bd4307f5945da07637e9a9866944ebf3a06b0c74633b60cae58031",
+  "lbug_native_path": "/home/arjuna/.cache/bonsai-ci/lbug-native",
+  "rustc": "1.95.0",
+  "rustc_commit": "59807616e1fa2540724bfbac14d7976d7e4a3860",
+  "cargo": "1.95.0",
+  "cmake": "3.28.3",
+  "cxx": "13.3.0"
+}

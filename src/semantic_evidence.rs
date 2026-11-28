@@ -228,6 +228,12 @@ pub enum ScopedPopulationCoverage {
     Unknown,
 }
 
+impl Default for ScopedPopulationCoverage {
+    fn default() -> Self {
+        Self::Unknown
+    }
+}
+
 /// Declared acquisition-boundary contract. This is intentionally independent
 /// of the records that happened to decode successfully: a complete empty table
 /// is positive evidence only when the command/subscription contract establishes
@@ -244,6 +250,12 @@ pub enum AcquisitionScopeContract {
     ScopedSubset,
     /// The acquisition boundary is missing, malformed or not established.
     Unknown,
+}
+
+impl Default for AcquisitionScopeContract {
+    fn default() -> Self {
+        Self::Unknown
+    }
 }
 
 /// Acquisition coverage tied to one canonical device/scope/namespace and one

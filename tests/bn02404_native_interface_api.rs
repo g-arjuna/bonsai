@@ -210,6 +210,7 @@ fn production_raw_envelope(
             completed_at: rfc3339_ns(started_ns + 900_000_000),
             completed_at_ns: started_ns + 900_000_000,
             deadline_seconds: 40,
+            command_deadline_seconds: None,
             atomic_snapshot: false,
             approved_families: vec![
                 "interfaces".into(),
