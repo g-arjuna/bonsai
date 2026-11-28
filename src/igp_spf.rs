@@ -14,9 +14,11 @@ pub const MAX_SPF_PREDECESSORS_PER_VERTEX: usize = 64;
 pub const MAX_SPF_EQUAL_COST_PATHS: usize = 64;
 pub const MAX_SPF_PATH_VERTICES: usize = 128;
 pub const MAX_SPF_PATH_EVIDENCE_REFS: usize = 256;
+pub const MAX_SPF_ENUMERATION_WORK: usize = 200_000;
 
-/// Caller-selected computation bounds. Production use should retain the
-/// defaults; focused tests can use smaller values to exercise deterministic
+/// Caller-selected computation bounds. Values above the production ceilings are
+/// clamped; in particular the path-vertex ceiling also bounds iterative DFS
+/// depth. Focused tests can use smaller values to exercise deterministic
 /// truncation without large allocations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpfResourceLimits {
@@ -25,6 +27,9 @@ pub struct SpfResourceLimits {
     pub max_equal_cost_paths: usize,
     pub max_path_vertices: usize,
     pub max_path_evidence_refs: usize,
+    /// Global bound covering predecessor traversal attempts, branch expansions
+    /// and evidence-reference processing during equal-cost enumeration.
+    pub max_enumeration_work: usize,
 }
 
 impl Default for SpfResourceLimits {
@@ -35,6 +40,22 @@ impl Default for SpfResourceLimits {
             max_equal_cost_paths: MAX_SPF_EQUAL_COST_PATHS,
             max_path_vertices: MAX_SPF_PATH_VERTICES,
             max_path_evidence_refs: MAX_SPF_PATH_EVIDENCE_REFS,
+            max_enumeration_work: MAX_SPF_ENUMERATION_WORK,
+        }
+    }
+}
+
+impl SpfResourceLimits {
+    fn clamped(self) -> Self {
+        Self {
+            max_relaxations: self.max_relaxations.min(MAX_SPF_RELAXATIONS),
+            max_predecessors_per_vertex: self
+                .max_predecessors_per_vertex
+                .min(MAX_SPF_PREDECESSORS_PER_VERTEX),
+            max_equal_cost_paths: self.max_equal_cost_paths.min(MAX_SPF_EQUAL_COST_PATHS),
+            max_path_vertices: self.max_path_vertices.min(MAX_SPF_PATH_VERTICES),
+            max_path_evidence_refs: self.max_path_evidence_refs.min(MAX_SPF_PATH_EVIDENCE_REFS),
+            max_enumeration_work: self.max_enumeration_work.min(MAX_SPF_ENUMERATION_WORK),
         }
     }
 }
@@ -61,7 +82,20 @@ pub struct LogicalSpfResult {
     pub source_vertex_id: String,
     pub destination_vertex_id: String,
     pub calculation_status: String,
-    pub equal_cost_path_count: usize,
+    /// Exact equal-cost alternative count when enumeration is complete over the
+    /// eligible retained predecessor graph. `null` means unknown or partial.
+    pub equal_cost_path_count: Option<usize>,
+    /// Number of path objects returned in this response.
+    pub returned_path_count: usize,
+    /// Complete paths discovered but omitted because the returned-path ceiling
+    /// was reached. This is a lower bound when enumeration itself is partial.
+    pub omitted_equal_cost_alternatives: usize,
+    pub additional_equal_cost_alternatives_unknown: bool,
+    pub distance_status: String,
+    pub path_enumeration_status: String,
+    pub enumeration_work: usize,
+    pub enumeration_work_limit_exhausted: bool,
+    pub evidence_refs_truncated: bool,
     pub paths: Vec<LogicalSpfPath>,
     pub topology_construction_eligibility: String,
     pub topology_analysis_mode: String,
@@ -70,8 +104,11 @@ pub struct LogicalSpfResult {
     pub resource_bound_exhausted: bool,
     pub missing_metric_edges_excluded: usize,
     pub overflow_edges_excluded: usize,
+    pub unresolved_or_ineligible_edges_excluded: usize,
+    pub malformed_edges_excluded: usize,
     pub predecessors_truncated: usize,
     pub path_enumeration_truncated: bool,
+    pub path_length_bound_exhausted: bool,
     pub zero_cost_cycle_edges_avoided: usize,
     pub evidence_boundary: String,
     pub warnings: Vec<String>,
@@ -79,136 +116,329 @@ pub struct LogicalSpfResult {
 
 type PredecessorMap = BTreeMap<String, Vec<(String, String)>>;
 
-#[allow(clippy::too_many_arguments)]
-fn backtrack_equal_cost_paths(
-    vertex: &str,
+struct EnumerationOutcome {
+    paths: Vec<LogicalSpfPath>,
+    omitted_equal_cost_alternatives: usize,
+    additional_unknown: bool,
+    truncated: bool,
+    path_length_bound_exhausted: bool,
+    work: usize,
+    work_limit_exhausted: bool,
+    evidence_refs_truncated: bool,
+    zero_cost_cycle_edges_avoided: usize,
+}
+
+struct EnumerationFrame {
+    vertex: String,
+    predecessors: Vec<(String, String)>,
+    next_predecessor: usize,
+}
+
+fn result_path(
+    cost: u64,
+    vertices_reverse: &[String],
+    edges_reverse: &[String],
+    edge_evidence: &BTreeMap<String, Vec<String>>,
+    limits: SpfResourceLimits,
+    work: &mut usize,
+    work_limit_exhausted: &mut bool,
+    evidence_refs_truncated: &mut bool,
+) -> LogicalSpfPath {
+    let mut vertices = vertices_reverse.to_vec();
+    let mut edges = edges_reverse.to_vec();
+    vertices.reverse();
+    edges.reverse();
+    let mut evidence_refs = BTreeSet::new();
+    let mut omitted_refs = BTreeSet::new();
+    'evidence: for edge_id in &edges {
+        if let Some(refs) = edge_evidence.get(edge_id) {
+            for reference in refs {
+                if *work >= limits.max_enumeration_work {
+                    *work_limit_exhausted = true;
+                    break 'evidence;
+                }
+                *work += 1;
+                if evidence_refs.contains(reference) || omitted_refs.contains(reference) {
+                    continue;
+                }
+                if evidence_refs.len() >= limits.max_path_evidence_refs {
+                    omitted_refs.insert(reference.clone());
+                } else {
+                    evidence_refs.insert(reference.clone());
+                }
+            }
+        }
+    }
+    if !omitted_refs.is_empty() {
+        *evidence_refs_truncated = true;
+    }
+    LogicalSpfPath {
+        cost,
+        vertices,
+        edges,
+        evidence_refs: evidence_refs.into_iter().collect(),
+        evidence_refs_omitted: omitted_refs.len(),
+    }
+}
+
+/// Iteratively enumerate simple source-reaching paths in the equal-cost
+/// predecessor graph. Every predecessor inspection, branch expansion and
+/// evidence-reference operation consumes the same global work budget. Returned
+/// paths are capped independently: enumeration continues after the return cap
+/// so an exact-limit population is not incorrectly reported as truncated.
+fn enumerate_equal_cost_paths(
+    destination: &str,
     source: &str,
     predecessors: &PredecessorMap,
     edge_evidence: &BTreeMap<String, Vec<String>>,
     limits: SpfResourceLimits,
     cost: u64,
-    vertices_reverse: &mut Vec<String>,
-    edges_reverse: &mut Vec<String>,
-    paths: &mut Vec<LogicalSpfPath>,
-    path_enumeration_truncated: &mut bool,
-    zero_cost_cycle_edges_avoided: &mut usize,
-) {
-    if paths.len() >= limits.max_equal_cost_paths {
-        *path_enumeration_truncated = true;
-        return;
-    }
-    if vertex == source {
-        let mut vertices = vertices_reverse.clone();
-        let mut edges = edges_reverse.clone();
-        vertices.reverse();
-        edges.reverse();
-        let mut evidence_refs = BTreeSet::new();
-        let mut evidence_refs_omitted = 0usize;
-        for edge_id in &edges {
-            if let Some(refs) = edge_evidence.get(edge_id) {
-                for reference in refs {
-                    if evidence_refs.len() >= limits.max_path_evidence_refs {
-                        evidence_refs_omitted += 1;
-                    } else {
-                        evidence_refs.insert(reference.clone());
-                    }
-                }
-            }
-        }
-        paths.push(LogicalSpfPath {
-            cost,
-            vertices,
-            edges,
-            evidence_refs: evidence_refs.into_iter().collect(),
-            evidence_refs_omitted,
-        });
-        return;
-    }
-    if vertices_reverse.len() >= limits.max_path_vertices {
-        *path_enumeration_truncated = true;
-        return;
-    }
-    let Some(preds) = predecessors.get(vertex) else {
-        return;
+) -> EnumerationOutcome {
+    let mut outcome = EnumerationOutcome {
+        paths: Vec::new(),
+        omitted_equal_cost_alternatives: 0,
+        additional_unknown: false,
+        truncated: false,
+        path_length_bound_exhausted: false,
+        work: 0,
+        work_limit_exhausted: false,
+        evidence_refs_truncated: false,
+        zero_cost_cycle_edges_avoided: 0,
     };
-    for (pred_vertex, edge_id) in preds {
-        if vertices_reverse.iter().any(|item| item == pred_vertex) {
-            *zero_cost_cycle_edges_avoided += 1;
+    let mut vertices_reverse = vec![destination.to_string()];
+    let mut edges_reverse = Vec::<String>::new();
+    let mut stack = vec![EnumerationFrame {
+        vertex: destination.to_string(),
+        predecessors: predecessors.get(destination).cloned().unwrap_or_default(),
+        next_predecessor: 0,
+    }];
+
+    while let Some(frame_index) = stack.len().checked_sub(1) {
+        if outcome.work >= limits.max_enumeration_work {
+            outcome.work_limit_exhausted = true;
+            outcome.truncated = true;
+            outcome.additional_unknown = true;
+            break;
+        }
+        if stack[frame_index].vertex == source {
+            let path = result_path(
+                cost,
+                &vertices_reverse,
+                &edges_reverse,
+                edge_evidence,
+                limits,
+                &mut outcome.work,
+                &mut outcome.work_limit_exhausted,
+                &mut outcome.evidence_refs_truncated,
+            );
+            if outcome.paths.len() >= limits.max_equal_cost_paths {
+                outcome.omitted_equal_cost_alternatives += 1;
+            } else {
+                outcome.paths.push(path);
+            }
+            stack.pop();
+            vertices_reverse.pop();
+            edges_reverse.pop();
+            if outcome.work_limit_exhausted {
+                outcome.truncated = true;
+                outcome.additional_unknown = true;
+                break;
+            }
             continue;
         }
-        vertices_reverse.push(pred_vertex.clone());
-        edges_reverse.push(edge_id.clone());
-        backtrack_equal_cost_paths(
-            pred_vertex,
-            source,
-            predecessors,
-            edge_evidence,
-            limits,
-            cost,
-            vertices_reverse,
-            edges_reverse,
-            paths,
-            path_enumeration_truncated,
-            zero_cost_cycle_edges_avoided,
-        );
-        edges_reverse.pop();
-        vertices_reverse.pop();
-        if paths.len() >= limits.max_equal_cost_paths {
-            *path_enumeration_truncated = true;
-            return;
+
+        let mut expanded = false;
+        loop {
+            if outcome.work >= limits.max_enumeration_work {
+                outcome.work_limit_exhausted = true;
+                outcome.truncated = true;
+                outcome.additional_unknown = true;
+                break;
+            }
+            let Some((pred_vertex, edge_id)) = stack[frame_index]
+                .predecessors
+                .get(stack[frame_index].next_predecessor)
+                .cloned()
+            else {
+                break;
+            };
+            stack[frame_index].next_predecessor += 1;
+            outcome.work += 1; // predecessor traversal attempt
+            if vertices_reverse.iter().any(|item| item == &pred_vertex) {
+                outcome.zero_cost_cycle_edges_avoided += 1;
+                continue;
+            }
+            if vertices_reverse.len() >= limits.max_path_vertices {
+                outcome.path_length_bound_exhausted = true;
+                outcome.truncated = true;
+                outcome.additional_unknown = true;
+                continue;
+            }
+            outcome.work += 1; // branch expansion
+            vertices_reverse.push(pred_vertex.clone());
+            edges_reverse.push(edge_id);
+            stack.push(EnumerationFrame {
+                predecessors: predecessors.get(&pred_vertex).cloned().unwrap_or_default(),
+                vertex: pred_vertex,
+                next_predecessor: 0,
+            });
+            expanded = true;
+            break;
+        }
+        if outcome.work_limit_exhausted {
+            break;
+        }
+        if !expanded {
+            stack.pop();
+            vertices_reverse.pop();
+            edges_reverse.pop();
         }
     }
+
+    outcome
+}
+
+fn empty_result(
+    input: &LogicalSpfInput<'_>,
+    calculation_status: &str,
+    distance_status: &str,
+    path_enumeration_status: &str,
+    warnings: Vec<String>,
+) -> LogicalSpfResult {
+    LogicalSpfResult {
+        source_vertex_id: input.source_vertex_id.into(),
+        destination_vertex_id: input.destination_vertex_id.into(),
+        calculation_status: calculation_status.into(),
+        equal_cost_path_count: None,
+        returned_path_count: 0,
+        omitted_equal_cost_alternatives: 0,
+        additional_equal_cost_alternatives_unknown: false,
+        distance_status: distance_status.into(),
+        path_enumeration_status: path_enumeration_status.into(),
+        enumeration_work: 0,
+        enumeration_work_limit_exhausted: false,
+        evidence_refs_truncated: false,
+        paths: Vec::new(),
+        topology_construction_eligibility: input.topology.construction_eligibility.clone(),
+        topology_analysis_mode: input.topology.analysis_mode.clone(),
+        topology_analysis_time_ns: input.topology.analysis_time_ns,
+        relaxations: 0,
+        resource_bound_exhausted: false,
+        missing_metric_edges_excluded: 0,
+        overflow_edges_excluded: 0,
+        unresolved_or_ineligible_edges_excluded: 0,
+        malformed_edges_excluded: 0,
+        predecessors_truncated: 0,
+        path_enumeration_truncated: false,
+        path_length_bound_exhausted: false,
+        zero_cost_cycle_edges_avoided: 0,
+        evidence_boundary:
+            "logical_spf_from_advertised_topology_not_installed_routing_not_forwarding".into(),
+        warnings,
+    }
+}
+
+fn eligible_relationship_type(relationship_type: &str) -> bool {
+    matches!(
+        relationship_type,
+        "point_to_point"
+            | "virtual_link"
+            | "transit_network"
+            | "attachedRouter"
+            | "attached_router"
+            | "extended_is_reachability"
+            | "old_style_is_reachability"
+    )
 }
 
 /// Calculate bounded equal-cost logical paths using directed advertised metrics.
 /// Edges with unknown metric are excluded and counted; they are never treated as
 /// zero cost. Accumulated-cost overflow is excluded and counted. Enumeration is
-/// deterministic and simple-path bounded, so zero-cost cycles cannot recurse
-/// indefinitely.
+/// iterative, deterministic, simple-path bounded and globally work-bounded, so
+/// zero-cost cycles and dense unsuccessful branches cannot recurse or expand
+/// without limit.
 pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
     let topology = input.topology;
-    let limits = input.resource_limits;
-    let vertex_ids: BTreeSet<&str> = topology
-        .vertices
-        .iter()
-        .map(|vertex| vertex.id.as_str())
-        .collect();
+    let limits = input.resource_limits.clamped();
     let mut warnings = Vec::new();
+    let mut vertex_ids = BTreeSet::new();
+    let mut duplicate_vertex_ids = BTreeSet::new();
+    for vertex in &topology.vertices {
+        if !vertex_ids.insert(vertex.id.as_str()) {
+            duplicate_vertex_ids.insert(vertex.id.as_str());
+        }
+    }
+    let mut edge_ids = BTreeSet::new();
+    let mut duplicate_edge_ids = BTreeSet::new();
+    for edge in &topology.edges {
+        if !edge_ids.insert(edge.id.as_str()) {
+            duplicate_edge_ids.insert(edge.id.as_str());
+        }
+    }
+    if !duplicate_vertex_ids.is_empty() || !duplicate_edge_ids.is_empty() {
+        return empty_result(
+            &input,
+            "malformed_logical_topology_input_rejected",
+            "not_established",
+            "not_applicable",
+            vec![format!(
+                "malformed logical topology input: duplicate vertex ids {:?}, duplicate edge ids {:?}",
+                duplicate_vertex_ids, duplicate_edge_ids
+            )],
+        );
+    }
     let topology_definitive = topology.construction_eligibility
         == "logical_topology_derived_from_compatible_lsdb_evidence";
     if !vertex_ids.contains(input.source_vertex_id)
         || !vertex_ids.contains(input.destination_vertex_id)
     {
-        return LogicalSpfResult {
-            source_vertex_id: input.source_vertex_id.into(),
-            destination_vertex_id: input.destination_vertex_id.into(),
-            calculation_status: "source_or_destination_unresolved_in_scoped_logical_topology"
-                .into(),
-            equal_cost_path_count: 0,
-            paths: Vec::new(),
-            topology_construction_eligibility: topology.construction_eligibility.clone(),
-            topology_analysis_mode: topology.analysis_mode.clone(),
-            topology_analysis_time_ns: topology.analysis_time_ns,
-            relaxations: 0,
-            resource_bound_exhausted: false,
-            missing_metric_edges_excluded: 0,
-            overflow_edges_excluded: 0,
-            predecessors_truncated: 0,
-            path_enumeration_truncated: false,
-            zero_cost_cycle_edges_avoided: 0,
-            evidence_boundary:
-                "logical_spf_from_advertised_topology_not_installed_routing_not_forwarding".into(),
-            warnings: vec![
+        return empty_result(
+            &input,
+            "source_or_destination_unresolved_in_scoped_logical_topology",
+            "not_established",
+            "not_applicable",
+            vec![
                 "selected source or destination identity is unresolved in this topology scope"
                     .into(),
             ],
-        };
+        );
     }
 
+    let vertex_unresolved: BTreeMap<&str, bool> = topology
+        .vertices
+        .iter()
+        .map(|vertex| (vertex.id.as_str(), vertex.unresolved))
+        .collect();
     let mut adjacency: BTreeMap<&str, Vec<&crate::igp_topology::LogicalTopologyEdge>> =
         BTreeMap::new();
     let mut edge_evidence: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unresolved_or_ineligible_edges_excluded = 0usize;
+    let mut malformed_edges_excluded = 0usize;
     for edge in &topology.edges {
+        let endpoints_exist = vertex_ids.contains(edge.source_vertex_id.as_str())
+            && vertex_ids.contains(edge.target_vertex_id.as_str());
+        let endpoints_unresolved = vertex_unresolved
+            .get(edge.source_vertex_id.as_str())
+            .copied()
+            .unwrap_or(true)
+            || vertex_unresolved
+                .get(edge.target_vertex_id.as_str())
+                .copied()
+                .unwrap_or(true);
+        let topology_compatible = edge.topology_id == topology.scope.topology_id;
+        let eligible = endpoints_exist
+            && !endpoints_unresolved
+            && edge.resolution_status == "advertised_logical_relationship"
+            && eligible_relationship_type(&edge.relationship_type)
+            && topology_compatible;
+        if !endpoints_exist {
+            malformed_edges_excluded += 1;
+            continue;
+        }
+        if !eligible {
+            unresolved_or_ineligible_edges_excluded += 1;
+            continue;
+        }
         adjacency
             .entry(edge.source_vertex_id.as_str())
             .or_default()
@@ -217,6 +447,18 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
     }
     for edges in adjacency.values_mut() {
         edges.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+    if malformed_edges_excluded > 0 {
+        warnings.push(
+            "edges referencing missing endpoint vertices were excluded as malformed topology input"
+                .into(),
+        );
+    }
+    if unresolved_or_ineligible_edges_excluded > 0 {
+        warnings.push(
+            "unresolved, topology-incompatible or computation-ineligible relationships were excluded from definitive SPF adjacency"
+                .into(),
+        );
     }
 
     let mut distances: BTreeMap<String, u64> = BTreeMap::new();
@@ -246,7 +488,10 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
             relaxations += 1;
             if relaxations > limits.max_relaxations {
                 resource_bound_exhausted = true;
-                warnings.push("SPF relaxation resource bound exhausted; result is partial".into());
+                warnings.push(
+                    "SPF relaxation resource bound exhausted; distance result is provisional"
+                        .into(),
+                );
                 break 'outer;
             }
             let Some(metric) = edge.metric else {
@@ -282,8 +527,17 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
         distances.insert(input.source_vertex_id.into(), 0);
     }
     let mut paths = Vec::new();
-    let mut path_enumeration_truncated = false;
-    let mut zero_cost_cycle_edges_avoided = 0usize;
+    let mut enumeration = EnumerationOutcome {
+        paths: Vec::new(),
+        omitted_equal_cost_alternatives: 0,
+        additional_unknown: false,
+        truncated: false,
+        path_length_bound_exhausted: false,
+        work: 0,
+        work_limit_exhausted: false,
+        evidence_refs_truncated: false,
+        zero_cost_cycle_edges_avoided: 0,
+    };
     if let Some(cost) = distances.get(input.destination_vertex_id).copied() {
         if input.source_vertex_id == input.destination_vertex_id {
             paths.push(LogicalSpfPath {
@@ -297,21 +551,15 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
             for preds in predecessors.values_mut() {
                 preds.sort();
             }
-            let mut vertices_reverse = vec![input.destination_vertex_id.to_string()];
-            let mut edges_reverse = Vec::new();
-            backtrack_equal_cost_paths(
+            enumeration = enumerate_equal_cost_paths(
                 input.destination_vertex_id,
                 input.source_vertex_id,
                 &predecessors,
                 &edge_evidence,
                 limits,
                 cost,
-                &mut vertices_reverse,
-                &mut edges_reverse,
-                &mut paths,
-                &mut path_enumeration_truncated,
-                &mut zero_cost_cycle_edges_avoided,
             );
+            paths = enumeration.paths.clone();
         }
     }
 
@@ -324,8 +572,14 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
     if overflow_edges_excluded > 0 {
         warnings.push("edges whose accumulated cost overflowed were excluded".into());
     }
-    if predecessors_truncated > 0 || path_enumeration_truncated {
+    if predecessors_truncated > 0 || enumeration.truncated {
         warnings.push("equal-cost predecessor or path enumeration reached a resource bound".into());
+    }
+    if enumeration.evidence_refs_truncated {
+        warnings.push(
+            "one or more path evidence-reference sets were truncated; path topology remains usable but evidence presentation is partial"
+                .into(),
+        );
     }
     if !topology_definitive {
         warnings.push(format!(
@@ -334,35 +588,70 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
         ));
     }
 
+    let input_incomplete = !topology_definitive
+        || missing_metric_edges_excluded > 0
+        || overflow_edges_excluded > 0
+        || unresolved_or_ineligible_edges_excluded > 0
+        || malformed_edges_excluded > 0;
+    let distance_established =
+        distances.contains_key(input.destination_vertex_id) && !resource_bound_exhausted;
+    let distance_status = if !distances.contains_key(input.destination_vertex_id) {
+        "not_established"
+    } else if distance_established && !input_incomplete {
+        "established"
+    } else {
+        "provisional"
+    };
+    let predecessor_limited = predecessors_truncated > 0;
+    let enumeration_complete = distances.contains_key(input.destination_vertex_id)
+        && !predecessor_limited
+        && !enumeration.truncated
+        && !enumeration.work_limit_exhausted;
+    let path_enumeration_status = if !distances.contains_key(input.destination_vertex_id) {
+        "no_path"
+    } else if input.source_vertex_id == input.destination_vertex_id || enumeration_complete {
+        "complete"
+    } else {
+        "partial"
+    };
+    let additional_unknown = predecessor_limited || enumeration.additional_unknown;
+    let equal_cost_path_count = if path_enumeration_status == "complete" && !additional_unknown {
+        Some(paths.len() + enumeration.omitted_equal_cost_alternatives)
+    } else {
+        None
+    };
+
     let calculation_status = if resource_bound_exhausted {
-        "spf_resource_bound_exhausted_partial_result"
+        "spf_resource_bound_exhausted_provisional_distance"
     } else if paths.is_empty() {
         if topology_definitive
-            && missing_metric_edges_excluded == 0
-            && overflow_edges_excluded == 0
+            && !input_incomplete
             && predecessors_truncated == 0
-            && !path_enumeration_truncated
+            && !enumeration.truncated
         {
-            "destination_unreachable_in_complete_scoped_logical_topology"
+            "destination_unreachable_in_complete_eligible_logical_topology"
         } else {
-            "destination_unknown_or_unreachable_in_incomplete_logical_evidence"
+            "destination_unknown_because_topology_or_enumeration_incomplete"
         }
-    } else if topology_definitive
-        && missing_metric_edges_excluded == 0
-        && overflow_edges_excluded == 0
-        && predecessors_truncated == 0
-        && !path_enumeration_truncated
-    {
-        "equal_cost_logical_paths_derived"
+    } else if path_enumeration_status == "complete" && topology_definitive && !input_incomplete {
+        "equal_cost_logical_paths_derived_enumeration_complete"
     } else {
-        "provisional_equal_cost_logical_paths"
+        "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
     };
 
     LogicalSpfResult {
         source_vertex_id: input.source_vertex_id.into(),
         destination_vertex_id: input.destination_vertex_id.into(),
         calculation_status: calculation_status.into(),
-        equal_cost_path_count: paths.len(),
+        equal_cost_path_count,
+        returned_path_count: paths.len(),
+        omitted_equal_cost_alternatives: enumeration.omitted_equal_cost_alternatives,
+        additional_equal_cost_alternatives_unknown: additional_unknown,
+        distance_status: distance_status.into(),
+        path_enumeration_status: path_enumeration_status.into(),
+        enumeration_work: enumeration.work,
+        enumeration_work_limit_exhausted: enumeration.work_limit_exhausted,
+        evidence_refs_truncated: enumeration.evidence_refs_truncated,
         paths,
         topology_construction_eligibility: topology.construction_eligibility.clone(),
         topology_analysis_mode: topology.analysis_mode.clone(),
@@ -371,9 +660,12 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
         resource_bound_exhausted,
         missing_metric_edges_excluded,
         overflow_edges_excluded,
+        unresolved_or_ineligible_edges_excluded,
+        malformed_edges_excluded,
         predecessors_truncated,
-        path_enumeration_truncated,
-        zero_cost_cycle_edges_avoided,
+        path_enumeration_truncated: enumeration.truncated,
+        path_length_bound_exhausted: enumeration.path_length_bound_exhausted,
+        zero_cost_cycle_edges_avoided: enumeration.zero_cost_cycle_edges_avoided,
         evidence_boundary:
             "logical_spf_from_advertised_topology_not_installed_routing_not_forwarding".into(),
         warnings,
@@ -467,6 +759,9 @@ mod tests {
             omitted_vertices: 0,
             omitted_edges: 0,
             omitted_prefixes: 0,
+            unknown_topology_memberships: 0,
+            conflicting_topology_memberships: 0,
+            legacy_parser_revision_entries: 0,
             warnings: Vec::new(),
         }
     }
@@ -499,9 +794,9 @@ mod tests {
         let result = spf(&topology, "a", "d");
         assert_eq!(
             result.calculation_status,
-            "equal_cost_logical_paths_derived"
+            "equal_cost_logical_paths_derived_enumeration_complete"
         );
-        assert_eq!(result.equal_cost_path_count, 2);
+        assert_eq!(result.equal_cost_path_count, Some(2));
         assert!(result.paths.iter().all(|path| path.cost == 20));
         let edge_sets: BTreeSet<Vec<String>> =
             result.paths.iter().map(|path| path.edges.clone()).collect();
@@ -535,7 +830,7 @@ mod tests {
             "logical_topology_derived_from_compatible_lsdb_evidence",
         );
         let result = spf(&topology, "a", "b");
-        assert_eq!(result.equal_cost_path_count, 2);
+        assert_eq!(result.equal_cost_path_count, Some(2));
         let edge_ids: BTreeSet<String> = result
             .paths
             .iter()
@@ -557,7 +852,7 @@ mod tests {
         assert_eq!(result.missing_metric_edges_excluded, 1);
         assert_eq!(
             result.calculation_status,
-            "destination_unknown_or_unreachable_in_incomplete_logical_evidence"
+            "destination_unknown_because_topology_or_enumeration_incomplete"
         );
         assert!(result.paths.is_empty());
     }
@@ -571,12 +866,12 @@ mod tests {
         let result = spf(&topology, "a", "b");
         assert_eq!(
             result.calculation_status,
-            "provisional_equal_cost_logical_paths"
+            "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
         );
         let absent = spf(&topology, "b", "a");
         assert_eq!(
             absent.calculation_status,
-            "destination_unknown_or_unreachable_in_incomplete_logical_evidence"
+            "destination_unknown_because_topology_or_enumeration_incomplete"
         );
     }
 
@@ -606,7 +901,7 @@ mod tests {
             "logical_topology_derived_from_compatible_lsdb_evidence",
         );
         let result = spf(&topology, "a", "d");
-        assert_eq!(result.equal_cost_path_count, 1);
+        assert_eq!(result.equal_cost_path_count, Some(1));
         assert_eq!(result.paths[0].cost, 5);
         assert_eq!(result.paths[0].vertices, vec!["a", "b", "c", "d"]);
     }
@@ -630,11 +925,14 @@ mod tests {
             destination_vertex_id: "d",
             resource_limits: limits,
         });
-        assert_eq!(result.equal_cost_path_count, 1);
-        assert!(result.path_enumeration_truncated);
+        assert_eq!(result.returned_path_count, 1);
+        assert_eq!(result.equal_cost_path_count, Some(2));
+        assert_eq!(result.omitted_equal_cost_alternatives, 1);
+        assert!(!result.path_enumeration_truncated);
+        assert_eq!(result.path_enumeration_status, "complete");
         assert_eq!(
             result.calculation_status,
-            "provisional_equal_cost_logical_paths"
+            "equal_cost_logical_paths_derived_enumeration_complete"
         );
     }
 
@@ -673,12 +971,14 @@ mod tests {
             );
             assert_eq!(result.relaxations, size - 1);
             assert!(!result.resource_bound_exhausted);
-            if size < 10_000 {
-                assert_eq!(result.equal_cost_path_count, 1);
+            if size <= MAX_SPF_PATH_VERTICES {
+                assert_eq!(result.equal_cost_path_count, Some(1));
                 assert_eq!(result.paths[0].cost, size as u64 - 1);
                 assert_eq!(result.paths[0].vertices.len(), size);
             } else {
+                assert_eq!(result.distance_status, "established");
                 assert!(result.path_enumeration_truncated);
+                assert!(result.path_length_bound_exhausted);
                 assert!(
                     result.paths.is_empty(),
                     "a path beyond the explicit vertex-output bound must not be truncated silently"
@@ -699,5 +999,140 @@ mod tests {
             "source_or_destination_unresolved_in_scoped_logical_topology"
         );
         assert_eq!(result.destination_vertex_id, "missing");
+    }
+    #[test]
+    fn exact_return_limit_is_not_confused_with_population_truncation() {
+        let topology = topology(
+            vec![edge("only", "a", "b", Some(1))],
+            "logical_topology_derived_from_compatible_lsdb_evidence",
+        );
+        let mut limits = SpfResourceLimits::default();
+        limits.max_equal_cost_paths = 1;
+        let result = calculate_logical_spf(LogicalSpfInput {
+            topology: &topology,
+            source_vertex_id: "a",
+            destination_vertex_id: "b",
+            resource_limits: limits,
+        });
+        assert_eq!(result.returned_path_count, 1);
+        assert_eq!(result.equal_cost_path_count, Some(1));
+        assert_eq!(result.omitted_equal_cost_alternatives, 0);
+        assert_eq!(result.path_enumeration_status, "complete");
+        assert!(!result.path_enumeration_truncated);
+    }
+
+    #[test]
+    fn dense_unsuccessful_branches_consume_global_enumeration_work() {
+        let mut edges = vec![edge("a-d", "a", "d", Some(100))];
+        for index in 0..10 {
+            edges.push(edge(
+                &format!("a-x{index}"),
+                "a",
+                &format!("x{index}"),
+                Some(1),
+            ));
+            edges.push(edge(
+                &format!("x{index}-d"),
+                &format!("x{index}"),
+                "d",
+                Some(99),
+            ));
+            // These expensive successor branches have the same distance to d
+            // but never reach back to the source.
+            for branch in 0..10 {
+                edges.push(edge(
+                    &format!("x{index}-y{index}-{branch}"),
+                    &format!("x{index}"),
+                    &format!("y{index}-{branch}"),
+                    Some(0),
+                ));
+                edges.push(edge(
+                    &format!("y{index}-{branch}-d"),
+                    &format!("y{index}-{branch}"),
+                    "d",
+                    Some(99),
+                ));
+            }
+        }
+        let topology = topology(
+            edges,
+            "logical_topology_derived_from_compatible_lsdb_evidence",
+        );
+        let mut limits = SpfResourceLimits::default();
+        limits.max_equal_cost_paths = 1;
+        limits.max_enumeration_work = 32;
+        let result = calculate_logical_spf(LogicalSpfInput {
+            topology: &topology,
+            source_vertex_id: "a",
+            destination_vertex_id: "d",
+            resource_limits: limits,
+        });
+        assert_eq!(result.distance_status, "established");
+        assert!(result.enumeration_work <= 32);
+        assert!(result.enumeration_work_limit_exhausted || result.path_enumeration_truncated);
+        assert_eq!(result.path_enumeration_status, "partial");
+        assert_eq!(result.equal_cost_path_count, None);
+    }
+
+    #[test]
+    fn unresolved_or_missing_endpoint_edges_do_not_participate_in_definitive_spf() {
+        let mut unresolved = edge("a-u", "a", "u", Some(1));
+        unresolved.resolution_status = "unresolved_advertiser_or_target_identity".into();
+        let missing_endpoint = edge("missing-d", "missing", "d", Some(1));
+        let mut topology = topology(
+            vec![
+                unresolved,
+                missing_endpoint,
+                edge("a-d-expensive", "a", "d", Some(10)),
+            ],
+            "logical_topology_derived_from_compatible_lsdb_evidence",
+        );
+        topology.vertices.retain(|vertex| vertex.id != "missing");
+        let result = spf(&topology, "a", "d");
+        assert_eq!(result.unresolved_or_ineligible_edges_excluded, 1);
+        assert_eq!(result.malformed_edges_excluded, 1);
+        assert_eq!(result.paths[0].cost, 10);
+        assert_eq!(
+            result.calculation_status,
+            "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
+        );
+    }
+
+    #[test]
+    fn duplicate_vertex_or_edge_identity_is_rejected_as_malformed_input() {
+        let mut topology = topology(
+            vec![edge("duplicate", "a", "b", Some(1))],
+            "logical_topology_derived_from_compatible_lsdb_evidence",
+        );
+        topology.edges.push(edge("duplicate", "a", "b", Some(1)));
+        let result = spf(&topology, "a", "b");
+        assert_eq!(
+            result.calculation_status,
+            "malformed_logical_topology_input_rejected"
+        );
+        assert!(result.paths.is_empty());
+    }
+
+    #[test]
+    fn repeated_evidence_references_are_not_counted_as_repeat_omissions() {
+        let mut shared = edge("a-b", "a", "b", Some(1));
+        shared.evidence_refs = vec!["ev1".into(), "ev2".into(), "ev1".into(), "ev2".into()];
+        let topology = topology(
+            vec![shared],
+            "logical_topology_derived_from_compatible_lsdb_evidence",
+        );
+        let mut limits = SpfResourceLimits::default();
+        limits.max_path_evidence_refs = 1;
+        let result = calculate_logical_spf(LogicalSpfInput {
+            topology: &topology,
+            source_vertex_id: "a",
+            destination_vertex_id: "b",
+            resource_limits: limits,
+        });
+        assert_eq!(result.paths.len(), 1);
+        assert_eq!(result.paths[0].evidence_refs.len(), 1);
+        assert_eq!(result.paths[0].evidence_refs_omitted, 1);
+        assert!(result.evidence_refs_truncated);
+        assert_eq!(result.path_enumeration_status, "complete");
     }
 }

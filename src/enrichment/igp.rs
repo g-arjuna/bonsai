@@ -496,9 +496,10 @@ fn validate_nested_provenance(
         bail!("IGP nested evidence source provenance is not an admitted acquisition class")
     }
     if provenance.parser_id != crate::igp::IGP_PARSER_ID
-        || provenance.parser_revision != crate::igp::IGP_PARSER_REVISION
+        || !crate::igp::IGP_PARSER_COMPATIBLE_REVISIONS
+            .contains(&provenance.parser_revision.as_str())
     {
-        bail!("IGP nested evidence parser identity or revision mismatch")
+        bail!("IGP nested evidence parser identity or revision is unsupported")
     }
     if let (Some(nested), Some(outer)) = (
         provenance.software_release.as_deref(),

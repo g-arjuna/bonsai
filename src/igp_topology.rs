@@ -4,7 +4,9 @@
 //! physical connectivity nor forwarding-plane proof, and incomplete input
 //! coverage is never treated as proof of absence.
 
-use crate::igp::{IgpIdentityCompleteness, IgpProtocol, LinkStateEvidence};
+use crate::igp::{
+    IgpIdentityCompleteness, IgpProtocol, LinkStateEvidence, TopologyMembershipState,
+};
 use crate::semantic_evidence::{AcquisitionScopeContract, ScopedPopulationCoverage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -66,6 +68,10 @@ pub struct LogicalTopologyInput<'a> {
     pub normalization_omissions: usize,
     pub retention_omissions: usize,
     pub input_conflicts: usize,
+    /// Selected advertisements retained from an older compatible parser
+    /// revision. They remain readable historical evidence but restrict current
+    /// topology semantics because they were not produced by this normalizer.
+    pub legacy_parser_revision_entries: usize,
     pub resource_limits: LogicalTopologyResourceLimits,
 }
 
@@ -155,6 +161,9 @@ pub struct LogicalTopology {
     pub omitted_vertices: usize,
     pub omitted_edges: usize,
     pub omitted_prefixes: usize,
+    pub unknown_topology_memberships: usize,
+    pub conflicting_topology_memberships: usize,
+    pub legacy_parser_revision_entries: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -401,6 +410,19 @@ fn push_edge(
     });
 }
 
+fn isis_topology_selection(
+    membership: Option<&TopologyMembershipState>,
+    topology: &Option<String>,
+    scope_topology: &Option<String>,
+) -> &'static str {
+    match membership.unwrap_or(&TopologyMembershipState::Unknown) {
+        TopologyMembershipState::Confirmed if topology == scope_topology => "selected",
+        TopologyMembershipState::Confirmed => "confirmed_different_topology",
+        TopologyMembershipState::Conflicting => "conflicting",
+        TopologyMembershipState::Unknown => "unknown",
+    }
+}
+
 /// Derive one bounded logical topology from advertisements already selected
 /// for one compatible scope. Incompatible, expired, purged or conflicting
 /// advertisements are counted and excluded rather than silently reinterpreted.
@@ -418,8 +440,16 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
     let mut omitted_vertices = 0usize;
     let mut omitted_edges = 0usize;
     let mut omitted_prefixes = 0usize;
+    let mut unknown_topology_memberships = 0usize;
+    let mut conflicting_topology_memberships = 0usize;
     let limits = input.resource_limits;
     let mut unresolved_identity = false;
+    let provenance_restricted = matches!(
+        input.source_qualification.as_str(),
+        "mixed_retained_family_provenance"
+            | "no_selected_retained_lsdb_evidence"
+            | "unknown_retained_family_provenance"
+    );
 
     let mut ordered: Vec<&LinkStateEvidence> = entries.iter().collect();
     ordered.sort_by_key(|entry| evidence_ref(entry));
@@ -644,8 +674,21 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                         relationship.topology_id.as_ref(),
                         relationship.topology_id_numeric,
                     );
-                    if relationship_topology != scope.topology_id {
-                        continue;
+                    match isis_topology_selection(
+                        relationship.topology_membership.as_ref(),
+                        &relationship_topology,
+                        &scope.topology_id,
+                    ) {
+                        "selected" => {}
+                        "confirmed_different_topology" => continue,
+                        "conflicting" => {
+                            conflicting_topology_memberships += 1;
+                            continue;
+                        }
+                        _ => {
+                            unknown_topology_memberships += 1;
+                            continue;
+                        }
                     }
                     let (target_kind, target_identity, target_unresolved) =
                         isis_vertex(&relationship.remote_identity);
@@ -694,8 +737,21 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                 for prefix in &entry.reachability_prefixes {
                     let prefix_topology =
                         topology_value(prefix.topology_id.as_ref(), prefix.topology_id_numeric);
-                    if prefix_topology != scope.topology_id {
-                        continue;
+                    match isis_topology_selection(
+                        prefix.topology_membership.as_ref(),
+                        &prefix_topology,
+                        &scope.topology_id,
+                    ) {
+                        "selected" => {}
+                        "confirmed_different_topology" => continue,
+                        "conflicting" => {
+                            conflicting_topology_memberships += 1;
+                            continue;
+                        }
+                        _ => {
+                            unknown_topology_memberships += 1;
+                            continue;
+                        }
                     }
                     if prefixes.len() >= limits.max_prefixes {
                         omitted_prefixes += 1;
@@ -744,6 +800,24 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                 .into(),
         );
     }
+    if unknown_topology_memberships > 0 || conflicting_topology_memberships > 0 {
+        warnings.push(
+            "unknown or conflicting IS-IS topology membership restricts analytical completeness"
+                .into(),
+        );
+    }
+    if input.legacy_parser_revision_entries > 0 {
+        warnings.push(
+            "selected evidence includes a legacy compatible parser revision; current-normalizer topology semantics are restricted"
+                .into(),
+        );
+    }
+    if provenance_restricted {
+        warnings.push(
+            "selected retained family provenance is absent or mixed; topology qualification is provisional"
+                .into(),
+        );
+    }
     if omitted_vertices > 0 || omitted_edges > 0 || omitted_prefixes > 0 {
         warnings.push("logical topology output reached a resource bound".into());
     }
@@ -756,6 +830,10 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
         || input.normalization_omissions > 0
         || input.retention_omissions > 0
         || input.input_conflicts > 0
+        || provenance_restricted
+        || unknown_topology_memberships > 0
+        || conflicting_topology_memberships > 0
+        || input.legacy_parser_revision_entries > 0
         || vertex_evidence_omitted > 0;
     let experimental_current = input.analysis_mode == "current_operational"
         && input.source_qualification != "feature_qualified_operational_acquisition";
@@ -801,6 +879,9 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
         omitted_vertices,
         omitted_edges,
         omitted_prefixes,
+        unknown_topology_memberships,
+        conflicting_topology_memberships,
+        legacy_parser_revision_entries: input.legacy_parser_revision_entries,
         warnings,
     }
 }
@@ -842,6 +923,7 @@ mod tests {
             normalization_omissions: 0,
             retention_omissions: 0,
             input_conflicts: 0,
+            legacy_parser_revision_entries: 0,
             resource_limits: LogicalTopologyResourceLimits::default(),
         }
     }
@@ -1157,6 +1239,88 @@ mod tests {
     }
 
     #[test]
+    fn unknown_isis_topology_membership_restricts_spf_analytical_completeness() {
+        let input = serde_json::json!({
+            "areas": [{
+                "area": {"name": "core"},
+                "levels": [{
+                    "id": 2,
+                    "lsps": [{
+                        "lsp": {"id": "0000.0000.0002.00-00"},
+                        "seqNumber": "0x00000001",
+                        "chksum": "0xaaaa",
+                        "holdtime": 1000,
+                        "mt": [{"mtid": 2, "mtDescription": "ipv6-unicast"}],
+                        "extReach": [
+                            {"mtId": "MT", "mtName": "missing-mapping", "id": "0000.0000.0001.00", "metric": 1},
+                            {"mtId": "MT", "mtName": "ipv6-unicast", "id": "0000.0000.0001.00", "metric": 10}
+                        ]
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let mut isis_context = IgpCaptureContext::new(
+            crate::igp::FRR_ISIS_LSDB_COMMAND,
+            "synthetic_integration_control",
+        );
+        isis_context.canonical_device = Some("fixture-device".into());
+        let parsed = parse_frr_isis_lsdb(&isis_context, &input).unwrap();
+        assert_eq!(
+            parsed.entries[0].advertised_relationships[0].topology_membership,
+            Some(crate::igp::TopologyMembershipState::Unknown)
+        );
+        let scope = LogicalTopologyScope {
+            protocol: IgpProtocol::Isis,
+            network_namespace: "default".into(),
+            network_instance: None,
+            protocol_instance: Some("core".into()),
+            area: None,
+            level: Some(2),
+            topology_id: Some("2".into()),
+        };
+        let topology = derive_logical_topology(topology_input(&parsed.entries, scope));
+        assert_eq!(topology.unknown_topology_memberships, 1);
+        assert_eq!(topology.edges.len(), 1);
+        assert_eq!(topology.edges[0].metric, Some(10));
+        assert_eq!(
+            topology.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+        let spf = crate::igp_spf::calculate_logical_spf(crate::igp_spf::LogicalSpfInput {
+            topology: &topology,
+            source_vertex_id: &topology.edges[0].source_vertex_id,
+            destination_vertex_id: &topology.edges[0].target_vertex_id,
+            resource_limits: Default::default(),
+        });
+        assert_eq!(spf.paths[0].cost, 10);
+        assert_eq!(spf.distance_status, "provisional");
+        assert_eq!(
+            spf.calculation_status,
+            "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
+        );
+    }
+
+    #[test]
+    fn legacy_compatible_parser_revision_restricts_current_topology_completeness() {
+        let entries = simple_ospf_entries();
+        let mut input = topology_input(&entries, ospf_scope());
+        input.legacy_parser_revision_entries = 1;
+        let topology = derive_logical_topology(input);
+        assert_eq!(topology.legacy_parser_revision_entries, 1);
+        assert_eq!(
+            topology.construction_eligibility,
+            "provisional_incomplete_or_unresolved_identity"
+        );
+        assert!(
+            topology
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("legacy compatible parser revision"))
+        );
+    }
+
+    #[test]
     fn logical_topology_large_input_terminates_at_explicit_resource_bounds() {
         let base = simple_ospf_entries();
         let mut entries = Vec::new();
@@ -1225,6 +1389,17 @@ mod tests {
                 metric: Some(10),
                 topology_id: None,
                 topology_id_numeric: None,
+                topology_membership: None,
+                conflicting_topology_ids: Vec::new(),
+                reachability_kind: None,
+                referenced_lsa_type: None,
+                referenced_link_state_id: None,
+                referenced_advertising_router: None,
+                prefix_options: None,
+                external_metric_type: None,
+                forwarding_address: None,
+                route_tag: None,
+                flooding_scope: None,
                 external: Some(false),
                 address_family: Some("ipv4-unicast".into()),
                 extensions: Default::default(),
