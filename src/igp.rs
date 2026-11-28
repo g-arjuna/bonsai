@@ -47,11 +47,17 @@ pub const FRR_OSPF_NEIGHBOR_COMMAND: &str = "vtysh -c 'show ip ospf vrf all neig
 pub const FRR_OSPF_LSDB_COMMAND: &str = "vtysh -c 'show ip ospf vrf all database detail json'";
 pub const FRR_ISIS_NEIGHBOR_COMMAND: &str = "vtysh -c 'show isis vrf all neighbor detail json'";
 pub const FRR_ISIS_LSDB_COMMAND: &str = "vtysh -c 'show isis vrf all database detail json'";
+/// Fixed default-VRF OSPFv3 LSDB command. The upstream FRR all-VRF rendering
+/// does not preserve one unambiguous JSON document boundary per instance, so
+/// this parser is scoped only to the positively selected default instance.
+pub const FRR_OSPFV3_LSDB_COMMAND: &str = "vtysh -c 'show ipv6 ospf6 database detail json'";
+pub const FRR_OSPFV3_NEIGHBOR_COMMAND: &str = "vtysh -c 'show ipv6 ospf6 neighbor detail json'";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IgpProtocol {
     Ospfv2,
+    Ospfv3,
     Isis,
 }
 
@@ -59,6 +65,7 @@ impl IgpProtocol {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ospfv2 => "ospfv2",
+            Self::Ospfv3 => "ospfv3",
             Self::Isis => "isis",
         }
     }
@@ -820,7 +827,7 @@ fn adjacency_identity_completeness(entry: &IgpAdjacencyEvidence) -> IgpIdentityC
         return IgpIdentityCompleteness::RecordDecoded;
     }
     let protocol_scope_missing = match entry.protocol {
-        IgpProtocol::Ospfv2 => entry
+        IgpProtocol::Ospfv2 | IgpProtocol::Ospfv3 => entry
             .ospf
             .as_ref()
             .and_then(|details| details.area_id.as_deref())
@@ -839,7 +846,7 @@ fn adjacency_identity_completeness(entry: &IgpAdjacencyEvidence) -> IgpIdentityC
         return IgpIdentityCompleteness::ProtocolIdentityPartiallyEstablished;
     }
     let remote_is_topology_identity = match entry.protocol {
-        IgpProtocol::Ospfv2 => {
+        IgpProtocol::Ospfv2 | IgpProtocol::Ospfv3 => {
             entry.remote_identity_kind == "ospf_neighbor_router_id"
                 && valid_dotted_quads(&entry.remote_adjacency_identity)
         }
@@ -861,7 +868,7 @@ fn lsdb_identity_completeness(entry: &LinkStateEvidence) -> IgpIdentityCompleten
         return IgpIdentityCompleteness::RecordDecoded;
     }
     let flooding_scope_missing = match entry.protocol {
-        IgpProtocol::Ospfv2 => {
+        IgpProtocol::Ospfv2 | IgpProtocol::Ospfv3 => {
             entry.area.is_none() && entry.flooding_scope.as_deref() != Some("autonomous_system")
         }
         IgpProtocol::Isis => entry.level.is_none(),
@@ -874,7 +881,9 @@ fn lsdb_identity_completeness(entry: &LinkStateEvidence) -> IgpIdentityCompleten
         return IgpIdentityCompleteness::ProtocolIdentityPartiallyEstablished;
     }
     let advertiser_is_topology_identity = match entry.protocol {
-        IgpProtocol::Ospfv2 => entry.advertising_identity_kind.as_deref() == Some("ospf_router_id"),
+        IgpProtocol::Ospfv2 | IgpProtocol::Ospfv3 => {
+            entry.advertising_identity_kind.as_deref() == Some("ospf_router_id")
+        }
         IgpProtocol::Isis => entry.advertising_identity_kind.as_deref() == Some("isis_system_id"),
     };
     if advertiser_is_topology_identity {
@@ -1357,6 +1366,137 @@ pub fn parse_frr_ospf_neighbors(
                 out.entries.push(entry);
             }
         }
+    }
+    let (exact_duplicates, conflicting_identities) = dedup_adjacencies(&mut out.entries);
+    out.accounting.exact_duplicates = exact_duplicates;
+    out.accounting.conflicting_identities = conflicting_identities;
+    out.positive_empty_population = out.entries.is_empty() && !invalid_population_evidence;
+    out.finalize_population_accounting(invalid_population_evidence);
+    Ok(out)
+}
+
+/// Normalize fixed default-VRF FRR OSPFv3 detailed neighbor output.
+///
+/// The upstream detail JSON keys each neighbor object as
+/// `<router-id>%<interface>`. The interface-qualified key is source evidence,
+/// but the remote protocol vertex identity is only the router-id portion.
+pub fn parse_frr_ospfv3_neighbors(
+    context: &IgpCaptureContext,
+    input: &str,
+) -> Result<IgpNormalization<IgpAdjacencyEvidence>> {
+    let root = parse_bounded_json(input)?;
+    let mut out = IgpNormalization::new(input);
+    let raw_sha256 = out.input_sha256.clone();
+    let shared_provenance = Arc::new(provenance(context, &raw_sha256));
+    let Some(neighbors) = root.as_object() else {
+        push_diag(
+            &mut out.diagnostics,
+            "ospfv3 neighbor output is not an object",
+        );
+        return Ok(out);
+    };
+    out.accounting.contexts_encountered = 1;
+    out.accounting.contexts_accepted = 1;
+    let mut invalid_population_evidence = false;
+    for (source_key, record) in neighbors {
+        out.accounting.records_encountered += 1;
+        if out.entries.len() >= MAX_IGP_ADJACENCIES {
+            out.input_record_limit_reached = true;
+            out.accounting.records_omitted = out.accounting.records_omitted.saturating_add(1);
+            push_diag(&mut out.diagnostics, "ospfv3_adjacency_limit_reached");
+            continue;
+        }
+        if !record.is_object() {
+            out.accounting.records_rejected += 1;
+            invalid_population_evidence = true;
+            push_diag(
+                &mut out.diagnostics,
+                format!("ospfv3 neighbor record for {source_key} is not an object"),
+            );
+            continue;
+        }
+        let Some((router_id, key_interface)) = source_key.split_once('%') else {
+            out.accounting.records_rejected += 1;
+            invalid_population_evidence = true;
+            push_diag(
+                &mut out.diagnostics,
+                format!("ospfv3 neighbor source key {source_key} is not router-id%interface"),
+            );
+            continue;
+        };
+        if !valid_dotted_quads(router_id) || key_interface.is_empty() {
+            out.accounting.records_rejected += 1;
+            invalid_population_evidence = true;
+            push_diag(
+                &mut out.diagnostics,
+                format!(
+                    "ospfv3 neighbor source key {source_key} has invalid router or interface identity"
+                ),
+            );
+            continue;
+        }
+        let mut entry = base_adjacency(
+            IgpProtocol::Ospfv3,
+            context,
+            &shared_provenance,
+            router_id.to_owned(),
+            "ospf_neighbor_router_id",
+        );
+        if context
+            .network_instance
+            .as_deref()
+            .is_some_and(|network_instance| network_instance != "default")
+        {
+            entry.network_instance = None;
+            invalid_population_evidence = true;
+            push_diag(
+                &mut out.diagnostics,
+                "ospfv3 default-instance neighbor output contradicts the caller network-instance context",
+            );
+        } else {
+            entry.network_instance = Some("default".into());
+        }
+        entry.local_interface_name = s(record, "interface");
+        if entry.local_interface_name.as_deref() != Some(key_interface) {
+            invalid_population_evidence = true;
+            push_diag(
+                &mut out.diagnostics,
+                format!("ospfv3 neighbor {source_key} interface identity is contradictory"),
+            );
+        }
+        entry.local_interface_address = s(record, "localLinkLocalAddress");
+        entry.remote_interface_address = s(record, "linkLocalAddress");
+        entry.state = s(record, "neighborState");
+        entry.convergence_state = entry.state.clone();
+        if entry.local_interface_name.is_none() {
+            missing(&mut entry, "interface");
+        }
+        if entry.remote_interface_address.is_none() {
+            missing(&mut entry, "linkLocalAddress");
+        }
+        if entry.state.is_none() {
+            missing(&mut entry, "neighborState");
+        }
+        entry
+            .missing_or_invalid_fields
+            .push("ospfv3_instance_id_not_exposed_by_source".into());
+        entry.ospf = Some(OspfAdjacencyDetails {
+            router_id: None,
+            neighbor_router_id: Some(router_id.to_owned()),
+            area_id: s(record, "area"),
+            network_type: None,
+            role: None,
+            priority: u64_field(record, "priority"),
+            cost: None,
+            hello_timer_source_msec: None,
+            dead_timer_source_msec: None,
+            dead_timer_remaining_msec: None,
+            configured_hello_interval_msec: None,
+            configured_dead_interval_msec: None,
+            uptime_msec: None,
+            state_change_counter: u64_field(record, "stateChangeCounter"),
+        });
+        out.entries.push(entry);
     }
     let (exact_duplicates, conflicting_identities) = dedup_adjacencies(&mut out.entries);
     out.accounting.exact_duplicates = exact_duplicates;
@@ -2098,6 +2238,423 @@ pub fn parse_frr_ospf_lsdb(
     Ok(out)
 }
 
+fn valid_canonical_ipv6_prefix(prefix: &str) -> bool {
+    matches!(
+        prefix.parse::<ipnet::IpNet>(),
+        Ok(ipnet::IpNet::V6(network)) if network.addr() == network.network()
+    )
+}
+
+fn ospfv3_lsa_type(raw: &str) -> String {
+    match raw {
+        "Router" => "router".into(),
+        "Network" => "network".into(),
+        "Inter-Prefix" => "inter_area_prefix".into(),
+        "Inter-Router" => "inter_area_router".into(),
+        "AS-External" => "as_external".into(),
+        "Type-7" => "nssa_external".into(),
+        "Link" => "link".into(),
+        "Intra-Prefix" => "intra_area_prefix".into(),
+        other => other.to_ascii_lowercase().replace('-', "_"),
+    }
+}
+
+fn parse_ospfv3_reachability_prefix(
+    item: &Value,
+    external: bool,
+    diagnostics: &mut Vec<String>,
+) -> Option<LinkStatePrefix> {
+    let prefix = s(item, "prefix")?;
+    if !valid_canonical_ipv6_prefix(&prefix) {
+        push_diag(
+            diagnostics,
+            format!("ospfv3 reachability prefix {prefix} is invalid or noncanonical"),
+        );
+        return None;
+    }
+    let object = item.as_object();
+    let extensions = object
+        .map(|object| copy_extension_fields(object, &["prefix", "metric"]))
+        .unwrap_or_default();
+    Some(LinkStatePrefix {
+        prefix,
+        metric: u64_field(item, "metric"),
+        topology_id: None,
+        topology_id_numeric: None,
+        external: Some(external),
+        address_family: Some("ipv6-unicast".into()),
+        extensions,
+    })
+}
+
+fn parse_ospfv3_lsa(
+    context: &IgpCaptureContext,
+    shared_provenance: &Arc<IgpSourceProvenance>,
+    area: Option<String>,
+    flooding_scope: &'static str,
+    link_scoped_interface: Option<String>,
+    record: &Value,
+    diagnostics: &mut Vec<String>,
+) -> Option<LinkStateEvidence> {
+    if !record.is_object() {
+        push_diag(diagnostics, "ospfv3 LSA record is not an object");
+        return None;
+    }
+    let identity = s(record, "linkStateId");
+    let advertising = s(record, "advertisingRouter");
+    let raw_type = s(record, "type");
+    let (identity, advertising, raw_type) = match (identity, advertising, raw_type) {
+        (Some(identity), Some(advertising), Some(raw_type)) => (identity, advertising, raw_type),
+        _ => {
+            push_diag(
+                diagnostics,
+                "ospfv3 LSA lacks type, linkStateId or advertisingRouter",
+            );
+            return None;
+        }
+    };
+    let lsa_type = ospfv3_lsa_type(&raw_type);
+    let mut entry = base_lsdb(
+        IgpProtocol::Ospfv3,
+        context,
+        shared_provenance,
+        advertising,
+        identity,
+    );
+    if context
+        .network_instance
+        .as_deref()
+        .is_some_and(|network_instance| network_instance != "default")
+    {
+        entry.network_instance = None;
+        push_diag(
+            diagnostics,
+            "ospfv3 default-instance command output contradicts the caller network-instance context",
+        );
+    } else {
+        // OSPF6_FIND_VRF_ARGS in the pinned FRR command implementation selects
+        // VRF_DEFAULT_NAME when the fixed command omits an explicit VRF.
+        entry.network_instance = Some("default".into());
+    }
+    entry.area = area;
+    entry.lsa_type = Some(lsa_type.clone());
+    entry.age_seconds = u64_field(record, "age");
+    entry.sequence = u64_field(record, "lsSequenceNumber").map(|value| value.to_string());
+    entry.sequence_number = u64_field(record, "lsSequenceNumber");
+    entry.checksum = u64_field(record, "checksum").map(|value| value.to_string());
+    entry.advertising_identity_kind = Some(
+        if valid_dotted_quads(&entry.advertising_router_or_system) {
+            "ospf_router_id"
+        } else {
+            "unvalidated_ospf_advertising_router"
+        }
+        .into(),
+    );
+    entry.flooding_scope = Some(flooding_scope.into());
+    entry.lifecycle_state = Some(
+        if entry.age_seconds.is_some_and(|age| age >= 3600) {
+            "ospf_maxage_stale"
+        } else {
+            "current_advertisement"
+        }
+        .into(),
+    );
+    entry
+        .missing_or_invalid_fields
+        .push("ospfv3_instance_id_not_exposed_by_source".into());
+
+    match lsa_type.as_str() {
+        "router" => {
+            if let Some(descriptions) = arr(record, "lsaDescription") {
+                for item in descriptions {
+                    let Some(raw_link_type) = s(item, "type") else {
+                        push_diag(diagnostics, "ospfv3 router link lacks type");
+                        continue;
+                    };
+                    let neighbor_router = s(item, "neighborRouterId");
+                    let neighbor_interface = s(item, "neighborInterfaceId");
+                    let (relationship_type, remote, identity_kind) = match raw_link_type.as_str() {
+                        "Point-To-Point" => (
+                            "point_to_point",
+                            neighbor_router.clone(),
+                            "ospfv3_router_id",
+                        ),
+                        "Virtual-Link" => {
+                            ("virtual_link", neighbor_router.clone(), "ospfv3_router_id")
+                        }
+                        "Transit-Network" => (
+                            "transit_network",
+                            match (neighbor_router.clone(), neighbor_interface.clone()) {
+                                (Some(router), Some(interface)) => {
+                                    Some(format!("{router}/{interface}"))
+                                }
+                                _ => None,
+                            },
+                            "ospfv3_transit_network_router_and_interface_id",
+                        ),
+                        "Stub-Network" => (
+                            "stub_network",
+                            neighbor_router.clone(),
+                            "ospfv3_stub_link_identity_uninterpreted",
+                        ),
+                        _ => (
+                            "unknown_router_link_type",
+                            neighbor_router.clone(),
+                            "unresolved_ospfv3_router_link_identity",
+                        ),
+                    };
+                    let Some(remote) = remote else {
+                        push_diag(
+                            diagnostics,
+                            format!(
+                                "ospfv3 {raw_link_type} link lacks neighbor router/interface identity"
+                            ),
+                        );
+                        continue;
+                    };
+                    let mut extensions = item
+                        .as_object()
+                        .map(|object| {
+                            copy_extension_fields(
+                                object,
+                                &[
+                                    "type",
+                                    "metric",
+                                    "interfaceId",
+                                    "neighborInterfaceId",
+                                    "neighborRouterId",
+                                ],
+                            )
+                        })
+                        .unwrap_or_default();
+                    extensions.insert("rawType".into(), Value::String(raw_link_type.clone()));
+                    if let Some(interface) = s(item, "interfaceId") {
+                        extensions.insert("localInterfaceId".into(), Value::String(interface));
+                    }
+                    if let Some(interface) = neighbor_interface {
+                        extensions.insert("neighborInterfaceId".into(), Value::String(interface));
+                    }
+                    entry.advertised_relationships.push(LinkStateRelationship {
+                        remote_identity: remote,
+                        identity_kind: identity_kind.into(),
+                        relationship_type: relationship_type.into(),
+                        metric: u64_field(item, "metric"),
+                        local_interface_address: None,
+                        remote_interface_address: None,
+                        topology_id: None,
+                        topology_id_numeric: None,
+                        extensions,
+                    });
+                }
+            }
+        }
+        "network" => {
+            if let Some(attached) = arr(record, "attachedRouter") {
+                for router in attached {
+                    let Some(remote) = router.as_str() else {
+                        push_diag(diagnostics, "ospfv3 attachedRouter member is not a string");
+                        continue;
+                    };
+                    entry.advertised_relationships.push(LinkStateRelationship {
+                        remote_identity: remote.to_owned(),
+                        identity_kind: "ospfv3_router_id".into(),
+                        relationship_type: "attached_router".into(),
+                        metric: Some(0),
+                        local_interface_address: None,
+                        remote_interface_address: None,
+                        topology_id: None,
+                        topology_id_numeric: None,
+                        extensions: Map::new(),
+                    });
+                }
+            }
+        }
+        "intra_area_prefix" => {
+            if let Some(prefixes) = arr(record, "prefix") {
+                for item in prefixes {
+                    if let Some(prefix) = parse_ospfv3_reachability_prefix(item, false, diagnostics)
+                    {
+                        entry.reachability_prefixes.push(prefix);
+                    }
+                }
+            }
+        }
+        "inter_area_prefix" | "as_external" | "nssa_external" => {
+            if let Some(prefix) = parse_ospfv3_reachability_prefix(
+                record,
+                lsa_type != "inter_area_prefix",
+                diagnostics,
+            ) {
+                entry.reachability_prefixes.push(prefix);
+            }
+        }
+        "inter_area_router" => {
+            if let Some(remote) = s(record, "destinationRouterId") {
+                entry.advertised_relationships.push(LinkStateRelationship {
+                    remote_identity: remote,
+                    identity_kind: "ospfv3_router_id".into(),
+                    relationship_type: "inter_area_router_reachability".into(),
+                    metric: u64_field(record, "metric"),
+                    local_interface_address: None,
+                    remote_interface_address: None,
+                    topology_id: None,
+                    topology_id_numeric: None,
+                    extensions: Map::new(),
+                });
+            } else {
+                push_diag(
+                    diagnostics,
+                    "ospfv3 inter-area-router LSA lacks destinationRouterId",
+                );
+            }
+        }
+        "link" => {
+            // Link-LSA prefixes are link-scoped interface/prefix evidence, not
+            // independently computed IPv6 reachability. Preserve them as raw
+            // structured extension evidence rather than conflating them with
+            // Intra-Area-Prefix-LSA reachability.
+            if let Some(prefixes) = record.get("prefix") {
+                entry
+                    .extensions
+                    .insert("linkScopedPrefixEvidence".into(), prefixes.clone());
+            }
+        }
+        _ => {
+            entry
+                .missing_or_invalid_fields
+                .push("uninterpreted_ospfv3_lsa_type".into());
+        }
+    }
+
+    let consumed = [
+        "age",
+        "type",
+        "linkStateId",
+        "advertisingRouter",
+        "lsSequenceNumber",
+        "checksum",
+        "length",
+        "lsaDescription",
+        "attachedRouter",
+        "prefix",
+        "metric",
+        "destinationRouterId",
+    ];
+    let object = record.as_object()?;
+    let unconsumed = copy_extension_fields(object, &consumed);
+    for (key, value) in unconsumed {
+        entry.extensions.entry(key).or_insert(value);
+    }
+    entry
+        .extensions
+        .insert("frrLsaType".into(), Value::String(raw_type));
+    if let Some(interface) = link_scoped_interface {
+        entry
+            .extensions
+            .insert("linkScopedInterface".into(), Value::String(interface));
+    }
+    Some(entry)
+}
+
+/// Normalize the fixed default-VRF FRR OSPFv3 detailed LSDB shape.
+///
+/// This is an initial normalization increment only. It preserves OSPFv3
+/// flooding scopes, interface-ID-bearing router links, link-local scoped LSAs
+/// and IPv6 reachability separation, but it is not wired into live acquisition
+/// and does not yet claim cross-area or transit-network topology derivation.
+pub fn parse_frr_ospfv3_lsdb(
+    context: &IgpCaptureContext,
+    input: &str,
+) -> Result<IgpNormalization<LinkStateEvidence>> {
+    let root = parse_bounded_json(input)?;
+    let mut out = IgpNormalization::new(input);
+    let raw_sha256 = out.input_sha256.clone();
+    let shared_provenance = Arc::new(provenance(context, &raw_sha256));
+    let sections = [
+        ("areaScopedLinkStateDb", "area"),
+        ("interfaceScopedLinkStateDb", "local_link"),
+        ("asScopedLinkStateDb", "autonomous_system"),
+    ];
+    let mut records_observed = false;
+    let mut invalid_population_evidence = false;
+    let mut any_scope_context = false;
+    for (section, flooding_scope) in sections {
+        let Some(scope_contexts) = arr(&root, section) else {
+            invalid_population_evidence = true;
+            push_diag(
+                &mut out.diagnostics,
+                format!("ospfv3 database output lacks {section} array"),
+            );
+            continue;
+        };
+        if !scope_contexts.is_empty() {
+            any_scope_context = true;
+        }
+        out.accounting.contexts_encountered += scope_contexts.len();
+        out.accounting.contexts_accepted += scope_contexts.len().min(MAX_AREA_CONTEXTS);
+        out.accounting.contexts_omitted += scope_contexts.len().saturating_sub(MAX_AREA_CONTEXTS);
+        for scope_context in scope_contexts.iter().take(MAX_AREA_CONTEXTS) {
+            if !scope_context.is_object() {
+                invalid_population_evidence = true;
+                push_diag(
+                    &mut out.diagnostics,
+                    format!("ospfv3 {section} scope entry is not an object"),
+                );
+                continue;
+            }
+            let area = s(scope_context, "areaId");
+            let interface = s(scope_context, "interface");
+            let Some(records) = arr(scope_context, "lsa") else {
+                invalid_population_evidence = true;
+                push_diag(
+                    &mut out.diagnostics,
+                    format!("ospfv3 {section} scope lacks lsa array"),
+                );
+                continue;
+            };
+            for record in records {
+                records_observed = true;
+                out.accounting.records_encountered += 1;
+                if out.entries.len() >= MAX_IGP_LSDB_ENTRIES {
+                    out.input_record_limit_reached = true;
+                    out.accounting.records_omitted =
+                        out.accounting.records_omitted.saturating_add(1);
+                    push_diag(&mut out.diagnostics, "ospfv3_lsdb_entry_limit_reached");
+                    continue;
+                }
+                if let Some(entry) = parse_ospfv3_lsa(
+                    context,
+                    &shared_provenance,
+                    area.clone(),
+                    flooding_scope,
+                    interface.clone(),
+                    record,
+                    &mut out.diagnostics,
+                ) {
+                    out.entries.push(entry);
+                } else {
+                    out.accounting.records_rejected += 1;
+                }
+            }
+        }
+    }
+    if !any_scope_context && !records_observed {
+        out.scope_absent_or_inactive = true;
+        push_diag(
+            &mut out.diagnostics,
+            "ospfv3 has no area, interface or AS-scoped database context",
+        );
+    }
+    let (exact_duplicates, conflicting_identities) = dedup_lsdb(&mut out.entries);
+    out.accounting.exact_duplicates = exact_duplicates;
+    out.accounting.conflicting_identities = conflicting_identities;
+    enforce_capture_content_budgets(&mut out.entries, &mut out.accounting);
+    out.positive_empty_population =
+        out.entries.is_empty() && !records_observed && !invalid_population_evidence;
+    out.finalize_population_accounting(invalid_population_evidence);
+    Ok(out)
+}
+
 fn value_map(value: &Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
@@ -2191,6 +2748,45 @@ fn parse_isis_lsp(
     );
     entry.flooding_scope = entry.level.map(|level| format!("isis_level_{level}"));
 
+    // FRR does not render the numeric topology identifier inside individual
+    // reachability items. `mtId` is a display token ("Extended", "MT", "" or
+    // "mt"), while the authoritative numeric identifiers are carried in the
+    // LSP-level MT Router Info array. Correlate only within the same LSP and
+    // retain unknown membership as unknown rather than treating a vendor label
+    // as proof of default or named topology membership.
+    let mut topology_id_by_name: BTreeMap<String, u64> = BTreeMap::new();
+    if let Some(mt_entries) = arr(record, "mt") {
+        for mt_entry in mt_entries {
+            let Some(mtid) = u64_field(mt_entry, "mtid") else {
+                continue;
+            };
+            if let Some(name) =
+                s(mt_entry, "mtDescription").or_else(|| s(mt_entry, "mt-description"))
+            {
+                topology_id_by_name.insert(name, mtid);
+            }
+        }
+    }
+    let topology_dimensions = |item: &Value| {
+        let raw_token = s(item, "mtId");
+        let display_label = s(item, "mtName").or_else(|| s(item, "mt-name"));
+        let numeric = u64_field(item, "mtId").or_else(|| match raw_token.as_deref() {
+            Some("Extended") | Some("") => Some(0),
+            Some(token) if token.eq_ignore_ascii_case("mt") => display_label
+                .as_ref()
+                .and_then(|name| topology_id_by_name.get(name).copied()),
+            _ => display_label
+                .as_ref()
+                .and_then(|name| topology_id_by_name.get(name).copied()),
+        });
+        (
+            numeric.map(|value| value.to_string()),
+            numeric,
+            raw_token,
+            display_label,
+        )
+    };
+
     let mut add_relationship =
         |item: &Value, relationship_type: &str, identity_key: &str, metric_key: &str| {
             let Some(remote) = s(item, identity_key) else {
@@ -2204,7 +2800,14 @@ fn parse_isis_lsp(
             extensions.remove(identity_key);
             extensions.remove(metric_key);
             extensions.remove("mtId");
-            let topology_id = s(item, "mtName").or_else(|| s(item, "mtId"));
+            let (topology_id, topology_id_numeric, raw_mt_token, topology_display_label) =
+                topology_dimensions(item);
+            if let Some(raw) = raw_mt_token {
+                extensions.insert("rawMtId".into(), Value::String(raw));
+            }
+            if let Some(label) = topology_display_label {
+                extensions.insert("topologyDisplay".into(), Value::String(label));
+            }
             entry.advertised_relationships.push(LinkStateRelationship {
                 remote_identity: remote,
                 identity_kind: "isis_pseudonode_or_system_identifier".into(),
@@ -2215,7 +2818,7 @@ fn parse_isis_lsp(
                 remote_interface_address: s(item, "remoteIfaceIp")
                     .or_else(|| s(item, "remoteIfaceIpv6")),
                 topology_id,
-                topology_id_numeric: u64_field(item, "mtId"),
+                topology_id_numeric,
                 extensions,
             });
         };
@@ -2235,11 +2838,19 @@ fn parse_isis_lsp(
         extensions.remove(metric_key);
         extensions.remove("mtId");
         if valid_canonical_prefix(&prefix) {
+            let (topology_id, topology_id_numeric, raw_mt_token, topology_display_label) =
+                topology_dimensions(item);
+            if let Some(raw) = raw_mt_token {
+                extensions.insert("rawMtId".into(), Value::String(raw));
+            }
+            if let Some(label) = topology_display_label {
+                extensions.insert("topologyDisplay".into(), Value::String(label));
+            }
             entry.reachability_prefixes.push(LinkStatePrefix {
                 prefix,
                 metric: u64_field(item, metric_key),
-                topology_id: s(item, "mtName").or_else(|| s(item, "mtId")),
-                topology_id_numeric: u64_field(item, "mtId"),
+                topology_id,
+                topology_id_numeric,
                 external: item.get("external").and_then(Value::as_bool),
                 address_family: Some(family.into()),
                 extensions,
@@ -2942,6 +3553,202 @@ mod tests {
             entry.reachability_prefixes[0]
                 .extensions
                 .contains_key("subtlvs")
+        );
+    }
+
+    #[test]
+    fn ospfv3_neighbors_preserve_link_local_identity_without_inventing_instance_id() {
+        let input = r#"{"192.0.2.2%eth1":{"area":"0.0.0.0","interface":"eth1","interfaceIndex":5,"neighborInterfaceIndex":6,"localLinkLocalAddress":"fe80::1","linkLocalAddress":"fe80::2","neighborState":"Full","neighborStateDuration":"00:01:00","neighborDRouter":"192.0.2.2","neighborBdRouter":"192.0.2.1","dbDescStatus":"Slave","dbDescSeqNumber":1234}}"#;
+        let parsed =
+            parse_frr_ospfv3_neighbors(&context(FRR_OSPFV3_NEIGHBOR_COMMAND), input).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        let entry = &parsed.entries[0];
+        assert_eq!(entry.protocol, IgpProtocol::Ospfv3);
+        assert_eq!(entry.network_instance.as_deref(), Some("default"));
+        assert_eq!(entry.remote_adjacency_identity, "192.0.2.2");
+        assert_eq!(entry.remote_identity_kind, "ospf_neighbor_router_id");
+        assert_eq!(entry.local_interface_name.as_deref(), Some("eth1"));
+        assert_eq!(entry.local_interface_address.as_deref(), Some("fe80::1"));
+        assert_eq!(entry.remote_interface_address.as_deref(), Some("fe80::2"));
+        assert_eq!(entry.state.as_deref(), Some("Full"));
+        assert_eq!(
+            entry.ospf.as_ref().unwrap().area_id.as_deref(),
+            Some("0.0.0.0")
+        );
+        assert!(
+            entry
+                .missing_or_invalid_fields
+                .iter()
+                .any(|field| field == "ospfv3_instance_id_not_exposed_by_source")
+        );
+        assert_eq!(
+            entry.identity_completeness,
+            IgpIdentityCompleteness::ProtocolIdentityPartiallyEstablished
+        );
+
+        let empty =
+            parse_frr_ospfv3_neighbors(&context(FRR_OSPFV3_NEIGHBOR_COMMAND), "{}").unwrap();
+        assert!(empty.positive_empty_population);
+        assert_eq!(
+            empty.population_coverage,
+            ScopedPopulationCoverage::Complete
+        );
+    }
+
+    #[test]
+    fn ospfv3_neighbor_interface_key_contradiction_is_not_positive_evidence() {
+        let input = r#"{"192.0.2.2%eth1":{"area":"0.0.0.0","interface":"eth2","localLinkLocalAddress":"fe80::1","linkLocalAddress":"fe80::2","neighborState":"Full"}}"#;
+        let parsed =
+            parse_frr_ospfv3_neighbors(&context(FRR_OSPFV3_NEIGHBOR_COMMAND), input).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("interface identity is contradictory"))
+        );
+        assert_eq!(
+            parsed.population_coverage,
+            ScopedPopulationCoverage::Partial
+        );
+    }
+
+    #[test]
+    fn ospfv3_lsdb_preserves_ipv6_scopes_interface_ids_and_reachability_separation() {
+        let input = r#"{
+          "areaScopedLinkStateDb":[{"areaId":"0.0.0.0","lsa":[
+            {"age":10,"type":"Router","linkStateId":"0.0.0.1","advertisingRouter":"192.0.2.1","lsSequenceNumber":2147483649,"checksum":123,"length":88,"duration":"00:00:10","bits":"--","options":"V6|E|R","lsaDescription":[
+              {"type":"Point-To-Point","metric":10,"interfaceId":"0.0.0.5","neighborInterfaceId":"0.0.0.6","neighborRouterId":"192.0.2.2"},
+              {"type":"Transit-Network","metric":20,"interfaceId":"0.0.0.7","neighborInterfaceId":"0.0.0.8","neighborRouterId":"192.0.2.3"}
+            ]},
+            {"age":11,"type":"Intra-Prefix","linkStateId":"0.0.0.2","advertisingRouter":"192.0.2.1","lsSequenceNumber":2147483650,"checksum":124,"length":72,"duration":"00:00:11","numberOfPrefix":1,"reference":"Router","referenceId":"0.0.0.1","referenceAdv":"192.0.2.1","prefix":[{"prefixOption":"-","prefix":"2001:db8::/32","metric":10}]}
+          ]}],
+          "interfaceScopedLinkStateDb":[{"areaId":"0.0.0.0","interface":"eth1","lsa":[
+            {"age":12,"type":"Link","linkStateId":"0.0.0.3","advertisingRouter":"192.0.2.1","lsSequenceNumber":2147483651,"checksum":125,"length":76,"duration":"00:00:12","priority":1,"options":"V6|E|R","linkLocalAddress":"fe80::1","numberOfPrefix":1,"prefix":[{"prefixOption":"-","prefix":"2001:db8:1::/64"}]}
+          ]}],
+          "asScopedLinkStateDb":[{"lsa":[
+            {"age":13,"type":"AS-External","linkStateId":"0.0.0.4","advertisingRouter":"192.0.2.1","lsSequenceNumber":2147483652,"checksum":126,"length":64,"duration":"00:00:13","bits":"E--","metric":20,"prefixOptions":"-","referenceLsType":0,"prefix":"2001:db8:100::/48","forwardingAddressPresent":false,"tagPresent":false}
+          ]}]
+        }"#;
+        let parsed = parse_frr_ospfv3_lsdb(&context(FRR_OSPFV3_LSDB_COMMAND), input).unwrap();
+        assert_eq!(parsed.entries.len(), 4);
+        assert!(
+            parsed
+                .entries
+                .iter()
+                .all(|entry| entry.protocol == IgpProtocol::Ospfv3)
+        );
+        assert!(
+            parsed
+                .entries
+                .iter()
+                .all(|entry| entry.network_instance.as_deref() == Some("default"))
+        );
+        let router = parsed
+            .entries
+            .iter()
+            .find(|entry| entry.lsa_type.as_deref() == Some("router"))
+            .unwrap();
+        assert_eq!(router.flooding_scope.as_deref(), Some("area"));
+        assert_eq!(router.sequence_number, Some(2147483649));
+        assert_eq!(router.advertised_relationships.len(), 2);
+        assert_eq!(
+            router.advertised_relationships[0].remote_identity,
+            "192.0.2.2"
+        );
+        assert_eq!(router.advertised_relationships[0].metric, Some(10));
+        assert_eq!(
+            router.advertised_relationships[0]
+                .extensions
+                .get("localInterfaceId")
+                .and_then(Value::as_str),
+            Some("0.0.0.5")
+        );
+        assert_eq!(
+            router.advertised_relationships[1].remote_identity,
+            "192.0.2.3/0.0.0.8"
+        );
+        assert!(
+            router
+                .missing_or_invalid_fields
+                .iter()
+                .any(|field| field == "ospfv3_instance_id_not_exposed_by_source")
+        );
+
+        let intra = parsed
+            .entries
+            .iter()
+            .find(|entry| entry.lsa_type.as_deref() == Some("intra_area_prefix"))
+            .unwrap();
+        assert_eq!(intra.reachability_prefixes.len(), 1);
+        assert_eq!(intra.reachability_prefixes[0].prefix, "2001:db8::/32");
+        assert_eq!(
+            intra.reachability_prefixes[0].address_family.as_deref(),
+            Some("ipv6-unicast")
+        );
+        assert_eq!(intra.reachability_prefixes[0].external, Some(false));
+
+        let link = parsed
+            .entries
+            .iter()
+            .find(|entry| entry.lsa_type.as_deref() == Some("link"))
+            .unwrap();
+        assert_eq!(link.flooding_scope.as_deref(), Some("local_link"));
+        assert!(link.reachability_prefixes.is_empty());
+        assert!(link.extensions.contains_key("linkScopedPrefixEvidence"));
+        assert_eq!(
+            link.extensions
+                .get("linkLocalAddress")
+                .and_then(Value::as_str),
+            Some("fe80::1")
+        );
+        assert_eq!(
+            link.extensions
+                .get("linkScopedInterface")
+                .and_then(Value::as_str),
+            Some("eth1")
+        );
+
+        let external = parsed
+            .entries
+            .iter()
+            .find(|entry| entry.lsa_type.as_deref() == Some("as_external"))
+            .unwrap();
+        assert_eq!(
+            external.flooding_scope.as_deref(),
+            Some("autonomous_system")
+        );
+        assert_eq!(external.area, None);
+        assert_eq!(
+            external.reachability_prefixes[0].prefix,
+            "2001:db8:100::/48"
+        );
+        assert_eq!(external.reachability_prefixes[0].external, Some(true));
+        assert_eq!(
+            external
+                .extensions
+                .get("frrLsaType")
+                .and_then(Value::as_str),
+            Some("AS-External")
+        );
+    }
+
+    #[test]
+    fn ospfv3_lsdb_rejects_noncanonical_ipv6_reachability_without_positive_empty() {
+        let input = r#"{"areaScopedLinkStateDb":[{"areaId":"0.0.0.0","lsa":[{"age":1,"type":"Intra-Prefix","linkStateId":"0.0.0.1","advertisingRouter":"192.0.2.1","lsSequenceNumber":1,"checksum":1,"length":1,"prefix":[{"prefix":"2001:db8::1/32","metric":10}]}]}],"interfaceScopedLinkStateDb":[],"asScopedLinkStateDb":[]}"#;
+        let parsed = parse_frr_ospfv3_lsdb(&context(FRR_OSPFV3_LSDB_COMMAND), input).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        assert!(parsed.entries[0].reachability_prefixes.is_empty());
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("invalid or noncanonical"))
+        );
+        assert!(!parsed.positive_empty_population);
+        assert_eq!(
+            parsed.population_coverage,
+            ScopedPopulationCoverage::Partial
         );
     }
 

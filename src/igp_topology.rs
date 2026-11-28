@@ -314,7 +314,7 @@ fn advertisement_temporal_state(
     }
     let elapsed_seconds = (analysis_time_ns - observed_at_ns) / 1_000_000_000;
     match entry.protocol {
-        IgpProtocol::Ospfv2 => {
+        IgpProtocol::Ospfv2 | IgpProtocol::Ospfv3 => {
             let Some(age) = entry.age_seconds else {
                 return "missing_lifetime_evidence";
             };
@@ -604,6 +604,12 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                     });
                 }
             }
+            IgpProtocol::Ospfv3 => {
+                // OSPFv3 normalization is present as an initial evidence increment,
+                // but scoped logical topology construction is intentionally deferred
+                // until instance/interface-ID transit semantics are fully validated.
+                unresolved_identity = true;
+            }
             IgpProtocol::Isis => {
                 let pseudonode = entry.pseudonode_id.as_deref().unwrap_or("00");
                 let source_identity = if pseudonode != "00" {
@@ -719,6 +725,12 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
     });
     if compatible_count == 0 {
         warnings.push("no compatible advertisements were available for the selected scope".into());
+    }
+    if scope.protocol == IgpProtocol::Ospfv3 {
+        warnings.push(
+            "ospfv3 scoped logical topology derivation is not yet implemented; advertisements remain normalization evidence"
+                .into(),
+        );
     }
     if excluded > 0 {
         warnings.push(

@@ -113,6 +113,8 @@ pub struct IgpQueryParams {
     pub include_topology: bool,
     pub analysis_mode: Option<String>,
     pub as_of_ns: Option<i64>,
+    pub spf_source_vertex_id: Option<String>,
+    pub spf_destination_vertex_id: Option<String>,
 }
 
 fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) -> bool {
@@ -198,6 +200,40 @@ fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_analysis_mode",
             "analysis_mode must be current_operational, historical_retained or synthetic_control",
+        ));
+    }
+    for (name, value) in [
+        (
+            "spf_source_vertex_id",
+            params.spf_source_vertex_id.as_deref(),
+        ),
+        (
+            "spf_destination_vertex_id",
+            params.spf_destination_vertex_id.as_deref(),
+        ),
+    ] {
+        if value.is_some_and(|value| {
+            value.trim().is_empty() || value.len() > 256 || value.chars().any(|c| c.is_control())
+        }) {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_spf_vertex_selector",
+                &format!("{name} is missing, control-bearing or excessively long"),
+            ));
+        }
+    }
+    if params.spf_source_vertex_id.is_some() != params.spf_destination_vertex_id.is_some() {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "incomplete_spf_selection",
+            "SPF calculation requires both source and destination scoped logical vertex identifiers",
+        ));
+    }
+    if params.spf_source_vertex_id.is_some() && !params.include_topology {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "incomplete_spf_selection",
+            "SPF calculation requires include_topology=true so the scoped logical topology contract is explicit",
         ));
     }
     Ok(())
@@ -316,6 +352,7 @@ pub(super) async fn query(
     let returned_lsdb_entries = &lsdb_entries[..lsdb_entries.len().min(MAX_RETURNED_LSDB_ENTRIES)];
 
     let mut topology_json = Value::Null;
+    let mut spf_json = Value::Null;
     if params.include_topology {
         if let Some(protocol_filter) = params.protocol.as_deref() {
             let protocol = match protocol_filter {
@@ -429,6 +466,19 @@ pub(super) async fn query(
                     resource_limits: Default::default(),
                 },
             );
+            if let (Some(source), Some(destination)) = (
+                params.spf_source_vertex_id.as_deref(),
+                params.spf_destination_vertex_id.as_deref(),
+            ) {
+                let spf = crate::igp_spf::calculate_logical_spf(crate::igp_spf::LogicalSpfInput {
+                    topology: &topology,
+                    source_vertex_id: source,
+                    destination_vertex_id: destination,
+                    resource_limits: Default::default(),
+                });
+                spf_json = serde_json::to_value(&spf)
+                    .unwrap_or_else(|_| json!({"error": "spf_encoding_failed"}));
+            }
             topology_json = serde_json::to_value(&topology)
                 .unwrap_or_else(|_| json!({"error": "topology_encoding_failed"}));
         } else {
@@ -495,6 +545,7 @@ pub(super) async fn query(
         "unresolved_adjacency_identities": unresolved_adjacency_identities,
         "unresolved_link_state_identities": unresolved_lsdb_identities,
         "logical_topology": topology_json,
+        "logical_spf": spf_json,
         "diagnostics": observation.diagnostics,
         "missing_analytical_prerequisites": missing_prerequisites(&observation),
         "evidence_boundary": "retained_protocol_evidence_not_physical_topology_not_forwarding_state",
