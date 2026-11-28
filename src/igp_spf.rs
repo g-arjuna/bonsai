@@ -602,8 +602,9 @@ pub fn calculate_logical_spf(input: LogicalSpfInput<'_>) -> LogicalSpfResult {
     } else {
         "provisional"
     };
-    let predecessor_limited = predecessors_truncated > 0;
+    let predecessor_limited = predecessors_truncated > 0 || resource_bound_exhausted;
     let enumeration_complete = distances.contains_key(input.destination_vertex_id)
+        && !resource_bound_exhausted
         && !predecessor_limited
         && !enumeration.truncated
         && !enumeration.work_limit_exhausted;
@@ -1019,6 +1020,37 @@ mod tests {
         assert_eq!(result.omitted_equal_cost_alternatives, 0);
         assert_eq!(result.path_enumeration_status, "complete");
         assert!(!result.path_enumeration_truncated);
+    }
+
+    #[test]
+    fn relaxation_bound_makes_discovered_distance_and_ecmp_population_provisional() {
+        let topology = topology(
+            vec![
+                edge("0-a-d-expensive", "a", "d", Some(10)),
+                edge("1-a-b", "a", "b", Some(1)),
+                edge("2-b-d", "b", "d", Some(1)),
+            ],
+            "logical_topology_derived_from_compatible_lsdb_evidence",
+        );
+        let mut limits = SpfResourceLimits::default();
+        limits.max_relaxations = 1;
+        let result = calculate_logical_spf(LogicalSpfInput {
+            topology: &topology,
+            source_vertex_id: "a",
+            destination_vertex_id: "d",
+            resource_limits: limits,
+        });
+        assert!(result.resource_bound_exhausted);
+        assert_eq!(result.distance_status, "provisional");
+        assert_eq!(result.paths.len(), 1);
+        assert_eq!(result.paths[0].cost, 10);
+        assert_eq!(result.path_enumeration_status, "partial");
+        assert_eq!(result.equal_cost_path_count, None);
+        assert!(result.additional_equal_cost_alternatives_unknown);
+        assert_eq!(
+            result.calculation_status,
+            "spf_resource_bound_exhausted_provisional_distance"
+        );
     }
 
     #[test]
