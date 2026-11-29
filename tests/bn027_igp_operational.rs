@@ -478,7 +478,7 @@ fn normalization_with_isis_te_sr() -> IgpCaptureNormalization {
                         "avgDelay":{"delay":"Normal","microSec":25},
                         "delayVariationMicroSec":7,
                         "linkPacketLoss":{"loss":"Normal","percentage":"0.001"},
-                        "adjSid":[{"sid":24001,"weight":0,"flagF":false,"flagB":false,"flagV":true,"flagL":false,"flagS":false,"flagP":false}]
+                        "adjSid":[{"sid":24001,"weight":0,"flagF":false,"flagB":false,"flagV":true,"flagL":true,"flagS":false,"flagP":false}]
                     }],
                     "extIpReach":[{
                         "mtId":"Extended",
@@ -1615,7 +1615,7 @@ async fn authorized_query_exposes_typed_isis_te_and_sr_evidence_in_entries_and_t
     );
     assert_eq!(
         entry["reachability_prefixes"][0]["segment_routing"]["prefix_sids"][0]["sid_semantics"],
-        "srgb_index"
+        "index_resolution_scope_unestablished"
     );
     let topology = &body["logical_topology"];
     assert!(

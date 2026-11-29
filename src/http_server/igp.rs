@@ -472,6 +472,10 @@ pub(super) async fn query(
                         + a.relationships_omitted
                         + a.prefixes_omitted
                         + a.extension_fields_omitted
+                        + usize::from(a.extension_bytes_omitted > 0)
+                        + a.typed_extension_items_omitted
+                        + usize::from(a.typed_extension_bytes_omitted > 0)
+                        + a.diagnostics_omitted
                 })
                 .unwrap_or(0);
             let input_conflicts = accounting.map(|a| a.conflicting_identities).unwrap_or(0);

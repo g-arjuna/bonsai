@@ -741,6 +741,9 @@ mod tests {
                 evidence_refs: Vec::new(),
                 evidence_refs_omitted: 0,
                 segment_routing: None,
+                segment_routing_observations: Vec::new(),
+                segment_routing_conflicting_attributes: Vec::new(),
+                segment_routing_resolution_eligibility: None,
             })
             .collect();
         LogicalTopology {

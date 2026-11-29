@@ -4,7 +4,7 @@ The JSON documents in this directory are **synthetic integration controls**.
 They are hand-authored from pinned FRRouting JSON output implementations; they are not genuine live device captures and must not be represented as operational network evidence.
 
 Fixture contract: `frr_igp_operational_synthetic_control_v2`.
-Intended parser: `frr_igp_operational_normalizer` revision `2026-11-28.review-corrected-v2`.
+Intended parser: `frr_igp_operational_normalizer` revision `2026-11-29.operational-ospfv3-te-sr-v6`.
 
 ## Pinned upstream source contract
 

@@ -453,12 +453,14 @@ fn validate_sr_block(block: &crate::igp::SrBlockEvidence) -> Result<()> {
 
 fn validate_sid_flags(flags: &crate::igp::SrSidFlags) -> Result<()> {
     if flags.unknown_flags.len() > 32
+        || flags.malformed_known_flags.len() > 32
         || flags
             .unknown_flags
             .iter()
+            .chain(flags.malformed_known_flags.iter())
             .any(|flag| flag.len() > 256 || flag.chars().any(|c| c.is_control()))
     {
-        bail!("IGP SR unknown-flag evidence exceeds bounded retention")
+        bail!("IGP SR unknown/malformed flag evidence exceeds bounded retention")
     }
     Ok(())
 }
@@ -493,10 +495,30 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
     {
         if !matches!(
             sid.sid_semantics.as_str(),
-            "mpls_label" | "srgb_index" | "unknown_flag_dependent"
+            "mpls_label" | "index_resolution_scope_unestablished" | "unknown_flag_dependent"
         ) || (sid.sid_semantics == "mpls_label" && sid.sid > crate::igp::MAX_MPLS_LABEL)
+            || (sid.sid_semantics == "index_resolution_scope_unestablished"
+                && sid.sid > 0xffff_ffff)
         {
             bail!("IGP Adj-SID value or label/index semantics are invalid")
+        }
+        if !matches!(
+            sid.representation_flag_consistency.as_str(),
+            "consistent_index_form"
+                | "consistent_local_label_form"
+                | "protocol_invalid_v_l_combination"
+                | "flags_unavailable_or_incomplete"
+                | "flags_partially_unknown"
+                | "flags_uninterpretable"
+        ) {
+            bail!("IGP Adj-SID representation/flag consistency state is invalid")
+        }
+        if sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
+            && (!sid.flags.unknown_flags.is_empty()
+                || !sid.flags.malformed_known_flags.is_empty()
+                || sid.representation_flag_consistency == "protocol_invalid_v_l_combination")
+        {
+            bail!("IGP Adj-SID resolution eligibility contradicts flag evidence")
         }
         validate_sid_flags(&sid.flags)?;
     }
@@ -506,10 +528,36 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
     for sid in &segment_routing.prefix_sids {
         if !matches!(
             sid.sid_semantics.as_str(),
-            "mpls_label" | "srgb_index" | "contradictory_label_and_index"
+            "mpls_label" | "index_resolution_scope_unestablished" | "contradictory_label_and_index"
         ) || (sid.sid_semantics == "mpls_label" && sid.value > crate::igp::MAX_MPLS_LABEL)
+            || (sid.sid_semantics == "index_resolution_scope_unestablished"
+                && sid.value > 0xffff_ffff)
         {
             bail!("IGP Prefix-SID value or label/index semantics are invalid")
+        }
+        if !matches!(
+            sid.representation_flag_consistency.as_str(),
+            "representation_consistent_with_flags"
+                | "representation_contradicts_flags"
+                | "contradictory_label_and_index_representation"
+                | "algorithm_unavailable_or_invalid"
+                | "protocol_invalid_v_l_combination"
+                | "flags_unavailable_or_incomplete"
+                | "flags_partially_unknown"
+                | "flags_uninterpretable"
+        ) {
+            bail!("IGP Prefix-SID representation/flag consistency state is invalid")
+        }
+        if sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
+            && (sid.representation_flag_consistency != "representation_consistent_with_flags"
+                || sid.algorithm.is_none()
+                || sid.algorithm_raw.is_some()
+                || !sid.flags.unknown_flags.is_empty()
+                || !sid.flags.malformed_known_flags.is_empty())
+        {
+            bail!(
+                "IGP Prefix-SID resolution eligibility contradicts representation, algorithm or flags"
+            )
         }
         validate_sid_flags(&sid.flags)?;
     }
@@ -528,6 +576,47 @@ fn validate_traffic_engineering(te: &crate::igp::IgpTrafficEngineeringEvidence) 
     {
         bail!("IGP TE metric, bandwidth or loss evidence is outside validated numeric semantics")
     }
+    match (
+        te.administrative_group.as_ref(),
+        te.administrative_group_alias_state.as_deref(),
+    ) {
+        (Some(_), Some("valid_unique" | "equivalent_duplicate_representation")) => {}
+        (None, None) => {}
+        (None, Some("malformed" | "contradictory")) => {}
+        _ => bail!("IGP TE administrative-group value contradicts its qualification state"),
+    }
+    for observations in [
+        &te.administrative_group_alias_observations,
+        &te.maximum_bandwidth_alias_observations,
+        &te.maximum_reservable_bandwidth_alias_observations,
+    ] {
+        if observations.len() > crate::igp::MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD
+            || observations.iter().any(|observation| {
+                observation.source_key.len() > crate::igp::MAX_TYPED_EVIDENCE_STRING_BYTES
+                    || observation.raw_representation.len()
+                        > crate::igp::MAX_TYPED_EVIDENCE_STRING_BYTES
+            })
+        {
+            bail!("IGP TE aliased observation evidence exceeds bounded retention")
+        }
+    }
+    for (value, state) in [
+        (
+            te.maximum_bandwidth_bytes_per_second,
+            te.maximum_bandwidth_alias_state.as_deref(),
+        ),
+        (
+            te.maximum_reservable_bandwidth_bytes_per_second,
+            te.maximum_reservable_bandwidth_alias_state.as_deref(),
+        ),
+    ] {
+        match (value, state) {
+            (Some(_), Some("valid_unique" | "equivalent_duplicate_representation")) => {}
+            (None, None) => {}
+            (None, Some("malformed" | "contradictory")) => {}
+            _ => bail!("IGP TE aliased bandwidth value contradicts its qualification state"),
+        }
+    }
     if te.unreserved_bandwidth_bytes_per_second_by_priority.len() > 8 {
         bail!("IGP TE unreserved bandwidth exceeds the eight-priority protocol population")
     }
@@ -541,8 +630,68 @@ fn validate_traffic_engineering(te: &crate::igp::IgpTrafficEngineeringEvidence) 
             bail!("IGP TE unreserved bandwidth priority/value evidence is invalid")
         }
     }
-    if te.extended_administrative_group_words.len() > 64 || te.shared_risk_link_groups.len() > 64 {
+    if te.unreserved_bandwidth_priority_population_complete == Some(true)
+        && (priorities.len() != 8
+            || !te.invalid_unreserved_bandwidth_priorities.is_empty()
+            || !te.conflicting_unreserved_bandwidth_priorities.is_empty())
+    {
+        bail!("IGP TE priority completeness contradicts retained priority evidence")
+    }
+    if te.extended_administrative_group_words.len()
+        > crate::igp::MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS
+        || te.extended_administrative_group_missing_indices.len()
+            > crate::igp::MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS
+        || te.extended_administrative_group_conflicts.len()
+            > crate::igp::MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS
+        || te.extended_administrative_group_malformed.len()
+            > crate::igp::MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD
+        || te.shared_risk_link_groups.len() > 64
+    {
         bail!("IGP TE affinity/SRLG population exceeds typed retention boundary")
+    }
+    let mut affinity_indices = std::collections::BTreeSet::new();
+    for word in &te.extended_administrative_group_words {
+        if !affinity_indices.insert(word.word_index)
+            || te
+                .extended_administrative_group_missing_indices
+                .contains(&word.word_index)
+        {
+            bail!("IGP TE extended affinity word indices are contradictory")
+        }
+        if word
+            .source_representation
+            .as_deref()
+            .is_some_and(|raw| raw.len() > crate::igp::MAX_TYPED_EVIDENCE_STRING_BYTES)
+        {
+            bail!("IGP TE extended affinity source representation exceeds bounded retention")
+        }
+    }
+    for delay in [
+        te.average_delay_microseconds,
+        te.minimum_delay_microseconds,
+        te.maximum_delay_microseconds,
+        te.delay_variation_microseconds,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if delay > 0x00ff_ffff {
+            bail!("IGP TE delay evidence exceeds the 24-bit protocol encoding")
+        }
+    }
+    if let (Some(minimum), Some(maximum)) =
+        (te.minimum_delay_microseconds, te.maximum_delay_microseconds)
+        && minimum > maximum
+    {
+        bail!("IGP TE minimum/maximum delay evidence is internally inconsistent")
+    }
+    if te.invalid_or_unknown_fields.len() > crate::igp::MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD
+        || te
+            .invalid_or_unknown_fields
+            .iter()
+            .any(|field| field.len() > crate::igp::MAX_TYPED_EVIDENCE_STRING_BYTES)
+    {
+        bail!("IGP TE invalid/unknown field evidence exceeds bounded retention")
     }
     Ok(())
 }
