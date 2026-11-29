@@ -36,4 +36,3 @@ test scoped_authorization_and_selector_validation_are_enforced ... ok
 test unauthorized_query_is_rejected_and_missing_evidence_is_explicit ... ok
 
 test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.45s
-

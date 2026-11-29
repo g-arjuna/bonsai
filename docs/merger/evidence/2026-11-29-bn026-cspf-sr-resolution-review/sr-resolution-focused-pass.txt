@@ -9,4 +9,3 @@ test igp_sr_resolution::tests::explicit_labels_are_reported_without_srgb_index_a
 test igp_sr_resolution::tests::negative_resolution_eligibility_and_bounds_are_explicit ... ok
 
 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 981 filtered out; finished in 0.00s
-

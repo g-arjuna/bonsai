@@ -20,4 +20,3 @@ test igp_cspf::tests::spf_resource_limits_are_reused_by_constrained_computation 
 test igp_cspf::tests::explanations_are_bounded_exactly ... ok
 
 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 976 filtered out; finished in 0.00s
-
