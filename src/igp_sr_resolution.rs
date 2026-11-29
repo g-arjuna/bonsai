@@ -11,13 +11,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type PrefixSidConflictKey = (String, Option<String>, Option<String>, Option<u8>);
 
+fn normalized_prefix_address_family(address_family: Option<&str>) -> Option<&str> {
+    match address_family {
+        Some("ipv4" | "ipv4-unicast") => Some("ipv4"),
+        Some("ipv6" | "ipv6-unicast") => Some("ipv6"),
+        _ => None,
+    }
+}
+
 fn prefix_sid_conflict_key(
     prefix: &LogicalTopologyPrefix,
     sid: &crate::igp::SrPrefixSidEvidence,
 ) -> PrefixSidConflictKey {
     (
         prefix.prefix.clone(),
-        prefix.address_family.clone(),
+        normalized_prefix_address_family(prefix.address_family.as_deref())
+            .or(prefix.address_family.as_deref())
+            .map(str::to_owned),
         prefix.topology_id.clone(),
         sid.algorithm,
     )
@@ -413,12 +423,13 @@ fn resolve_prefix_sid(
     };
     result.srgb_base = Some(srgb.base);
     result.srgb_end_inclusive = Some(end_inclusive);
-    let family_capability = match prefix.address_family.as_deref() {
+    let normalized_family = normalized_prefix_address_family(prefix.address_family.as_deref());
+    let family_capability = match normalized_family {
         Some("ipv4") => srgb.ipv4_capable,
         Some("ipv6") => srgb.ipv6_capable,
         _ => None,
     };
-    match (prefix.address_family.as_deref(), family_capability) {
+    match (normalized_family, family_capability) {
         (Some("ipv4" | "ipv6"), Some(true)) => {}
         (Some(family), Some(false)) => {
             result.resolution_status = "unresolved".into();
@@ -1238,6 +1249,37 @@ mod tests {
         assert_eq!(
             result.resolutions[0].reason_code,
             "srgb_address_family_capability_unknown"
+        );
+
+        let mut unicast = make_topology(
+            make_vertex("node", Some(node_sr())),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        unicast.prefixes[0].address_family = Some("ipv4-unicast".into());
+        let result = resolve(&unicast);
+        assert_eq!(result.expected_index_labels_resolved, 1);
+        assert_eq!(result.resolutions[0].expected_label, Some(16002));
+
+        let mut shorthand = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        shorthand.evidence_refs = vec!["shorthand-family".into()];
+        let mut canonical = prefix(prefix_sid(3, "index_resolution_scope_unestablished"));
+        canonical.address_family = Some("ipv4-unicast".into());
+        canonical.evidence_refs = vec!["canonical-family".into()];
+        let topology = make_topology(
+            make_vertex("node", Some(node_sr())),
+            vec![shorthand, canonical],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.conflicting_prefix_sid_values, 2);
+        assert_eq!(result.resolutions.len(), 2);
+        assert!(
+            result
+                .resolutions
+                .iter()
+                .all(|resolution| resolution.reason_code == "prefix_sid_value_conflict")
         );
     }
 
