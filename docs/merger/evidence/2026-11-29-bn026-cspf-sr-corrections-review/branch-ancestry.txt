@@ -1,0 +1,14 @@
+branch tip ancestor_of_main unique_commits patch_equiv_vs_main
+origin 36cf1628ede9e806bd010d97dba9b7e80acc64c1 ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn024-04-native-acquisition dd3b70d58e5ead80f0d874663c4a67c6a3614ac8 ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn024-arpnd-mac 9285de0525741d5d2733837e60902ab8c2655bcf ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn024-l2-vertical 5c229e15e83834089a37eca1c5cab5f79fc6fb1e ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn024-lldp-adjacency 829d2f8cb59ceece56fde4e9b037bb15fe98e597 ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn024-vlan-bridge 07d856ce933ab3d050cbad6e3d0fe3c470c63609 ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn025-xrd-native-interfaces be277f97be8500d43fa724e0352d207ea26746ff ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn026-cspf-sr-resolution e29d381620602564f3ff60c6648b09ed8ef785ec ancestor=no unique_commits=8 cherry_unintegrated=8
+origin/feat/bn026-igp-lsdb 102723b88ef679409368015bb80d5e7996107c58 ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn026-igp-modern-extensions a9eb5c7a00d24f1bb5d8e00bfe3cb0f9c8e65f12 ancestor=no unique_commits=5 cherry_unintegrated=5
+origin/feat/bn026-igp-spf-ipv6 7304608d6a7b2c04dc0626edbef29baaa5e6f477 ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/bn027-igp-operational-topology c37daab6e8e9a8d5e684361cbf03fd98d460062e ancestor=yes unique_commits=0 cherry_unintegrated=0
+origin/feat/network-intelligence-wave 47b259a085589f7adc8a8a6661bcafa58d4b34de ancestor=yes unique_commits=0 cherry_unintegrated=0

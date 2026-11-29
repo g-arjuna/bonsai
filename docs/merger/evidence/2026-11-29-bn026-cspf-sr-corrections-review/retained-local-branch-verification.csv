@@ -1,0 +1,10 @@
+branch,unique_commits_vs_origin_main,ancestor_of_origin_main,worktree_status_entries
+feat/bn022-auth-storage,0,yes,41
+integration/bgp-lldp-corrected,0,yes,5
+feat/bn024-frr-structured-interfaces,0,yes,2
+feat/bn025-xrd-native-interfaces,0,yes,1
+feat/bn026-igp-lsdb,0,yes,5
+feat/bn027-igp-operational-topology,0,yes,5
+feat/bn026-igp-spf-ipv6,0,yes,7
+feat/bn024-lldp-adjacency,0,yes,4
+feat/bn024-l2-vertical,0,yes,4
