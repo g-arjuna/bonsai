@@ -9,8 +9,9 @@ use bonsai::enrichment::igp::{
 };
 use bonsai::graph::GraphStore;
 use bonsai::igp::{
-    FRR_OSPF_LSDB_COMMAND, FRR_OSPF_NEIGHBOR_COMMAND, IgpCaptureContext, IgpCaptureNormalization,
-    IgpFamilyNormalizationSummary, IgpProtocol, parse_frr_ospf_lsdb, parse_frr_ospf_neighbors,
+    FRR_ISIS_LSDB_COMMAND, FRR_OSPF_LSDB_COMMAND, FRR_OSPF_NEIGHBOR_COMMAND, IgpCaptureContext,
+    IgpCaptureNormalization, IgpFamilyNormalizationSummary, IgpProtocol, parse_frr_isis_lsdb,
+    parse_frr_ospf_lsdb, parse_frr_ospf_neighbors,
 };
 use bonsai::igp_topology::{
     LogicalTopologyInput, LogicalTopologyScope, LogicalVertexKind, derive_logical_topology,
@@ -23,7 +24,9 @@ fn context(command: &str) -> IgpCaptureContext {
     context.canonical_device = Some(bonsai::enrichment::native_routing::canonical_device_id(
         &test_target(),
     ));
-    context.protocol_instance = Some("0".into());
+    if command != FRR_ISIS_LSDB_COMMAND {
+        context.protocol_instance = Some("0".into());
+    }
     context.batch_identity = Some("synchronous-synthetic-control-batch".into());
     context
 }
@@ -267,6 +270,13 @@ fn observation(
         started,
         "192.0.2.11",
     );
+    let mut normalization = normalization.clone();
+    for summary in &mut normalization.families {
+        summary.command_started_at_ns.get_or_insert(started);
+        summary
+            .command_completed_at_ns
+            .get_or_insert(started + 1_000);
+    }
     observation_from_normalization(
         identity,
         format!("batch-{started}"),
@@ -275,7 +285,7 @@ fn observation(
         started + 2_000,
         Some("FRRouting 10.6.1".into()),
         hex::encode(bonsai_sha2_placeholder()),
-        normalization,
+        &normalization,
     )
     .expect("observation")
 }
@@ -481,6 +491,7 @@ fn synthetic_topology_input<'a>(
         normalization_omissions: 0,
         retention_omissions: 0,
         input_conflicts: 0,
+        legacy_parser_revision_entries: 0,
         resource_limits: Default::default(),
     }
 }
@@ -551,6 +562,142 @@ fn logical_topology_preserves_transit_vertices_and_directed_metrics() {
             .edges
             .iter()
             .all(|edge| !edge.evidence_refs.is_empty())
+    );
+}
+
+#[test]
+fn isis_ipv6_multi_topology_metrics_and_reachability_are_scope_specific() {
+    let input = serde_json::json!({
+        "areas": [{
+            "area": {"name": "core"},
+            "levels": [{
+                "id": 2,
+                "lsps": [{
+                    "lsp": {"id": "0000.0000.0002.00-00", "ownLSP": true},
+                    "pduLen": 160,
+                    "seqNumber": "0x00000004",
+                    "chksum": "0xaaaa",
+                    "holdtime": 1100,
+                    "mt": [
+                        {"mtid": 0, "mtDescription": "standard", "overloadBit": false, "attachedbit": false},
+                        {"mtid": 2, "mtDescription": "ipv6-unicast", "overloadBit": false, "attachedbit": false}
+                    ],
+                    "extReach": [
+                        {"mtId": "Extended", "id": "0000.0000.0001.00", "metric": 10, "localIfaceIp": "10.0.0.1", "remoteIfaceIp": "10.0.0.2"},
+                        {"mtId": "MT", "mtName": "ipv6-unicast", "id": "0000.0000.0001.00", "metric": 30, "localIfaceIpv6": "fe80::1", "remoteIfaceIpv6": "fe80::2"}
+                    ],
+                    "extIpReach": [
+                        {"mtId": "Extended", "ipReach": "192.0.2.0/24", "ipReachMetric": 10}
+                    ],
+                    "ipv6Reach": [
+                        {"mtId": "mt", "mtName": "ipv6-unicast", "prefix": "2001:db8::/32", "metric": 30}
+                    ]
+                }]
+            }]
+        }]
+    })
+    .to_string();
+    let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+    assert_eq!(parsed.entries.len(), 1);
+    let entry = &parsed.entries[0];
+    assert_eq!(entry.protocol_instance.as_deref(), Some("core"));
+    assert_eq!(
+        entry.advertised_relationships[0].topology_id_numeric,
+        Some(0)
+    );
+    assert_eq!(
+        entry.advertised_relationships[1].topology_id_numeric,
+        Some(2)
+    );
+    assert_eq!(
+        entry.reachability_prefixes[1].address_family.as_deref(),
+        Some("ipv6-unicast")
+    );
+
+    let scope_for = |topology_id: &str| LogicalTopologyScope {
+        protocol: IgpProtocol::Isis,
+        network_namespace: "default".into(),
+        network_instance: None,
+        protocol_instance: Some("core".into()),
+        area: None,
+        level: Some(2),
+        topology_id: Some(topology_id.into()),
+    };
+    let ipv4_topology =
+        derive_logical_topology(synthetic_topology_input(&parsed.entries, scope_for("0")));
+    assert_eq!(ipv4_topology.edges.len(), 1);
+    assert_eq!(ipv4_topology.edges[0].metric, Some(10));
+    assert_eq!(
+        ipv4_topology.prefixes[0].address_family.as_deref(),
+        Some("ipv4-unicast")
+    );
+    assert!(
+        ipv4_topology
+            .prefixes
+            .iter()
+            .all(|prefix| prefix.topology_id.as_deref() == Some("0"))
+    );
+    let mut implicit_base_scope = scope_for("0");
+    implicit_base_scope.topology_id = None;
+    let implicit_base_topology = derive_logical_topology(synthetic_topology_input(
+        &parsed.entries,
+        implicit_base_scope,
+    ));
+    assert_eq!(
+        implicit_base_topology.scope.topology_id.as_deref(),
+        Some("0")
+    );
+    assert_eq!(implicit_base_topology.edges.len(), 1);
+    assert_eq!(implicit_base_topology.edges[0].metric, Some(10));
+    assert_eq!(
+        implicit_base_topology.edges[0].id,
+        ipv4_topology.edges[0].id
+    );
+
+    let ipv6_topology =
+        derive_logical_topology(synthetic_topology_input(&parsed.entries, scope_for("2")));
+    assert_eq!(ipv6_topology.edges.len(), 1);
+    assert_eq!(ipv6_topology.edges[0].metric, Some(30));
+    assert_eq!(
+        ipv6_topology.edges[0].local_interface_address.as_deref(),
+        Some("fe80::1")
+    );
+    assert_eq!(
+        ipv6_topology.edges[0].remote_interface_address.as_deref(),
+        Some("fe80::2")
+    );
+    assert_eq!(ipv6_topology.prefixes.len(), 1);
+    assert_eq!(ipv6_topology.prefixes[0].prefix, "2001:db8::/32");
+    assert_eq!(
+        ipv6_topology.prefixes[0].address_family.as_deref(),
+        Some("ipv6-unicast")
+    );
+    assert_ne!(
+        ipv4_topology.vertices[0].id, ipv6_topology.vertices[0].id,
+        "numeric topology identity must participate in scoped vertex identity"
+    );
+
+    let mut unknown_mt: serde_json::Value = serde_json::from_str(&input).unwrap();
+    unknown_mt["areas"][0]["levels"][0]["lsps"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("mt");
+    let unknown =
+        parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &unknown_mt.to_string()).unwrap();
+    let mt_relationship = &unknown.entries[0].advertised_relationships[1];
+    assert_eq!(mt_relationship.topology_id, None);
+    assert_eq!(mt_relationship.topology_id_numeric, None);
+    assert_eq!(
+        mt_relationship.topology_membership,
+        Some(bonsai::igp::TopologyMembershipState::Unknown)
+    );
+    assert_eq!(
+        mt_relationship
+            .extensions
+            .get("topologyDisplay")
+            .and_then(serde_json::Value::as_str),
+        Some("ipv6-unicast"),
+        "vendor topology labels remain display evidence, not authoritative identity"
     );
 }
 
@@ -928,7 +1075,7 @@ async fn authorized_query_returns_retained_evidence_and_topology() {
         .unwrap();
     let current_body: serde_json::Value = serde_json::from_slice(&current_bytes).unwrap();
     assert_eq!(
-        current_body["analysis_time"]["retained_observation_freshness"],
+        current_body["analysis_time"]["latest_acquisition_freshness"],
         "stale"
     );
     assert_ne!(
@@ -942,6 +1089,157 @@ async fn authorized_query_returns_retained_evidence_and_topology() {
     let text = std::str::from_utf8(&bytes).unwrap();
     assert!(!text.contains("password"));
     assert!(!text.contains("nbrState"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_adjacency_does_not_refresh_stale_retained_lsdb_topology_eligibility() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let now = bonsai::graph::common::now_ns();
+    let old_lsdb_started = now - 400 * 1_000_000_000;
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(old_lsdb_started, &complete))
+        .await
+        .unwrap();
+
+    // A newer batch refreshes only adjacency evidence; the failed LSDB attempt
+    // must not rewrite the older retained LSDB family or its capture timing.
+    let latest_started = now - 10 * 1_000_000_000;
+    let adjacency_refresh = normalization_with_families(Some(&populated_neighbor_input()), None);
+    persist_observation(&store, &observation(latest_started, &adjacency_refresh))
+        .await
+        .unwrap();
+
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let lsdb_family = body["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|family| family["family"] == "ospf_lsdb")
+        .expect("ospf_lsdb family");
+    assert_eq!(lsdb_family["latest_summary"]["outcome"], "failed");
+    assert_eq!(lsdb_family["retained_summary"]["outcome"], "complete");
+    assert_eq!(
+        body["logical_topology"]["observation_freshness"], "stale",
+        "fresh adjacency evidence must not refresh the retained LSDB family: {body}"
+    );
+    assert_eq!(
+        body["logical_topology"]["construction_eligibility"],
+        "provisional_current_operational_evidence_stale_or_unknown"
+    );
+
+    // Independent historical analysis uses the requested retained-evidence
+    // time explicitly rather than pretending the stale LSDB is operationally
+    // current.
+    let historical_time = old_lsdb_started + 1_000;
+    let historical_response = tower::ServiceExt::oneshot(
+        router,
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true&analysis_mode=historical_retained&as_of_ns={historical_time}"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(historical_response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(historical_response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let historical: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        historical["logical_topology"]["analysis_mode"],
+        "historical_retained"
+    );
+    assert_eq!(
+        historical["logical_topology"]["analysis_time_ns"],
+        historical_time
+    );
+    assert_eq!(
+        historical["logical_topology"]["construction_eligibility"],
+        "logical_topology_derived_from_compatible_lsdb_evidence"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_retained_lsdb_provenance_restricts_topology_qualification() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let two_router_lsdb = serde_json::json!({
+        "default": {
+            "vrfName": "default",
+            "routerLinkStates": {"areas": {"0.0.0.0": [
+                {"lsId":"192.0.2.1","advertisedRouter":"192.0.2.1","lsaAge":10,"sequenceNumber":"80000001","checksum":"aaaa","routerLinks":{"a":[{"linkType":"Point-to-Point","neighborRouterId":"192.0.2.2","routerInterfaceAddress":"10.0.0.1","tos0Metric":10}]}},
+                {"lsId":"192.0.2.2","advertisedRouter":"192.0.2.2","lsaAge":10,"sequenceNumber":"80000001","checksum":"bbbb","routerLinks":{"a":[{"linkType":"Point-to-Point","neighborRouterId":"192.0.2.1","routerInterfaceAddress":"10.0.0.2","tos0Metric":10}]}}
+            ]}}
+        }
+    })
+    .to_string();
+    let mut mixed =
+        normalization_with_families(Some(&populated_neighbor_input()), Some(&two_router_lsdb));
+    assert_eq!(mixed.link_state_entries.len(), 2);
+    let legacy_provenance = std::sync::Arc::make_mut(&mut mixed.link_state_entries[1].provenance);
+    legacy_provenance.source_provenance = "experimental_shadow_acquisition".into();
+    legacy_provenance.parser_revision = "2026-11-28.review-corrected-v2".into();
+    persist_observation(&store, &observation(1_000_000, &mixed))
+        .await
+        .unwrap();
+
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(
+        router,
+        axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true&analysis_mode=synthetic_control&as_of_ns=1001000")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["logical_topology"]["source_qualification"],
+        "mixed_retained_family_provenance"
+    );
+    assert_eq!(
+        body["logical_topology"]["legacy_parser_revision_entries"],
+        1
+    );
+    assert_eq!(
+        body["logical_topology"]["construction_eligibility"],
+        "provisional_incomplete_or_unresolved_identity"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1009,8 +1307,12 @@ async fn scoped_authorization_and_selector_validation_are_enforced() {
         "/api/devices/192.0.2.11/igp-evidence/frr?protocol=isis&level=3",
         "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=red",
         "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=4096",
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&topology_id=0",
         "/api/devices/192.0.2.11/igp-evidence/frr?network_instance=",
         "/api/devices/192.0.2.11/igp-evidence/frr?as_of_ns=-1",
+        "/api/devices/192.0.2.11/igp-evidence/frr?analysis_mode=guess",
+        "/api/devices/192.0.2.11/igp-evidence/frr?analysis_mode=current_operational&as_of_ns=1000",
+        "/api/devices/192.0.2.11/igp-evidence/frr?analysis_mode=historical_retained",
     ] {
         let response = tower::ServiceExt::oneshot(
             router.clone(),
@@ -1029,6 +1331,25 @@ async fn scoped_authorization_and_selector_validation_are_enforced() {
             "{uri}"
         );
     }
+
+    let future = bonsai::graph::common::now_ns() + 60 * 1_000_000_000;
+    let future_response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/devices/192.0.2.11/igp-evidence/frr?analysis_mode=historical_retained&as_of_ns={future}"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        future_response.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
 
     // Tenant/RD ownership remains audit-only in the established BN-005 policy.
     // The response must expose that mode rather than claiming strict isolation.
@@ -1190,4 +1511,103 @@ async fn management_address_reassignment_preserves_canonical_evidence_boundary()
         .unwrap();
         assert_eq!(response.status(), expected, "{address}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authorized_spf_query_uses_scoped_logical_topology_evidence() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    persist_observation(&store, &observation(1_000_000, &complete))
+        .await
+        .unwrap();
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    let topology_request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true&analysis_mode=synthetic_control&as_of_ns=1001000")
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let topology_response = tower::ServiceExt::oneshot(router.clone(), topology_request)
+        .await
+        .unwrap();
+    assert_eq!(topology_response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(topology_response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let vertices = body["logical_topology"]["vertices"].as_array().unwrap();
+    let vertex_id = |identity: &str| {
+        vertices
+            .iter()
+            .find(|vertex| vertex["identity"] == identity)
+            .unwrap_or_else(|| panic!("missing vertex {identity}: {vertices:?}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let source = vertex_id("192.0.2.1");
+    let destination = vertex_id("192.0.2.2");
+
+    let spf_uri = format!(
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&network_instance=default&area=0.0.0.0&include_topology=true&analysis_mode=synthetic_control&as_of_ns=1001000&spf_source_vertex_id={source}&spf_destination_vertex_id={destination}"
+    );
+    let spf_request = axum::http::Request::builder()
+        .method("GET")
+        .uri(spf_uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let spf_response = tower::ServiceExt::oneshot(router.clone(), spf_request)
+        .await
+        .unwrap();
+    assert_eq!(spf_response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(spf_response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let spf = &body["logical_spf"];
+    assert_eq!(
+        spf["calculation_status"],
+        "equal_cost_logical_paths_derived_enumeration_complete"
+    );
+    assert_eq!(spf["equal_cost_path_count"], 1);
+    assert_eq!(spf["paths"][0]["cost"], 10);
+    assert_eq!(spf["paths"][0]["vertices"][0].as_str().unwrap(), source);
+    assert_eq!(
+        spf["paths"][0]["vertices"][1].as_str().unwrap(),
+        destination
+    );
+    assert!(
+        !spf["paths"][0]["evidence_refs"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "SPF path must retain supporting advertisement evidence: {spf}"
+    );
+    assert_eq!(
+        spf["evidence_boundary"],
+        "logical_spf_from_advertised_topology_not_installed_routing_not_forwarding"
+    );
+
+    let incomplete = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/api/devices/192.0.2.11/igp-evidence/frr?protocol=ospfv2&area=0.0.0.0&include_topology=true&spf_source_vertex_id={source}"
+        ))
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let incomplete_response = tower::ServiceExt::oneshot(router, incomplete)
+        .await
+        .unwrap();
+    assert_eq!(
+        incomplete_response.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
 }

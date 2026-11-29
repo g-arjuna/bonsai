@@ -1,6 +1,6 @@
 {
   "schema": "bonsai.bn026.igp-protocol-extension-coverage.v1",
-  "revision": "2026-11-28.per-feature.initial",
+  "revision": "2026-11-29.per-feature.ospfv3-isis-mt-spf",
   "owner_backlog": "BN-026",
   "authority": "capability tracking only; no entry grants acquisition, normalization, analytics or live qualification",
   "dimensions": [
@@ -83,11 +83,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "upstream FRR show ipv6 ospf6 database detail json shape confirmed for area/interface/AS-scoped LSDB evidence; acquisition is not yet wired into the operational collector",
+          "normalization_support": "initial default-VRF detailed neighbor and LSDB normalization implemented for link-local adjacency evidence plus Router/Network/Link/Intra-Prefix/Inter-Prefix/Inter-Router/AS-External synthetic-control evidence",
+          "semantic_interpretation": "flooding scope, router interface IDs, network attachments, neighbor link-local identity and IPv6 reachability separation interpreted; OSPFv3 instance ID remains unavailable and explicit",
+          "analytical_support": "no OSPFv3 logical topology or SPF claim in this increment; scoped derivation deferred",
+          "operational_qualification": "unqualified synthetic-control normalization only; no operational acquisition admission"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -112,7 +112,7 @@
         "BN-026-05",
         "BN-026-16"
       ],
-      "notes": "Separate implementation increment; IPv6 prefixes in OSPFv2 structures are not acceptable."
+      "notes": "Initial normalization increment only. The fixed command is default-VRF scoped because upstream all-VRF JSON does not provide one unambiguous instance boundary; topology acquisition and derivation remain follow-on work."
     },
     {
       "domain": "ospf",
@@ -335,7 +335,7 @@
           "raw_evidence_availability": "ipv6Reach/localIfaceIpv6 visible when rendered",
           "normalization_support": "normalized when exposed",
           "semantic_interpretation": "IPv6 reachability subset interpreted; topology-specific forwarding not established",
-          "analytical_support": "prefix evidence attached to logical topology",
+          "analytical_support": "IPv6 prefixes and link-local-scoped relationship addresses participate in scoped logical topology; synthetic-control validation only",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -361,7 +361,7 @@
         "BN-026-05",
         "BN-026-16"
       ],
-      "notes": "Initial parser support exists; stronger IPv4/IPv6 topology separation remains review work."
+      "notes": "Initial parser and scoped synthetic topology validation exist; genuine source qualification and forwarding separation remain unresolved."
     },
     {
       "domain": "isis",
@@ -378,7 +378,7 @@
           "raw_evidence_availability": "mtId/mtName visible only when rendered",
           "normalization_support": "numeric topology identifier normalized when exposed",
           "semantic_interpretation": "typed topology selection provisional; unknown membership is not proof of default topology",
-          "analytical_support": "topology-aware scoped derivation candidate",
+          "analytical_support": "numeric topology-specific metrics and prefix selection validated in synthetic scoped logical topology; operational qualification absent",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -403,7 +403,8 @@
       "backlog": [
         "BN-026-05",
         "BN-026-16"
-      ]
+      ],
+      "notes": "Numeric topology identifiers are authoritative when present; vendor display labels remain metadata and unknown membership is not default-topology proof."
     },
     {
       "domain": "isis",
@@ -1932,11 +1933,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "uses bounded normalized LSDB/logical-topology evidence; no separate SPF acquisition source required",
+          "normalization_support": "consumes existing normalized scoped logical topology; no new wire/parser claim",
+          "semantic_interpretation": "directed advertised metrics, missing-metric exclusion, overflow exclusion, zero-cost-cycle termination and deterministic equal-cost identity semantics interpreted",
+          "analytical_support": "bounded scoped logical SPF candidate implemented; synthetic-control validation only",
+          "operational_qualification": "unqualified synthetic-control analytical candidate"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1961,7 +1962,8 @@
         "BN-026-09",
         "BN-026-11",
         "BN-026-12"
-      ]
+      ],
+      "notes": "Logical path analysis only; not installed routing, LFIB or forwarding proof. Cross-area/cross-level semantics remain unimplemented."
     },
     {
       "domain": "advanced_algorithms",
@@ -1976,11 +1978,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "uses bounded normalized LSDB/logical-topology evidence; no separate SPF acquisition source required",
+          "normalization_support": "consumes existing normalized scoped logical topology; no new wire/parser claim",
+          "semantic_interpretation": "directed advertised metrics, missing-metric exclusion, overflow exclusion, zero-cost-cycle termination and deterministic equal-cost identity semantics interpreted",
+          "analytical_support": "bounded deterministic equal-cost alternatives preserved within explicit enumeration limits; synthetic-control validation only",
+          "operational_qualification": "unqualified synthetic-control analytical candidate"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -2005,7 +2007,8 @@
         "BN-026-09",
         "BN-026-11",
         "BN-026-12"
-      ]
+      ],
+      "notes": "Equal-cost logical alternatives only; not installed ECMP, UCMP, hashing or forwarding-plane proof."
     },
     {
       "domain": "advanced_algorithms",

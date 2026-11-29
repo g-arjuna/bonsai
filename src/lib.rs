@@ -32,6 +32,7 @@ pub mod ha_coordinator;
 pub mod health_emitter;
 pub mod http_server;
 pub mod igp;
+pub mod igp_spf;
 pub mod igp_topology;
 pub mod ingest;
 pub mod integrations;

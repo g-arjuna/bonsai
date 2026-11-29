@@ -1,0 +1,36 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --profile ci --test bn027_igp_operational --offline -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-spf)
+    Finished `ci` profile [optimized] target(s) in 6m 47s
+     Running tests/bn027_igp_operational.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn027_igp_operational-f5aadb3c6728e038)
+
+running 24 tests
+test duplicate_and_conflict_accounting_is_permutation_independent ... ok
+test contradictory_nested_evidence_is_rejected_at_persistence_boundary ... ok
+test first_failed_acquisition_is_attempt_only_not_positive_empty_coverage ... ok
+test complete_retained_population_is_not_replaced_by_partial_normalization ... ok
+test genuine_empty_scope_can_establish_positive_empty_coverage ... ok
+test logical_topology_preserves_transit_vertices_and_directed_metrics ... ok
+test isis_ipv6_multi_topology_metrics_and_reachability_are_scope_specific ... ok
+test first_partial_population_is_explicitly_partial_current ... ok
+test consecutive_failures_preserve_successful_evidence_timing_and_identity ... ok
+test concurrent_acquisition_persistence_converges_on_newer_start ... ok
+test older_start_and_conflicting_replay_are_rejected_exact_replay_is_idempotent ... ok
+test authorized_spf_query_uses_scoped_logical_topology_evidence ... ok
+test authorized_query_returns_retained_evidence_and_topology ... ok
+test persistence_survives_restart_and_preserves_independent_family_lifecycle ... ok
+test truncated_scope_cannot_establish_positive_empty_coverage ... ok
+test management_address_reassignment_preserves_canonical_evidence_boundary ... ok
+test operator_role_passes_collection_admission_before_environment_dependencies ... ok
+test mixed_retained_lsdb_provenance_restricts_topology_qualification ... ok
+test same_batch_and_envelope_digest_with_different_normalization_is_conflict ... ok
+test fresh_adjacency_does_not_refresh_stale_retained_lsdb_topology_eligibility ... ok
+test valid_empty_and_inactive_scope_can_replace_nonempty_retained_population ... ok
+test readonly_viewer_is_denied_collection ... ok
+test scoped_authorization_and_selector_validation_are_enforced ... ok
+test unauthorized_query_is_rejected_and_missing_evidence_is_explicit ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.19s
+
+WALL=441.87 RSS_KB=5547128

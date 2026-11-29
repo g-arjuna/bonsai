@@ -218,6 +218,7 @@ L2_INTEGRATION_TESTS="
   gnmi_security_connectivity
   bn006_native_routes
   bn024_lldp_operational
+  bn027_igp_operational
   gnmi_assignment_lifecycle
   wp65a_embedding_lifecycle
   yang_catalogue
