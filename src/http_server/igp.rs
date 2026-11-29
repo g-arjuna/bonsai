@@ -122,6 +122,7 @@ fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) 
     match filter.as_deref() {
         None => true,
         Some("ospf") | Some("ospfv2") => protocol == crate::igp::IgpProtocol::Ospfv2,
+        Some("ospfv3") | Some("ospf6") => protocol == crate::igp::IgpProtocol::Ospfv3,
         Some("isis") | Some("is-is") => protocol == crate::igp::IgpProtocol::Isis,
         _ => false,
     }
@@ -129,12 +130,15 @@ fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) 
 
 fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
     if let Some(protocol) = params.protocol.as_deref()
-        && !matches!(protocol, "ospf" | "ospfv2" | "isis" | "is-is")
+        && !matches!(
+            protocol,
+            "ospf" | "ospfv2" | "ospfv3" | "ospf6" | "isis" | "is-is"
+        )
     {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_igp_protocol_selector",
-            "protocol must be ospf/ospfv2 or isis/is-is",
+            "protocol must be ospf/ospfv2, ospfv3/ospf6 or isis/is-is",
         ));
     }
     for (name, value) in [
@@ -153,7 +157,10 @@ fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
             ));
         }
     }
-    let protocol_is_ospf = matches!(params.protocol.as_deref(), Some("ospf" | "ospfv2"));
+    let protocol_is_ospf = matches!(
+        params.protocol.as_deref(),
+        Some("ospf" | "ospfv2" | "ospfv3" | "ospf6")
+    );
     let protocol_is_isis = matches!(params.protocol.as_deref(), Some("isis" | "is-is"));
     if (protocol_is_ospf && (params.level.is_some() || params.topology_id.is_some()))
         || (protocol_is_isis && params.area.is_some())
@@ -161,7 +168,7 @@ fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
         return Err(api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_protocol_scope_combination",
-            "OSPF uses area scope; IS-IS uses level and numeric multi-topology scope; do not mix them",
+            "OSPFv2/OSPFv3 use area scope; IS-IS uses level and numeric multi-topology scope; do not mix them",
         ));
     }
     if let Some(level) = params.level
@@ -397,6 +404,7 @@ pub(super) async fn query(
         if let Some(protocol_filter) = params.protocol.as_deref() {
             let protocol = match protocol_filter {
                 "ospf" | "ospfv2" => crate::igp::IgpProtocol::Ospfv2,
+                "ospfv3" | "ospf6" => crate::igp::IgpProtocol::Ospfv3,
                 _ => crate::igp::IgpProtocol::Isis,
             };
             if params.area.is_none() && params.level.is_none() {
@@ -446,10 +454,10 @@ pub(super) async fn query(
                 level: params.level,
                 topology_id: params.topology_id.clone(),
             };
-            let family_name = if protocol == crate::igp::IgpProtocol::Ospfv2 {
-                "ospf_lsdb"
-            } else {
-                "isis_lsdb"
+            let family_name = match protocol {
+                crate::igp::IgpProtocol::Ospfv2 => "ospf_lsdb",
+                crate::igp::IgpProtocol::Ospfv3 => "ospfv3_lsdb",
+                crate::igp::IgpProtocol::Isis => "isis_lsdb",
             };
             let selected_family = observation.families.get(family_name);
             // Latest-attempt summaries can describe a newer partial/failed

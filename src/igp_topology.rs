@@ -5,7 +5,8 @@
 //! coverage is never treated as proof of absence.
 
 use crate::igp::{
-    IgpIdentityCompleteness, IgpProtocol, LinkStateEvidence, TopologyMembershipState,
+    IgpIdentityCompleteness, IgpProtocol, IgpSegmentRoutingEvidence, IgpTrafficEngineeringEvidence,
+    LinkStateEvidence, TopologyMembershipState,
 };
 use crate::semantic_evidence::{AcquisitionScopeContract, ScopedPopulationCoverage};
 use serde::{Deserialize, Serialize};
@@ -99,6 +100,11 @@ pub struct LogicalTopologyVertex {
     pub evidence_refs: Vec<String>,
     #[serde(default)]
     pub evidence_refs_omitted: usize,
+    /// Node segment-routing advertisement evidence attributable to this logical
+    /// vertex. This remains advertisement evidence, not configured or installed
+    /// forwarding state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_routing: Option<IgpSegmentRoutingEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,7 +123,23 @@ pub struct LogicalTopologyEdge {
     pub local_interface_address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_interface_address: Option<String>,
+    /// OSPFv3 protocol Interface IDs are distinct from interface names and IP
+    /// addresses. They are first-class edge identity because OSPFv3 uses them
+    /// for transit-network and parallel-link semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_interface_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_interface_id: Option<String>,
     pub resolution_status: String,
+    /// Directed TE advertisement evidence inherited from the supporting
+    /// relationship. It is constraint input evidence only; no CSPF or measured
+    /// utilization claim is implied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_engineering: Option<IgpTrafficEngineeringEvidence>,
+    /// Adjacency segment-routing advertisement evidence attached to this
+    /// directed logical relationship.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_routing: Option<IgpSegmentRoutingEvidence>,
     pub evidence_refs: Vec<String>,
 }
 
@@ -133,6 +155,10 @@ pub struct LogicalTopologyPrefix {
     pub address_family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology_id: Option<String>,
+    /// Prefix segment-routing advertisement evidence attached to this
+    /// reachability evidence. No label resolution or installation is implied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_routing: Option<IgpSegmentRoutingEvidence>,
     pub evidence_refs: Vec<String>,
 }
 
@@ -246,6 +272,7 @@ fn add_vertex(
             fragment_ids: Vec::new(),
             evidence_refs: Vec::new(),
             evidence_refs_omitted: 0,
+            segment_routing: None,
         });
     vertex.unresolved |= unresolved;
     if let Some(fragment) = fragment
@@ -263,6 +290,34 @@ fn add_vertex(
         }
     }
     id
+}
+
+fn extension_string(
+    extensions: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<String> {
+    extensions.get(key).and_then(|value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| value.as_u64().map(|number| number.to_string()))
+    })
+}
+
+fn ospfv3_transit_network_identity(advertising_router: &str, interface_id: &str) -> String {
+    format!("{advertising_router}/{interface_id}")
+}
+
+fn attach_node_segment_routing(
+    vertices: &mut BTreeMap<String, LogicalTopologyVertex>,
+    vertex_id: &str,
+    segment_routing: &Option<IgpSegmentRoutingEvidence>,
+) {
+    if let Some(segment_routing) = segment_routing
+        && let Some(vertex) = vertices.get_mut(vertex_id)
+    {
+        vertex.segment_routing = Some(segment_routing.clone());
+    }
 }
 
 fn isis_vertex(identity: &str) -> (LogicalVertexKind, String, bool) {
@@ -374,8 +429,12 @@ fn push_edge(
     topology_id: Option<String>,
     local_interface_address: Option<String>,
     remote_interface_address: Option<String>,
+    local_interface_id: Option<String>,
+    remote_interface_id: Option<String>,
     resolution_status: &str,
     evidence_ref: String,
+    traffic_engineering: Option<IgpTrafficEngineeringEvidence>,
+    segment_routing: Option<IgpSegmentRoutingEvidence>,
 ) {
     if edges.len() >= max_edges {
         *omitted_edges += 1;
@@ -396,6 +455,8 @@ fn push_edge(
             &topology_id,
             &local_interface_address,
             &remote_interface_address,
+            &local_interface_id,
+            &remote_interface_id,
             identity_evidence_ref,
         ))
     );
@@ -410,7 +471,11 @@ fn push_edge(
         topology_id,
         local_interface_address,
         remote_interface_address,
+        local_interface_id,
+        remote_interface_id,
         resolution_status: resolution_status.to_string(),
+        traffic_engineering,
+        segment_routing,
         evidence_refs: vec![evidence_ref],
     });
 }
@@ -490,6 +555,13 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
         if entry.identity_completeness != IgpIdentityCompleteness::TopologyEligible {
             unresolved_identity = true;
         }
+        // The pinned FRR OSPFv3 operational commands do not expose the OSPFv3
+        // protocol Instance ID. Absence is not instance zero; consequently a
+        // complete graph or definitive cross-instance shortest path cannot be
+        // claimed even when every decoded record is otherwise topology-eligible.
+        if entry.protocol == IgpProtocol::Ospfv3 && entry.ospfv3_instance_id.is_none() {
+            unresolved_identity = true;
+        }
         let reference = evidence_ref(entry);
         match entry.protocol {
             IgpProtocol::Ospfv2 => {
@@ -514,6 +586,7 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                     None,
                     &reference,
                 );
+                attach_node_segment_routing(&mut vertices, &advertiser_id, &entry.segment_routing);
                 let source_id = if entry.lsa_type.as_deref() == Some("network") {
                     let network_key = vertex_id(
                         &scope,
@@ -617,8 +690,12 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                         relationship_topology,
                         relationship.local_interface_address.clone(),
                         relationship.remote_interface_address.clone(),
+                        None,
+                        None,
                         status,
                         reference.clone(),
+                        relationship.traffic_engineering.clone(),
+                        relationship.segment_routing.clone(),
                     );
                 }
                 for prefix in &entry.reachability_prefixes {
@@ -638,15 +715,202 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                         external: prefix.external,
                         address_family: prefix.address_family.clone(),
                         topology_id: prefix_topology,
+                        segment_routing: prefix.segment_routing.clone(),
                         evidence_refs: vec![reference.clone()],
                     });
                 }
             }
             IgpProtocol::Ospfv3 => {
-                // OSPFv3 normalization is present as an initial evidence increment,
-                // but scoped logical topology construction is intentionally deferred
-                // until instance/interface-ID transit semantics are fully validated.
-                unresolved_identity = true;
+                let advertiser_kind = LogicalVertexKind::OspfRouter;
+                let advertiser_key = vertex_id(
+                    &scope,
+                    &advertiser_kind,
+                    &entry.advertising_router_or_system,
+                );
+                if vertices.len() >= limits.max_vertices && !vertices.contains_key(&advertiser_key)
+                {
+                    omitted_vertices += 1;
+                    continue;
+                }
+                let advertiser_id = add_vertex(
+                    &scope,
+                    &mut vertices,
+                    advertiser_kind,
+                    &entry.advertising_router_or_system,
+                    "ospfv3_router_id",
+                    entry.advertising_identity_kind.as_deref() != Some("ospf_router_id"),
+                    None,
+                    &reference,
+                );
+                attach_node_segment_routing(&mut vertices, &advertiser_id, &entry.segment_routing);
+                let network_identity = if entry.lsa_type.as_deref() == Some("network") {
+                    Some(ospfv3_transit_network_identity(
+                        &entry.advertising_router_or_system,
+                        &entry.lsa_lsp_identity,
+                    ))
+                } else {
+                    None
+                };
+                let source_id = if let Some(network_identity) = network_identity.as_deref() {
+                    let network_key = vertex_id(
+                        &scope,
+                        &LogicalVertexKind::OspfTransitNetwork,
+                        network_identity,
+                    );
+                    if vertices.len() >= limits.max_vertices && !vertices.contains_key(&network_key)
+                    {
+                        omitted_vertices += 1;
+                        continue;
+                    }
+                    add_vertex(
+                        &scope,
+                        &mut vertices,
+                        LogicalVertexKind::OspfTransitNetwork,
+                        network_identity,
+                        "ospfv3_dr_router_id_and_interface_id",
+                        false,
+                        None,
+                        &reference,
+                    )
+                } else {
+                    advertiser_id.clone()
+                };
+                for relationship in &entry.advertised_relationships {
+                    if matches!(
+                        relationship.relationship_type.as_str(),
+                        "stub_network" | "inter_area_router_reachability"
+                    ) {
+                        continue;
+                    }
+                    let (target_kind, target_identity, target_unresolved) =
+                        match relationship.relationship_type.as_str() {
+                            "point_to_point" | "virtual_link" | "attached_router" => (
+                                LogicalVertexKind::OspfRouter,
+                                relationship.remote_identity.as_str(),
+                                relationship.identity_kind != "ospfv3_router_id",
+                            ),
+                            "transit_network" => (
+                                LogicalVertexKind::OspfTransitNetwork,
+                                relationship.remote_identity.as_str(),
+                                relationship.identity_kind
+                                    != "ospfv3_transit_network_router_and_interface_id",
+                            ),
+                            _ => (
+                                LogicalVertexKind::Unresolved,
+                                relationship.remote_identity.as_str(),
+                                true,
+                            ),
+                        };
+                    if vertices.len() >= limits.max_vertices
+                        && !vertices.contains_key(&vertex_id(&scope, &target_kind, target_identity))
+                    {
+                        omitted_vertices += 1;
+                        continue;
+                    }
+                    let target = add_vertex(
+                        &scope,
+                        &mut vertices,
+                        target_kind,
+                        target_identity,
+                        &relationship.identity_kind,
+                        target_unresolved,
+                        None,
+                        &reference,
+                    );
+                    let metric = if entry.lsa_type.as_deref() == Some("network") {
+                        Some(relationship.metric.unwrap_or(0))
+                    } else {
+                        relationship.metric
+                    };
+                    let metric_source = if entry.lsa_type.as_deref() == Some("network") {
+                        "ospfv3_network_lsa_zero_cost_attachment"
+                    } else {
+                        "advertised_metric"
+                    };
+                    let status = if target_unresolved {
+                        unresolved_identity = true;
+                        "unresolved_advertiser_or_target_identity"
+                    } else {
+                        "advertised_logical_relationship"
+                    };
+                    push_edge(
+                        &mut edges,
+                        &mut omitted_edges,
+                        limits.max_edges,
+                        source_id.clone(),
+                        target,
+                        &relationship.relationship_type,
+                        metric,
+                        metric_source,
+                        None,
+                        relationship.local_interface_address.clone(),
+                        relationship.remote_interface_address.clone(),
+                        extension_string(&relationship.extensions, "localInterfaceId"),
+                        extension_string(&relationship.extensions, "neighborInterfaceId"),
+                        status,
+                        reference.clone(),
+                        relationship.traffic_engineering.clone(),
+                        relationship.segment_routing.clone(),
+                    );
+                }
+                for prefix in &entry.reachability_prefixes {
+                    if prefixes.len() >= limits.max_prefixes {
+                        omitted_prefixes += 1;
+                        continue;
+                    }
+                    let mut prefix_vertex = advertiser_id.clone();
+                    if entry.lsa_type.as_deref() == Some("intra_area_prefix") {
+                        match (
+                            prefix.referenced_lsa_type.as_deref(),
+                            prefix.referenced_advertising_router.as_deref(),
+                            prefix.referenced_link_state_id.as_deref(),
+                        ) {
+                            (Some(reference_type), Some(reference_adv), Some(reference_id))
+                                if reference_type.to_ascii_lowercase().contains("network") =>
+                            {
+                                let identity =
+                                    ospfv3_transit_network_identity(reference_adv, reference_id);
+                                prefix_vertex = add_vertex(
+                                    &scope,
+                                    &mut vertices,
+                                    LogicalVertexKind::OspfTransitNetwork,
+                                    &identity,
+                                    "ospfv3_dr_router_id_and_interface_id",
+                                    false,
+                                    None,
+                                    &reference,
+                                );
+                            }
+                            (Some(reference_type), Some(reference_adv), _)
+                                if reference_type.to_ascii_lowercase().contains("router") =>
+                            {
+                                prefix_vertex = add_vertex(
+                                    &scope,
+                                    &mut vertices,
+                                    LogicalVertexKind::OspfRouter,
+                                    reference_adv,
+                                    "ospfv3_router_id",
+                                    false,
+                                    None,
+                                    &reference,
+                                );
+                            }
+                            _ => {
+                                unresolved_identity = true;
+                            }
+                        }
+                    }
+                    prefixes.push(LogicalTopologyPrefix {
+                        prefix: prefix.prefix.clone(),
+                        advertiser_vertex_id: prefix_vertex,
+                        metric: prefix.metric,
+                        external: prefix.external,
+                        address_family: prefix.address_family.clone(),
+                        topology_id: None,
+                        segment_routing: prefix.segment_routing.clone(),
+                        evidence_refs: vec![reference.clone()],
+                    });
+                }
             }
             IgpProtocol::Isis => {
                 let pseudonode = entry.pseudonode_id.as_deref().unwrap_or("00");
@@ -677,6 +941,7 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                     entry.fragment_id.as_deref(),
                     &reference,
                 );
+                attach_node_segment_routing(&mut vertices, &source_id, &entry.segment_routing);
                 for relationship in &entry.advertised_relationships {
                     let relationship_topology = topology_value(
                         relationship.topology_id.as_ref(),
@@ -738,8 +1003,12 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                         relationship_topology,
                         relationship.local_interface_address.clone(),
                         relationship.remote_interface_address.clone(),
+                        None,
+                        None,
                         status,
                         reference.clone(),
+                        relationship.traffic_engineering.clone(),
+                        relationship.segment_routing.clone(),
                     );
                 }
                 for prefix in &entry.reachability_prefixes {
@@ -772,6 +1041,7 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                         external: prefix.external,
                         address_family: prefix.address_family.clone(),
                         topology_id: prefix_topology,
+                        segment_routing: prefix.segment_routing.clone(),
                         evidence_refs: vec![reference.clone()],
                     });
                 }
@@ -790,12 +1060,6 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
     if compatible_count == 0 {
         warnings.push("no compatible advertisements were available for the selected scope".into());
     }
-    if scope.protocol == IgpProtocol::Ospfv3 {
-        warnings.push(
-            "ospfv3 scoped logical topology derivation is not yet implemented; advertisements remain normalization evidence"
-                .into(),
-        );
-    }
     if excluded > 0 {
         warnings.push(
             "expired, purged, MaxAge or conflicting advertisements were excluded from current logical topology"
@@ -805,6 +1069,16 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
     if unresolved_identity {
         warnings.push(
             "one or more advertisements have unresolved scoped identity; topology is provisional"
+                .into(),
+        );
+    }
+    if scope.protocol == IgpProtocol::Ospfv3
+        && entries.iter().any(|entry| {
+            entry.protocol == IgpProtocol::Ospfv3 && entry.ospfv3_instance_id.is_none()
+        })
+    {
+        warnings.push(
+            "OSPFv3 Instance ID is unavailable in the pinned acquisition source; results are exploratory within the default-VRF IPv6 acquisition contract only"
                 .into(),
         );
     }
@@ -935,7 +1209,9 @@ mod tests {
             resource_limits: LogicalTopologyResourceLimits::default(),
         }
     }
-    use crate::igp::{IgpCaptureContext, parse_frr_isis_lsdb, parse_frr_ospf_lsdb};
+    use crate::igp::{
+        IgpCaptureContext, parse_frr_isis_lsdb, parse_frr_ospf_lsdb, parse_frr_ospfv3_lsdb,
+    };
 
     fn context(command: &str) -> IgpCaptureContext {
         let mut context = IgpCaptureContext::new(command, "synthetic_integration_control");
@@ -1112,6 +1388,107 @@ mod tests {
                 .vertices
                 .iter()
                 .any(|vertex| !vertex.fragment_ids.is_empty())
+        );
+    }
+
+    #[test]
+    fn ospfv3_transit_topology_preserves_interface_ids_and_parallel_links() {
+        let input = serde_json::json!({
+            "areaScopedLinkStateDb": [{
+                "areaId": "0.0.0.0",
+                "lsa": [
+                    {
+                        "age": 1,
+                        "type": "Router",
+                        "linkStateId": "1",
+                        "advertisingRouter": "192.0.2.1",
+                        "lsSequenceNumber": 1,
+                        "checksum": 1,
+                        "length": 80,
+                        "lsaDescription": [
+                            {"type":"Point-To-Point","metric":10,"interfaceId":5,"neighborInterfaceId":6,"neighborRouterId":"192.0.2.2"},
+                            {"type":"Point-To-Point","metric":11,"interfaceId":9,"neighborInterfaceId":10,"neighborRouterId":"192.0.2.2"},
+                            {"type":"Transit-Network","metric":5,"interfaceId":7,"neighborInterfaceId":8,"neighborRouterId":"192.0.2.2"}
+                        ]
+                    },
+                    {
+                        "age": 1,
+                        "type": "Network",
+                        "linkStateId": "8",
+                        "advertisingRouter": "192.0.2.2",
+                        "lsSequenceNumber": 1,
+                        "checksum": 2,
+                        "length": 60,
+                        "attachedRouter": ["192.0.2.1", "192.0.2.2"]
+                    }
+                ]
+            }],
+            "interfaceScopedLinkStateDb": [],
+            "asScopedLinkStateDb": []
+        })
+        .to_string();
+        let parsed =
+            parse_frr_ospfv3_lsdb(&context(crate::igp::FRR_OSPFV3_LSDB_COMMAND), &input).unwrap();
+        let scope = LogicalTopologyScope {
+            protocol: IgpProtocol::Ospfv3,
+            network_namespace: "default".into(),
+            network_instance: Some("default".into()),
+            protocol_instance: Some("0".into()),
+            area: Some("0.0.0.0".into()),
+            level: None,
+            topology_id: None,
+        };
+        let topology = derive_logical_topology(topology_input(&parsed.entries, scope));
+        let transit_vertices: Vec<_> = topology
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.kind == LogicalVertexKind::OspfTransitNetwork)
+            .collect();
+        assert_eq!(transit_vertices.len(), 1);
+        assert_eq!(transit_vertices[0].identity, "192.0.2.2/8");
+        let point_to_point: Vec<_> = topology
+            .edges
+            .iter()
+            .filter(|edge| edge.relationship_type == "point_to_point")
+            .collect();
+        assert_eq!(point_to_point.len(), 2);
+        assert_ne!(point_to_point[0].id, point_to_point[1].id);
+        assert!(
+            point_to_point
+                .iter()
+                .any(|edge| edge.local_interface_id.as_deref() == Some("5")
+                    && edge.remote_interface_id.as_deref() == Some("6"))
+        );
+        assert!(
+            point_to_point
+                .iter()
+                .any(|edge| edge.local_interface_id.as_deref() == Some("9")
+                    && edge.remote_interface_id.as_deref() == Some("10"))
+        );
+        let transit = topology
+            .edges
+            .iter()
+            .find(|edge| edge.relationship_type == "transit_network")
+            .expect("transit attachment");
+        assert_eq!(transit.local_interface_id.as_deref(), Some("7"));
+        assert_eq!(transit.remote_interface_id.as_deref(), Some("8"));
+        assert_eq!(
+            topology
+                .edges
+                .iter()
+                .filter(|edge| edge.relationship_type == "attached_router")
+                .count(),
+            2
+        );
+        assert_eq!(
+            topology.construction_eligibility, "provisional_incomplete_or_unresolved_identity",
+            "the fixed FRR OSPFv3 output does not expose instance ID, so derivation must remain provisional"
+        );
+        assert!(
+            !topology
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("not yet implemented"))
         );
     }
 
@@ -1438,6 +1815,8 @@ mod tests {
                 forwarding_address: None,
                 route_tag: None,
                 flooding_scope: None,
+                traffic_engineering: None,
+                segment_routing: None,
                 external: Some(false),
                 address_family: Some("ipv4-unicast".into()),
                 extensions: Default::default(),

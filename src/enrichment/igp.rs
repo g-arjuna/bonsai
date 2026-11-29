@@ -104,6 +104,7 @@ pub fn validate_identity(identity: &IgpEvidenceIdentity) -> Result<()> {
             | "feature_qualified_operational_acquisition"
             | "acquisition-attempt-failure"
             | "admitted_live_acquisition_envelope"
+            | "qualified_historical_replay"
     ) {
         bail!("IGP source provenance is not an admitted acquisition source")
     }
@@ -245,6 +246,8 @@ fn fixed_family_command(family: &str) -> Option<&'static str> {
     match family {
         "ospf_neighbors" => Some(FRR_OSPF_NEIGHBOR_COMMAND),
         "ospf_lsdb" => Some(FRR_OSPF_LSDB_COMMAND),
+        "ospfv3_neighbors" => Some(FRR_OSPFV3_NEIGHBOR_COMMAND),
+        "ospfv3_lsdb" => Some(FRR_OSPFV3_LSDB_COMMAND),
         "isis_neighbors" => Some(FRR_ISIS_NEIGHBOR_COMMAND),
         "isis_lsdb" => Some(FRR_ISIS_LSDB_COMMAND),
         _ => None,
@@ -254,6 +257,7 @@ fn fixed_family_command(family: &str) -> Option<&'static str> {
 fn family_protocol(family: &str) -> Option<crate::igp::IgpProtocol> {
     match family {
         "ospf_neighbors" | "ospf_lsdb" => Some(crate::igp::IgpProtocol::Ospfv2),
+        "ospfv3_neighbors" | "ospfv3_lsdb" => Some(crate::igp::IgpProtocol::Ospfv3),
         "isis_neighbors" | "isis_lsdb" => Some(crate::igp::IgpProtocol::Isis),
         _ => None,
     }
@@ -433,6 +437,116 @@ fn refresh_retained_lifecycle(snapshot: &mut StoredIgpFamilySnapshot) {
         };
 }
 
+fn validate_sr_block(block: &crate::igp::SrBlockEvidence) -> Result<()> {
+    let end = block
+        .base
+        .checked_add(block.range)
+        .and_then(|end_exclusive| end_exclusive.checked_sub(1));
+    if block.range == 0
+        || end != block.end_inclusive
+        || end.is_none_or(|end| end > crate::igp::MAX_MPLS_LABEL)
+    {
+        bail!("IGP SR block range/end identity is malformed or outside the MPLS label space")
+    }
+    Ok(())
+}
+
+fn validate_sid_flags(flags: &crate::igp::SrSidFlags) -> Result<()> {
+    if flags.unknown_flags.len() > 32
+        || flags
+            .unknown_flags
+            .iter()
+            .any(|flag| flag.len() > 256 || flag.chars().any(|c| c.is_control()))
+    {
+        bail!("IGP SR unknown-flag evidence exceeds bounded retention")
+    }
+    Ok(())
+}
+
+fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvidence) -> Result<()> {
+    if let Some(block) = &segment_routing.srgb {
+        validate_sr_block(block)?;
+    }
+    if let Some(block) = &segment_routing.srlb {
+        validate_sr_block(block)?;
+    }
+    if segment_routing.algorithms.len() > crate::igp::MAX_TYPED_SR_ALGORITHMS_PER_NODE {
+        bail!("IGP SR algorithm population exceeds typed retention boundary")
+    }
+    for algorithm in &segment_routing.algorithms {
+        if algorithm.source_label.len() > 128
+            || algorithm.source_label.chars().any(|c| c.is_control())
+        {
+            bail!("IGP SR algorithm source label is malformed")
+        }
+    }
+    if segment_routing.adjacency_sids.len() > crate::igp::MAX_TYPED_ADJACENCY_SIDS_PER_RELATIONSHIP
+        || segment_routing.lan_adjacency_sids.len()
+            > crate::igp::MAX_TYPED_ADJACENCY_SIDS_PER_RELATIONSHIP
+    {
+        bail!("IGP Adj-SID population exceeds typed retention boundary")
+    }
+    for sid in segment_routing
+        .adjacency_sids
+        .iter()
+        .chain(segment_routing.lan_adjacency_sids.iter())
+    {
+        if !matches!(
+            sid.sid_semantics.as_str(),
+            "mpls_label" | "srgb_index" | "unknown_flag_dependent"
+        ) || (sid.sid_semantics == "mpls_label" && sid.sid > crate::igp::MAX_MPLS_LABEL)
+        {
+            bail!("IGP Adj-SID value or label/index semantics are invalid")
+        }
+        validate_sid_flags(&sid.flags)?;
+    }
+    if segment_routing.prefix_sids.len() > crate::igp::MAX_TYPED_PREFIX_SIDS_PER_PREFIX {
+        bail!("IGP Prefix-SID population exceeds typed retention boundary")
+    }
+    for sid in &segment_routing.prefix_sids {
+        if !matches!(
+            sid.sid_semantics.as_str(),
+            "mpls_label" | "srgb_index" | "contradictory_label_and_index"
+        ) || (sid.sid_semantics == "mpls_label" && sid.value > crate::igp::MAX_MPLS_LABEL)
+        {
+            bail!("IGP Prefix-SID value or label/index semantics are invalid")
+        }
+        validate_sid_flags(&sid.flags)?;
+    }
+    Ok(())
+}
+
+fn validate_traffic_engineering(te: &crate::igp::IgpTrafficEngineeringEvidence) -> Result<()> {
+    let finite_nonnegative =
+        |value: Option<f64>| value.is_none_or(|value| value.is_finite() && value >= 0.0);
+    if te.metric.is_some_and(|metric| metric > 0x00ff_ffff)
+        || !finite_nonnegative(te.maximum_bandwidth_bytes_per_second)
+        || !finite_nonnegative(te.maximum_reservable_bandwidth_bytes_per_second)
+        || te
+            .link_packet_loss_percentage
+            .is_some_and(|loss| !loss.is_finite() || !(0.0..=100.0).contains(&loss))
+    {
+        bail!("IGP TE metric, bandwidth or loss evidence is outside validated numeric semantics")
+    }
+    if te.unreserved_bandwidth_bytes_per_second_by_priority.len() > 8 {
+        bail!("IGP TE unreserved bandwidth exceeds the eight-priority protocol population")
+    }
+    let mut priorities = std::collections::BTreeSet::new();
+    for (priority, bandwidth) in &te.unreserved_bandwidth_bytes_per_second_by_priority {
+        if *priority > 7
+            || !bandwidth.is_finite()
+            || *bandwidth < 0.0
+            || !priorities.insert(*priority)
+        {
+            bail!("IGP TE unreserved bandwidth priority/value evidence is invalid")
+        }
+    }
+    if te.extended_administrative_group_words.len() > 64 || te.shared_risk_link_groups.len() > 64 {
+        bail!("IGP TE affinity/SRLG population exceeds typed retention boundary")
+    }
+    Ok(())
+}
+
 fn validate_family_entries(
     observation: &StoredIgpObservation,
     family: &str,
@@ -469,6 +583,22 @@ fn validate_family_entries(
             || entry.network_namespace != observation.identity.network_namespace
         {
             bail!("IGP LSDB scope identity mismatch")
+        }
+        if let Some(segment_routing) = &entry.segment_routing {
+            validate_segment_routing(segment_routing)?;
+        }
+        for relationship in &entry.advertised_relationships {
+            if let Some(te) = &relationship.traffic_engineering {
+                validate_traffic_engineering(te)?;
+            }
+            if let Some(segment_routing) = &relationship.segment_routing {
+                validate_segment_routing(segment_routing)?;
+            }
+        }
+        for prefix in &entry.reachability_prefixes {
+            if let Some(segment_routing) = &prefix.segment_routing {
+                validate_segment_routing(segment_routing)?;
+            }
         }
         validate_nested_provenance(observation, family, &entry.provenance, None)?;
     }
@@ -595,7 +725,7 @@ fn validate_stored_observation(observation: &StoredIgpObservation) -> Result<()>
         (None, None) if !has_retained_evidence => {}
         _ => bail!("IGP retained evidence acquisition interval is absent or contradictory"),
     }
-    if observation.families.len() > 4 {
+    if observation.families.len() > crate::igp::IGP_FAMILY_ORDER.len() {
         bail!("IGP observation exceeds fixed family boundary")
     }
     for (family, snapshot) in &observation.families {
@@ -753,7 +883,7 @@ fn merge_observations(
     let mut merged = candidate.clone();
     let batch_started = candidate.acquisition_started_at_ns.unwrap_or_default();
     let batch_completed = candidate.acquisition_completed_at_ns.unwrap_or_default();
-    for family in ["ospf_neighbors", "ospf_lsdb", "isis_neighbors", "isis_lsdb"] {
+    for (family, _) in crate::igp::IGP_FAMILY_ORDER {
         let value = merge_family(
             family,
             prior.families.get(family),
@@ -797,7 +927,7 @@ pub fn observation_from_normalization(
         };
         let normalization_outcome = family_normalization_outcome(summary);
         match summary.family.as_str() {
-            "ospf_neighbors" | "isis_neighbors" => {
+            "ospf_neighbors" | "ospfv3_neighbors" | "isis_neighbors" => {
                 let population: Vec<_> = normalization
                     .adjacencies
                     .iter()
@@ -829,7 +959,7 @@ pub fn observation_from_normalization(
                     snapshot.adjacencies = population;
                 }
             }
-            "ospf_lsdb" | "isis_lsdb" => {
+            "ospf_lsdb" | "ospfv3_lsdb" | "isis_lsdb" => {
                 let population: Vec<_> = normalization
                     .link_state_entries
                     .iter()
@@ -1031,8 +1161,8 @@ use crate::credentials::ResolvedCredential;
 use crate::enrichment::frr_interfaces::{NativeCaptureAdmission, run_capture_helper_bounded};
 use crate::igp::{
     FRR_ISIS_LSDB_COMMAND, FRR_ISIS_NEIGHBOR_COMMAND, FRR_OSPF_LSDB_COMMAND,
-    FRR_OSPF_NEIGHBOR_COMMAND, IgpCaptureAdmission, IgpCaptureContext,
-    parse_frr_igp_capture_envelope_admitted,
+    FRR_OSPF_NEIGHBOR_COMMAND, FRR_OSPFV3_LSDB_COMMAND, FRR_OSPFV3_NEIGHBOR_COMMAND,
+    IgpCaptureAdmission, IgpCaptureContext, parse_frr_igp_capture_envelope_admitted,
 };
 use std::path::Path;
 
@@ -1080,15 +1210,23 @@ fn validate_igp_feature_admission(target: &crate::config::TargetConfig) -> Resul
         (
             "ospf.frr_json",
             [
-                "frr_verified_ssh_igp_snapshot_v1",
+                "frr_verified_ssh_igp_snapshot_v2",
                 "frr_vtysh_show_ip_ospf_vrf_all_neighbor_detail_json",
                 "frr_vtysh_show_ip_ospf_vrf_all_database_detail_json",
             ],
         ),
         (
+            "ospfv3.frr_json",
+            [
+                "frr_verified_ssh_igp_snapshot_v2",
+                "frr_vtysh_show_ipv6_ospf6_neighbor_detail_json",
+                "frr_vtysh_show_ipv6_ospf6_database_detail_json",
+            ],
+        ),
+        (
             "isis.frr_json",
             [
-                "frr_verified_ssh_igp_snapshot_v1",
+                "frr_verified_ssh_igp_snapshot_v2",
                 "frr_vtysh_show_isis_vrf_all_neighbor_detail_json",
                 "frr_vtysh_show_isis_vrf_all_database_detail_json",
             ],
@@ -1127,9 +1265,9 @@ fn validate_igp_feature_admission(target: &crate::config::TargetConfig) -> Resul
 }
 
 pub fn approved_igp_families() -> std::collections::BTreeSet<String> {
-    ["ospf_neighbors", "ospf_lsdb", "isis_neighbors", "isis_lsdb"]
+    crate::igp::IGP_FAMILY_ORDER
         .iter()
-        .map(|s| s.to_string())
+        .map(|(family, _)| (*family).to_string())
         .collect()
 }
 
@@ -1404,9 +1542,11 @@ pub async fn record_acquisition_failure(
     Ok(())
 }
 
-pub const FIXED_COMMANDS: [&str; 4] = [
+pub const FIXED_COMMANDS: [&str; 6] = [
     FRR_OSPF_NEIGHBOR_COMMAND,
     FRR_OSPF_LSDB_COMMAND,
+    FRR_OSPFV3_NEIGHBOR_COMMAND,
+    FRR_OSPFV3_LSDB_COMMAND,
     FRR_ISIS_NEIGHBOR_COMMAND,
     FRR_ISIS_LSDB_COMMAND,
 ];

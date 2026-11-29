@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fixed read-only FRR OSPF/IS-IS capture over verified SSH.
 
-This helper intentionally exposes only four approved operational JSON commands.
+This helper intentionally exposes only the approved operational JSON commands.
 It is not a general remote-command executor. Passwords arrive only through
 BONSAI_CAPTURE_PASSWORD, unknown host keys are rejected, and optional protocol
 family failures are represented independently rather than fabricating empty
@@ -33,12 +33,16 @@ from frr_interface_capture import (  # noqa: E402
 
 OSPF_NEIGHBOR_COMMAND = "vtysh -c 'show ip ospf vrf all neighbor detail json'"
 OSPF_LSDB_COMMAND = "vtysh -c 'show ip ospf vrf all database detail json'"
+OSPFV3_NEIGHBOR_COMMAND = "vtysh -c 'show ipv6 ospf6 neighbor detail json'"
+OSPFV3_LSDB_COMMAND = "vtysh -c 'show ipv6 ospf6 database detail json'"
 ISIS_NEIGHBOR_COMMAND = "vtysh -c 'show isis vrf all neighbor detail json'"
 ISIS_LSDB_COMMAND = "vtysh -c 'show isis vrf all database detail json'"
 
 COMMAND_BY_FAMILY = {
     "ospf_neighbors": OSPF_NEIGHBOR_COMMAND,
     "ospf_lsdb": OSPF_LSDB_COMMAND,
+    "ospfv3_neighbors": OSPFV3_NEIGHBOR_COMMAND,
+    "ospfv3_lsdb": OSPFV3_LSDB_COMMAND,
     "isis_neighbors": ISIS_NEIGHBOR_COMMAND,
     "isis_lsdb": ISIS_LSDB_COMMAND,
 }
@@ -158,7 +162,7 @@ def main():
                     "port": args.port,
                     "transport": "verified_ssh_read_only_cli",
                     "host_key": host_key,
-                    "acquisition_contract": "frr_verified_ssh_igp_snapshot_v1",
+                    "acquisition_contract": "frr_verified_ssh_igp_snapshot_v2",
                     "acquisition_batch": {
                         "started_at": batch_started_at,
                         "started_at_ns": batch_started_at_ns,
