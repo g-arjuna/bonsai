@@ -473,6 +473,14 @@ pub struct SrSidFlags {
     pub malformed_known_flags: Vec<String>,
 }
 
+fn default_legacy_representation_flag_consistency() -> String {
+    "legacy_revision_not_reconciled".into()
+}
+
+fn default_legacy_resolution_eligibility() -> String {
+    "not_resolution_eligible_legacy_parser_revision".into()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SrAdjacencySidEvidence {
     pub sid: u64,
@@ -483,7 +491,10 @@ pub struct SrAdjacencySidEvidence {
     pub sid_semantics: String,
     /// Machine-readable reconciliation of the observed value/index form with
     /// the applicable V/L flag evidence. Resolution is a separate later step.
+    /// Legacy revisions predate this derived field and deserialize conservatively.
+    #[serde(default = "default_legacy_representation_flag_consistency")]
     pub representation_flag_consistency: String,
+    #[serde(default = "default_legacy_resolution_eligibility")]
     pub resolution_eligibility: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u64>,
@@ -508,7 +519,9 @@ pub struct SrPrefixSidEvidence {
     /// both label and index forms. Never silently choose between them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflicting_alternate_value: Option<u64>,
+    #[serde(default = "default_legacy_representation_flag_consistency")]
     pub representation_flag_consistency: String,
+    #[serde(default = "default_legacy_resolution_eligibility")]
     pub resolution_eligibility: String,
     pub flags: SrSidFlags,
     pub advertisement_scope: String,
@@ -6010,6 +6023,13 @@ mod tests {
                                 {"sid":11,"flagV":true,"flagL":false},
                                 {"sid":12,"flagV":"yes","flagL":false}
                             ]
+                        },{
+                            "id":"0000.0000.0003.00",
+                            "metric":10,
+                            "admGroup":"0x1",
+                            "adminGroup":"malformed",
+                            "maxBandwithBytesSec":"100",
+                            "maxBandwidthBytesSec":"malformed"
                         }]
                     }]
                 }]
@@ -6075,6 +6095,22 @@ mod tests {
             te.invalid_or_unknown_fields
                 .iter()
                 .any(|field| field.contains("unknown_anomaly_state"))
+        );
+
+        let mixed_alias_te = parsed.entries[0].advertised_relationships[1]
+            .traffic_engineering
+            .as_ref()
+            .expect("mixed malformed/valid alias evidence");
+        assert_eq!(mixed_alias_te.administrative_group, None);
+        assert_eq!(
+            mixed_alias_te.administrative_group_alias_state.as_deref(),
+            Some("malformed"),
+            "a malformed alias must not be hidden by a valid alias"
+        );
+        assert_eq!(mixed_alias_te.maximum_bandwidth_bytes_per_second, None);
+        assert_eq!(
+            mixed_alias_te.maximum_bandwidth_alias_state.as_deref(),
+            Some("malformed")
         );
 
         let sids = &parsed.entries[0].advertised_relationships[0]

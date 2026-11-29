@@ -465,7 +465,14 @@ fn validate_sid_flags(flags: &crate::igp::SrSidFlags) -> Result<()> {
     Ok(())
 }
 
-fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvidence) -> Result<()> {
+fn validate_segment_routing(
+    segment_routing: &crate::igp::IgpSegmentRoutingEvidence,
+    parser_revision: &str,
+) -> Result<()> {
+    let legacy_unscoped_index_revision = matches!(
+        parser_revision,
+        "2026-11-29.operational-ospfv3-te-sr-v5" | "2026-11-29.operational-ospfv3-v4"
+    );
     if let Some(block) = &segment_routing.srgb {
         validate_sr_block(block)?;
     }
@@ -493,19 +500,29 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
         .iter()
         .chain(segment_routing.lan_adjacency_sids.iter())
     {
-        if !matches!(
+        let legacy_unscoped_index =
+            legacy_unscoped_index_revision && sid.sid_semantics == "srgb_index";
+        if !(matches!(
             sid.sid_semantics.as_str(),
             "mpls_label" | "index_resolution_scope_unestablished" | "unknown_flag_dependent"
-        ) || (sid.sid_semantics == "mpls_label" && sid.sid > crate::igp::MAX_MPLS_LABEL)
-            || (sid.sid_semantics == "index_resolution_scope_unestablished"
+        ) || legacy_unscoped_index)
+            || (sid.sid_semantics == "mpls_label" && sid.sid > crate::igp::MAX_MPLS_LABEL)
+            || ((sid.sid_semantics == "index_resolution_scope_unestablished"
+                || legacy_unscoped_index)
                 && sid.sid > 0xffff_ffff)
         {
             bail!("IGP Adj-SID value or label/index semantics are invalid")
+        }
+        if legacy_unscoped_index
+            && sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
+        {
+            bail!("legacy unscoped Adj-SID index evidence cannot be resolution-eligible")
         }
         if !matches!(
             sid.representation_flag_consistency.as_str(),
             "consistent_index_form"
                 | "consistent_local_label_form"
+                | "legacy_revision_not_reconciled"
                 | "protocol_invalid_v_l_combination"
                 | "flags_unavailable_or_incomplete"
                 | "flags_partially_unknown"
@@ -513,12 +530,30 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
         ) {
             bail!("IGP Adj-SID representation/flag consistency state is invalid")
         }
-        if sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
-            && (!sid.flags.unknown_flags.is_empty()
-                || !sid.flags.malformed_known_flags.is_empty()
-                || sid.representation_flag_consistency == "protocol_invalid_v_l_combination")
+        if sid.representation_flag_consistency == "legacy_revision_not_reconciled"
+            && !legacy_unscoped_index_revision
         {
-            bail!("IGP Adj-SID resolution eligibility contradicts flag evidence")
+            bail!("current IGP Adj-SID evidence lacks required representation reconciliation")
+        }
+        if sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
+            && (!matches!(
+                sid.representation_flag_consistency.as_str(),
+                "consistent_index_form" | "consistent_local_label_form"
+            ) || !sid.flags.unknown_flags.is_empty()
+                || !sid.flags.malformed_known_flags.is_empty())
+        {
+            bail!("IGP Adj-SID resolution eligibility contradicts representation or flag evidence")
+        }
+        if (sid.representation_flag_consistency == "consistent_index_form"
+            && (sid.sid_semantics != "index_resolution_scope_unestablished"
+                || sid.flags.value != Some(false)
+                || sid.flags.local != Some(false)))
+            || (sid.representation_flag_consistency == "consistent_local_label_form"
+                && (sid.sid_semantics != "mpls_label"
+                    || sid.flags.value != Some(true)
+                    || sid.flags.local != Some(true)))
+        {
+            bail!("IGP Adj-SID representation consistency contradicts value or flag semantics")
         }
         validate_sid_flags(&sid.flags)?;
     }
@@ -526,20 +561,30 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
         bail!("IGP Prefix-SID population exceeds typed retention boundary")
     }
     for sid in &segment_routing.prefix_sids {
-        if !matches!(
+        let legacy_unscoped_index =
+            legacy_unscoped_index_revision && sid.sid_semantics == "srgb_index";
+        if !(matches!(
             sid.sid_semantics.as_str(),
             "mpls_label" | "index_resolution_scope_unestablished" | "contradictory_label_and_index"
-        ) || (sid.sid_semantics == "mpls_label" && sid.value > crate::igp::MAX_MPLS_LABEL)
-            || (sid.sid_semantics == "index_resolution_scope_unestablished"
+        ) || legacy_unscoped_index)
+            || (sid.sid_semantics == "mpls_label" && sid.value > crate::igp::MAX_MPLS_LABEL)
+            || ((sid.sid_semantics == "index_resolution_scope_unestablished"
+                || legacy_unscoped_index)
                 && sid.value > 0xffff_ffff)
         {
             bail!("IGP Prefix-SID value or label/index semantics are invalid")
+        }
+        if legacy_unscoped_index
+            && sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
+        {
+            bail!("legacy unscoped Prefix-SID index evidence cannot be resolution-eligible")
         }
         if !matches!(
             sid.representation_flag_consistency.as_str(),
             "representation_consistent_with_flags"
                 | "representation_contradicts_flags"
                 | "contradictory_label_and_index_representation"
+                | "legacy_revision_not_reconciled"
                 | "algorithm_unavailable_or_invalid"
                 | "protocol_invalid_v_l_combination"
                 | "flags_unavailable_or_incomplete"
@@ -547,6 +592,11 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
                 | "flags_uninterpretable"
         ) {
             bail!("IGP Prefix-SID representation/flag consistency state is invalid")
+        }
+        if sid.representation_flag_consistency == "legacy_revision_not_reconciled"
+            && !legacy_unscoped_index_revision
+        {
+            bail!("current IGP Prefix-SID evidence lacks required representation reconciliation")
         }
         if sid.resolution_eligibility == "eligible_for_later_resolution_advertisement_only"
             && (sid.representation_flag_consistency != "representation_consistent_with_flags"
@@ -558,6 +608,19 @@ fn validate_segment_routing(segment_routing: &crate::igp::IgpSegmentRoutingEvide
             bail!(
                 "IGP Prefix-SID resolution eligibility contradicts representation, algorithm or flags"
             )
+        }
+        if sid.representation_flag_consistency == "representation_consistent_with_flags"
+            && !matches!(
+                (sid.sid_semantics.as_str(), sid.flags.value, sid.flags.local,),
+                ("mpls_label", Some(true), Some(true))
+                    | (
+                        "index_resolution_scope_unestablished",
+                        Some(false),
+                        Some(false)
+                    )
+            )
+        {
+            bail!("IGP Prefix-SID representation consistency contradicts value or flag semantics")
         }
         validate_sid_flags(&sid.flags)?;
     }
@@ -734,19 +797,19 @@ fn validate_family_entries(
             bail!("IGP LSDB scope identity mismatch")
         }
         if let Some(segment_routing) = &entry.segment_routing {
-            validate_segment_routing(segment_routing)?;
+            validate_segment_routing(segment_routing, &entry.provenance.parser_revision)?;
         }
         for relationship in &entry.advertised_relationships {
             if let Some(te) = &relationship.traffic_engineering {
                 validate_traffic_engineering(te)?;
             }
             if let Some(segment_routing) = &relationship.segment_routing {
-                validate_segment_routing(segment_routing)?;
+                validate_segment_routing(segment_routing, &entry.provenance.parser_revision)?;
             }
         }
         for prefix in &entry.reachability_prefixes {
             if let Some(segment_routing) = &prefix.segment_routing {
-                validate_segment_routing(segment_routing)?;
+                validate_segment_routing(segment_routing, &entry.provenance.parser_revision)?;
             }
         }
         validate_nested_provenance(observation, family, &entry.provenance, None)?;
@@ -1721,5 +1784,54 @@ mod tests {
         assert!(validate_igp_feature_admission(&target).is_err());
         target.software_build = None;
         assert!(validate_igp_feature_admission(&target).is_err());
+    }
+
+    #[test]
+    fn legacy_unscoped_sr_index_evidence_is_conservatively_readable() {
+        let adjacency: crate::igp::SrAdjacencySidEvidence =
+            serde_json::from_value(serde_json::json!({
+                "sid": 10,
+                "sid_semantics": "srgb_index",
+                "flags": {},
+                "advertisement_scope": "igp_advertisement"
+            }))
+            .expect("legacy Adj-SID shape deserializes");
+        assert_eq!(
+            adjacency.representation_flag_consistency,
+            "legacy_revision_not_reconciled"
+        );
+        assert_eq!(
+            adjacency.resolution_eligibility,
+            "not_resolution_eligible_legacy_parser_revision"
+        );
+        let prefix: crate::igp::SrPrefixSidEvidence = serde_json::from_value(serde_json::json!({
+            "value": 10,
+            "sid_semantics": "srgb_index",
+            "flags": {},
+            "advertisement_scope": "igp_advertisement"
+        }))
+        .expect("legacy Prefix-SID shape deserializes");
+        let mut segment_routing = crate::igp::IgpSegmentRoutingEvidence {
+            evidence_boundary: "legacy_test".into(),
+            adjacency_sids: vec![adjacency],
+            prefix_sids: vec![prefix],
+            ..Default::default()
+        };
+        assert!(
+            validate_segment_routing(&segment_routing, "2026-11-29.operational-ospfv3-te-sr-v5")
+                .is_ok(),
+            "the preceding semantic revision remains readable only as legacy evidence"
+        );
+        assert!(
+            validate_segment_routing(&segment_routing, crate::igp::IGP_PARSER_REVISION).is_err(),
+            "current-revision evidence must not use the corrected legacy srgb_index classification"
+        );
+        segment_routing.adjacency_sids[0].resolution_eligibility =
+            "eligible_for_later_resolution_advertisement_only".into();
+        assert!(
+            validate_segment_routing(&segment_routing, "2026-11-29.operational-ospfv3-te-sr-v5")
+                .is_err(),
+            "legacy unscoped index evidence cannot become resolution-eligible"
+        );
     }
 }
