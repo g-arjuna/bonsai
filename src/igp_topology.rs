@@ -424,6 +424,10 @@ fn compose_node_segment_routing(
     let mut conflicts: BTreeSet<String> = BTreeSet::new();
     let mut algorithms: BTreeMap<u8, crate::igp::SrAlgorithmEvidence> = BTreeMap::new();
     let mut algorithm_conflict = false;
+    let mut complete_algorithm_populations: Vec<BTreeSet<u8>> = Vec::new();
+    let mut positive_algorithm_absence = false;
+    let mut unknown_algorithm_coverage = false;
+    let mut partial_algorithm_coverage: Option<String> = None;
     for observation in ordered {
         let incoming = &observation.segment_routing;
         merge_optional_sr_value(
@@ -467,10 +471,60 @@ fn compose_node_segment_routing(
                 Some(_) => algorithm_conflict = true,
             }
         }
+        match incoming.algorithm_population_coverage.as_deref() {
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE) => {
+                complete_algorithm_populations.push(
+                    incoming
+                        .algorithms
+                        .iter()
+                        .map(|algorithm| algorithm.algorithm)
+                        .collect(),
+                );
+            }
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT) => {
+                positive_algorithm_absence = true;
+            }
+            Some(crate::igp::SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN) | None => {
+                unknown_algorithm_coverage = true;
+            }
+            Some(coverage) => {
+                partial_algorithm_coverage = Some(coverage.to_owned());
+            }
+        }
+    }
+    if positive_algorithm_absence
+        && (!algorithms.is_empty() || !complete_algorithm_populations.is_empty())
+    {
+        algorithm_conflict = true;
+    }
+    if let Some(first_complete) = complete_algorithm_populations.first() {
+        let union_keys: BTreeSet<u8> = algorithms.keys().copied().collect();
+        if complete_algorithm_populations
+            .iter()
+            .any(|population| population != first_complete)
+            || union_keys != *first_complete
+        {
+            algorithm_conflict = true;
+        }
     }
     if algorithm_conflict {
         conflicts.insert("algorithms".into());
     } else {
+        composed.algorithm_population_coverage = if partial_algorithm_coverage.is_some() {
+            partial_algorithm_coverage
+        } else if unknown_algorithm_coverage {
+            // A complete object in one fragment is complete only for that
+            // object. A renderer-omitted object in another fragment may hide a
+            // nonzero-only population, so unobserved nonzero algorithms cannot
+            // be positively excluded from the composed node population.
+            Some(crate::igp::SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN.into())
+        } else if !complete_algorithm_populations.is_empty() {
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE.into())
+        } else if positive_algorithm_absence {
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT.into())
+        } else {
+            None
+        };
         composed.algorithms = algorithms.into_values().collect();
     }
     let conflicting_attributes: Vec<String> = conflicts.into_iter().collect();
@@ -2054,6 +2108,117 @@ mod tests {
         assert_eq!(
             vertex.segment_routing_resolution_eligibility.as_deref(),
             Some("not_resolution_eligible_conflicting_node_sr_evidence")
+        );
+    }
+
+    #[test]
+    fn regression_node_sr_algorithm_fragments_distinguish_unknown_partial_and_conflicting_populations()
+     {
+        let derive = |second_algorithm: serde_json::Value| {
+            let mut second = serde_json::json!({"lsp":{"id":"0000.0000.0002.00-01"},"seqNumber":"0x1","chksum":"0xbbbb","holdtime":1000,"segmentRoutingGb":{"ipv4":true,"globalBlockBase":16000,"globalBlockRange":1000}});
+            if !second_algorithm.is_null() {
+                second
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("segmentRoutingAlgorithm".into(), second_algorithm);
+            }
+            let input = serde_json::json!({
+                "areas": [{
+                    "area": {"name":"core"},
+                    "levels": [{
+                        "id": 2,
+                        "lsps": [
+                            {"lsp":{"id":"0000.0000.0002.00-00"},"seqNumber":"0x1","chksum":"0xaaaa","holdtime":1000,"segmentRoutingGb":{"ipv4":true,"globalBlockBase":16000,"globalBlockRange":1000},"segmentRoutingAlgorithm":{"0":"SPF"}},
+                            second
+                        ]
+                    }]
+                }]
+            })
+            .to_string();
+            let mut isis_context = IgpCaptureContext::new(
+                crate::igp::FRR_ISIS_LSDB_COMMAND,
+                "synthetic_integration_control",
+            );
+            isis_context.canonical_device = Some("fixture-device".into());
+            let parsed = parse_frr_isis_lsdb(&isis_context, &input).unwrap();
+            let scope = LogicalTopologyScope {
+                protocol: IgpProtocol::Isis,
+                network_namespace: "default".into(),
+                network_instance: None,
+                protocol_instance: Some("core".into()),
+                area: None,
+                level: Some(2),
+                topology_id: None,
+            };
+            derive_logical_topology(topology_input(&parsed.entries, scope))
+        };
+        let vertex: for<'a> fn(&'a LogicalTopology) -> &'a LogicalTopologyVertex = |topology| {
+            topology
+                .vertices
+                .iter()
+                .find(|vertex| {
+                    vertex.kind == LogicalVertexKind::IsisSystem
+                        && vertex.identity == "0000.0000.0002"
+                })
+                .expect("IS-IS system vertex")
+        };
+
+        // Renderer omission in one fragment is not a negative contradiction to
+        // the complete population in another, but it also prevents positive
+        // exclusion of unobserved nonzero algorithms from the composed node.
+        let compatible = derive(serde_json::Value::Null);
+        let compatible_vertex = vertex(&compatible);
+        assert!(
+            compatible_vertex
+                .segment_routing_conflicting_attributes
+                .is_empty()
+        );
+        let compatible_sr = compatible_vertex.segment_routing.as_ref().unwrap();
+        assert_eq!(compatible_sr.algorithms.len(), 1);
+        assert_eq!(
+            compatible_sr.algorithm_population_coverage.as_deref(),
+            Some(crate::igp::SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN)
+        );
+
+        // Two positively complete but different populations cannot be unioned
+        // into a larger population: each claims completeness for the same node.
+        let conflicting = derive(serde_json::json!({"0":"SPF","128":"Flex-Algo-128"}));
+        let conflicting_vertex = vertex(&conflicting);
+        assert!(
+            conflicting_vertex
+                .segment_routing_conflicting_attributes
+                .iter()
+                .any(|attribute| attribute == "algorithms")
+        );
+        assert!(
+            conflicting_vertex
+                .segment_routing
+                .as_ref()
+                .is_none_or(|sr| sr.algorithms.is_empty())
+        );
+        assert_eq!(
+            conflicting_vertex
+                .segment_routing_resolution_eligibility
+                .as_deref(),
+            Some("not_resolution_eligible_conflicting_node_sr_evidence")
+        );
+
+        // Malformed/partially retained population evidence remains partial even
+        // when another observation is complete; absent nonzero algorithms are
+        // unknown rather than positively excluded under that partial coverage.
+        let partial = derive(serde_json::json!({"0":"SPF","300":"unknown-algorithm"}));
+        let partial_vertex = vertex(&partial);
+        assert!(
+            partial_vertex
+                .segment_routing_conflicting_attributes
+                .is_empty()
+        );
+        assert_eq!(
+            partial_vertex
+                .segment_routing
+                .as_ref()
+                .and_then(|sr| sr.algorithm_population_coverage.as_deref()),
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL)
         );
     }
 

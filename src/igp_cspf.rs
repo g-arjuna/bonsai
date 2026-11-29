@@ -1273,13 +1273,27 @@ pub fn calculate_logical_cspf(input: LogicalCspfInput<'_>) -> LogicalCspfResult 
     };
     let path_optimality = if spf.paths.is_empty() {
         "no_returned_path_optimality_not_applicable"
-    } else if unknown_count == 0
-        && spf.path_enumeration_status == "complete"
-        && !spf.resource_bound_exhausted
+    } else if spf.resource_bound_exhausted {
+        "resource_exhausted_computation_optimality_unproven"
+    } else if spf.path_enumeration_status != "complete" {
+        "partial_path_enumeration_optimality_unproven"
+    } else if unknown_count > 0 {
+        // The returned path can be optimal for the positively evaluated constrained
+        // subgraph, but an excluded unknown-evidence edge might have been eligible
+        // and lower cost. Do not promote nested enumeration completeness over the
+        // transformed view into definitive advertised-topology optimality.
+        "provisional_optimal_within_evaluated_constrained_subgraph_unknown_constraint_evidence_excluded"
+    } else if spf.calculation_status == "equal_cost_logical_paths_derived_enumeration_complete"
+        && spf.distance_status == "established"
     {
-        "optimal_within_positively_evaluated_logical_topology_enumeration_complete"
+        "definitively_optimal_within_complete_eligible_advertised_topology"
+    } else if spf.distance_status == "provisional"
+        || spf.calculation_status
+            == "provisional_equal_cost_logical_paths_enumeration_partial_or_topology_incomplete"
+    {
+        "provisional_optimal_within_evaluated_constrained_subgraph_input_topology_incomplete"
     } else {
-        "provisional_unknown_evidence_partial_input_or_partial_enumeration"
+        "provisional_optimality_nested_spf_qualification_incomplete"
     };
     LogicalCspfResult {
         source_vertex_id: input.source_vertex_id.into(),
@@ -1564,6 +1578,137 @@ mod tests {
             "cspf_abstained_missing_constraint_evidence"
         );
         assert!(abstained.logical_spf.is_none());
+    }
+
+    #[test]
+    fn regression_cspf_path_optimality_uses_nested_spf_input_qualification() {
+        // A genuinely complete eligible constrained topology is the only case
+        // that can carry definitive advertised-topology optimality.
+        let complete_topology = make_topology(vec![edge("a-d", "a", "d", 1, Some(te()))]);
+        let complete = cspf(
+            &complete_topology,
+            make_constraints(CspfMetricSelection::IgpMetric),
+        );
+        assert_eq!(
+            complete.logical_spf.as_ref().unwrap().calculation_status,
+            "equal_cost_logical_paths_derived_enumeration_complete"
+        );
+        assert_eq!(
+            complete.path_optimality,
+            "definitively_optimal_within_complete_eligible_advertised_topology"
+        );
+
+        // Complete enumeration over a provisional topology is still only a
+        // provisional optimum: enumeration completeness is not input completeness.
+        let mut provisional_topology = make_topology(vec![edge("a-d", "a", "d", 1, Some(te()))]);
+        provisional_topology.construction_eligibility =
+            "logical_topology_partial_input_or_incompatible_evidence".into();
+        let provisional = cspf(
+            &provisional_topology,
+            make_constraints(CspfMetricSelection::IgpMetric),
+        );
+        assert_eq!(
+            provisional
+                .logical_spf
+                .as_ref()
+                .unwrap()
+                .path_enumeration_status,
+            "complete"
+        );
+        assert_eq!(
+            provisional.logical_spf.as_ref().unwrap().distance_status,
+            "provisional"
+        );
+        assert_eq!(
+            provisional.path_optimality,
+            "provisional_optimal_within_evaluated_constrained_subgraph_input_topology_incomplete"
+        );
+
+        // An unresolved competing relationship is excluded from computation but
+        // remains input qualification evidence; it must not be hidden by a
+        // complete enumeration over the remaining subgraph.
+        let mut unresolved_edge = edge("lower-cost-unresolved", "a", "d", 1, Some(te()));
+        unresolved_edge.resolution_status = "unresolved_relationship_identity".into();
+        let topology = make_topology(vec![
+            unresolved_edge,
+            edge("valid-higher-cost", "a", "d", 10, Some(te())),
+        ]);
+        let unresolved = cspf(&topology, make_constraints(CspfMetricSelection::IgpMetric));
+        assert_eq!(unresolved.edges_topology_ineligible, 1);
+        assert_eq!(
+            unresolved
+                .logical_spf
+                .as_ref()
+                .unwrap()
+                .path_enumeration_status,
+            "complete"
+        );
+        assert_eq!(
+            unresolved.path_optimality,
+            "provisional_optimal_within_evaluated_constrained_subgraph_input_topology_incomplete"
+        );
+
+        // An omitted potentially lower-cost alternative with unknown constraint
+        // evidence has a distinct qualification even when the transformed SPF is complete.
+        let mut unknown_te = IgpTrafficEngineeringEvidence {
+            directionality: "advertised_directed".into(),
+            ..Default::default()
+        };
+        unknown_te.metric = None;
+        let mut good_te = te();
+        good_te.metric = Some(10);
+        let topology = make_topology(vec![
+            edge("possibly-lower-unknown", "a", "d", 1, Some(unknown_te)),
+            edge("valid-higher-cost", "a", "d", 10, Some(good_te)),
+        ]);
+        let unknown = cspf(&topology, make_constraints(CspfMetricSelection::TeMetric));
+        assert_eq!(unknown.edges_unknown_evidence, 1);
+        assert_eq!(
+            unknown
+                .logical_spf
+                .as_ref()
+                .unwrap()
+                .path_enumeration_status,
+            "complete"
+        );
+        assert_eq!(
+            unknown.path_optimality,
+            "provisional_optimal_within_evaluated_constrained_subgraph_unknown_constraint_evidence_excluded"
+        );
+    }
+
+    #[test]
+    fn regression_cspf_path_optimality_preserves_partial_and_resource_exhausted_spf_states() {
+        let mut eligible_te = te();
+        eligible_te.metric = Some(1);
+        let topology = make_topology(vec![
+            edge("parallel-1", "a", "d", 1, Some(eligible_te.clone())),
+            edge("parallel-2", "a", "d", 1, Some(eligible_te)),
+        ]);
+        let result = calculate_logical_cspf(LogicalCspfInput {
+            topology: &topology,
+            source_vertex_id: "a",
+            destination_vertex_id: "d",
+            constraints: make_constraints(CspfMetricSelection::TeMetric),
+            resource_limits: CspfResourceLimits {
+                spf: crate::igp_spf::SpfResourceLimits {
+                    max_relaxations: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+        assert!(
+            result
+                .logical_spf
+                .as_ref()
+                .unwrap()
+                .resource_bound_exhausted
+        );
+        assert_eq!(
+            result.path_optimality,
+            "resource_exhausted_computation_optimality_unproven"
+        );
     }
 
     #[test]

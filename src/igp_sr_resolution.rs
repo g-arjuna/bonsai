@@ -4,7 +4,10 @@
 //! evidence. It is not configured/accepted label state, LFIB normalization or
 //! forwarding-plane proof.
 
-use crate::igp::MAX_MPLS_LABEL;
+use crate::igp::{
+    MAX_MPLS_LABEL, MIN_UNRESERVED_MPLS_LABEL, SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE,
+    SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT, SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE,
+};
 use crate::igp_topology::{LogicalTopology, LogicalTopologyPrefix, LogicalTopologyVertex};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,10 +45,16 @@ pub const MAX_SR_CONFLICT_ADVERTISERS: usize = 8;
 pub const MAX_SR_CONFLICT_EVIDENCE_REFS: usize = 16;
 
 #[derive(Clone, Debug, Default)]
-struct PrefixSidConflictObservations {
+struct PrefixSidConflictObservations<'a> {
+    // Unique source populations collected while scanning the bounded candidate
+    // input. The preprocessing contract bounds the candidate population, and
+    // these sets contain references/copies of identities already present in that
+    // input rather than an unbounded second copy of the topology. Final output
+    // populations are canonical prefixes of these sorted sets, independent of
+    // input ordering.
     values: BTreeSet<u64>,
-    advertisers: BTreeSet<String>,
-    evidence_refs: BTreeSet<String>,
+    advertisers: BTreeSet<&'a str>,
+    evidence_refs: BTreeSet<&'a str>,
     observations: usize,
     insufficient_resolution_evidence_observations: usize,
     values_omitted: usize,
@@ -53,20 +62,14 @@ struct PrefixSidConflictObservations {
     evidence_refs_omitted: usize,
 }
 
-fn insert_bounded_unique<T: Ord + Clone>(
-    set: &mut BTreeSet<T>,
-    value: &T,
+fn finalize_canonical_bounded_population<T: Ord + Clone>(
+    population: &mut BTreeSet<T>,
     limit: usize,
-    omitted: &mut usize,
-) {
-    if set.contains(value) {
-        return;
-    }
-    if set.len() >= limit {
-        *omitted += 1;
-    } else {
-        set.insert(value.clone());
-    }
+) -> usize {
+    let unique = population.len();
+    let retained = population.iter().take(limit).cloned().collect();
+    *population = retained;
+    unique.saturating_sub(population.len())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,13 +139,27 @@ pub struct ExpectedSrLabelResolution {
     pub conflict_evidence_refs: Vec<String>,
     pub conflict_observations: usize,
     pub conflict_insufficient_resolution_evidence_observations: usize,
+    /// Exact unique detail identities omitted from the bounded returned value,
+    /// advertiser and evidence-reference populations. Identities already
+    /// counted in one detail dimension are not deduplicated across dimensions.
     pub conflict_detail_omissions: usize,
+    /// True means only that conflict comparison completed over the retained,
+    /// admitted candidate population in this topology input. It is not proof
+    /// that no omitted or external topology contains another competing
+    /// advertisement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_determination_complete: Option<bool>,
     pub resolution_status: String,
     pub reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_label: Option<u64>,
+    /// Conditional arithmetic retained when the positive applicability or
+    /// ordering proof required for `expected_label` is unavailable. This value
+    /// must not be consumed as an expected label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional_expected_label: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional_expected_label_scope: Option<String>,
     /// Scope of the expected label. Index resolution derives the MPLS label the
     /// advertising node would expect for its own Prefix-SID; it is not the label
     /// an arbitrary upstream node is known to impose.
@@ -182,6 +199,9 @@ pub struct SrLabelResolutionResult {
     pub prefix_sids_omitted_by_evaluation_bound: usize,
     pub explicit_advertised_labels: usize,
     pub expected_index_labels_resolved: usize,
+    /// Conditional arithmetic results retained with explicit qualification;
+    /// these are not positive expected-label resolutions.
+    pub conditional_expected_labels: usize,
     pub conflicting_prefix_sid_values: usize,
     pub unresolved: usize,
     pub not_resolution_eligible: usize,
@@ -198,24 +218,26 @@ fn bounded_evidence_refs(
     vertex: Option<&LogicalTopologyVertex>,
     limit: usize,
 ) -> (Vec<String>, usize) {
-    let mut refs = BTreeSet::new();
-    let mut omitted = 0usize;
+    let mut unique_refs = BTreeSet::new();
     for reference in prefix.evidence_refs.iter().chain(
         vertex
             .map(|vertex| vertex.evidence_refs.iter())
             .into_iter()
             .flatten(),
     ) {
-        if refs.contains(reference) {
-            continue;
-        }
-        if refs.len() >= limit {
-            omitted += 1;
-        } else {
-            refs.insert(reference.clone());
-        }
+        unique_refs.insert(reference.as_str());
     }
-    (refs.into_iter().collect(), omitted)
+    let omitted = unique_refs
+        .len()
+        .saturating_sub(limit.min(unique_refs.len()));
+    (
+        unique_refs
+            .into_iter()
+            .take(limit)
+            .map(str::to_owned)
+            .collect(),
+        omitted,
+    )
 }
 
 fn base_resolution(
@@ -244,6 +266,8 @@ fn base_resolution(
         resolution_status: "unevaluated".into(),
         reason_code: "unevaluated".into(),
         expected_label: None,
+        conditional_expected_label: None,
+        conditional_expected_label_scope: None,
         expected_label_scope: "none".into(),
         srgb_base: None,
         srgb_end_inclusive: None,
@@ -269,8 +293,9 @@ fn resolve_prefix_sid(
     prefix: &LogicalTopologyPrefix,
     sid: &crate::igp::SrPrefixSidEvidence,
     vertices: &BTreeMap<&str, &LogicalTopologyVertex>,
-    conflicted_keys: &BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations>,
+    conflicted_keys: &BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations<'_>>,
     evidence_limit: usize,
+    conflict_population_complete: bool,
 ) -> ExpectedSrLabelResolution {
     let vertex = vertices.get(prefix.advertiser_vertex_id.as_str()).copied();
     let mut result = base_resolution(prefix, sid, vertex, evidence_limit);
@@ -308,7 +333,7 @@ fn resolve_prefix_sid(
         result.expected_label_scope =
             "explicit_advertisement_representation_not_forwarding_state".into();
         result.detail =
-            "the advertisement explicitly carries an MPLS label representation; no SRGB index arithmetic was needed"
+            "the advertisement explicitly carries an MPLS label representation; no SRGB index arithmetic, node algorithm applicability or forwarding applicability was evaluated"
                 .into();
         return result;
     }
@@ -323,8 +348,16 @@ fn resolve_prefix_sid(
     }
     if let Some(conflict) = conflicted_keys.get(&prefix_sid_conflict_key(prefix, sid)) {
         result.conflicting_values = conflict.values.iter().copied().collect();
-        result.conflicting_advertiser_vertex_ids = conflict.advertisers.iter().cloned().collect();
-        result.conflict_evidence_refs = conflict.evidence_refs.iter().cloned().collect();
+        result.conflicting_advertiser_vertex_ids = conflict
+            .advertisers
+            .iter()
+            .map(|advertiser| (*advertiser).to_owned())
+            .collect();
+        result.conflict_evidence_refs = conflict
+            .evidence_refs
+            .iter()
+            .map(|reference| (*reference).to_owned())
+            .collect();
         result.conflict_observations = conflict.observations;
         result.conflict_insufficient_resolution_evidence_observations =
             conflict.insufficient_resolution_evidence_observations;
@@ -332,7 +365,7 @@ fn resolve_prefix_sid(
             .values_omitted
             .saturating_add(conflict.advertisers_omitted)
             .saturating_add(conflict.evidence_refs_omitted);
-        result.conflict_determination_complete = Some(true);
+        result.conflict_determination_complete = Some(conflict_population_complete);
         result.resolution_status = "unresolved".into();
         if conflict.values.len() > 1 {
             result.reason_code = "prefix_sid_value_conflict".into();
@@ -390,28 +423,79 @@ fn resolve_prefix_sid(
         result.detail = "the Prefix-SID has no valid typed algorithm".into();
         return result;
     };
-    // RFC 8667 algorithm 0 defaulting applies when the SR-Algorithm
-    // advertisement is absent. A positively advertised population that omits
-    // algorithm 0 does not support algorithm 0. The pinned renderer cannot
-    // distinguish an absent advertisement from a malformed/omitted empty
-    // population; that normalization limitation is explicit in the evidence
-    // contract rather than being turned into positive protocol proof.
-    let algorithm_population_advertised = !node_sr.algorithms.is_empty();
-    let algorithm_supported = node_sr
+    // RFC 8667 algorithm 0 defaulting applies only when absence of the
+    // SR-Algorithm advertisement is positively established. In pinned
+    // FRR 10.6.1 the JSON renderer emits `segmentRoutingAlgorithm` only when
+    // algorithm slot zero is set; therefore an omitted object can mean either
+    // protocol absence or a nonzero-only population hidden by the renderer.
+    // Missing legacy coverage metadata is likewise unknown, never positive
+    // absence.
+    let algorithm_positively_observed = node_sr
         .algorithms
         .iter()
-        .any(|candidate| candidate.algorithm == algorithm)
-        || (algorithm == 0 && !algorithm_population_advertised);
+        .any(|candidate| candidate.algorithm == algorithm);
+    let coverage = node_sr.algorithm_population_coverage.as_deref();
+    let positive_absence = coverage == Some(SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT);
+    let complete_positive_population = coverage == Some(SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE)
+        && !node_sr.algorithms.is_empty();
+    let algorithm_supported = algorithm_positively_observed || (algorithm == 0 && positive_absence);
     if !algorithm_supported {
         result.resolution_status = "unresolved".into();
-        result.reason_code = "algorithm_not_advertised_by_node".into();
-        result.detail = if algorithm == 0 {
-            "the advertiser has a positive SR-Algorithm population that does not include default algorithm 0".into()
+        if positive_absence || complete_positive_population {
+            result.reason_code = "algorithm_not_advertised_by_node".into();
+            result.detail = if algorithm == 0 {
+                "the advertiser has a positively established SR-Algorithm population or absence state that does not support default algorithm 0".into()
+            } else {
+                format!(
+                    "the advertiser has a positively established SR-Algorithm population that does not include nonzero algorithm {algorithm}"
+                )
+            };
         } else {
-            format!(
-                "the advertiser does not have compatible composed evidence for nonzero algorithm {algorithm}"
-            )
-        };
+            result.reason_code = "algorithm_applicability_unproven".into();
+            result.detail = match coverage {
+                Some(coverage) => format!(
+                    "algorithm {algorithm} is not positively observed and algorithm population coverage is {coverage}; algorithm applicability is unproven"
+                ),
+                None => format!(
+                    "algorithm {algorithm} is not positively observed and legacy evidence carries no algorithm population coverage; algorithm applicability is unproven"
+                ),
+            };
+        }
+        return result;
+    }
+    let expected_end_inclusive = srgb
+        .base
+        .checked_add(srgb.range)
+        .and_then(|end_exclusive| end_exclusive.checked_sub(1));
+    if srgb.range == 0 || expected_end_inclusive != srgb.end_inclusive {
+        result.resolution_status = "unresolved".into();
+        result.reason_code = "srgb_range_malformed_or_inconsistent".into();
+        result.srgb_base = Some(srgb.base);
+        result.srgb_end_inclusive = srgb.end_inclusive;
+        result.detail = format!(
+            "composed SRGB base {}, range {} and inclusive end {:?} are zero-length, overflowing or inconsistent",
+            srgb.base, srgb.range, srgb.end_inclusive
+        );
+        return result;
+    }
+    if srgb.base < MIN_UNRESERVED_MPLS_LABEL {
+        result.resolution_status = "unresolved".into();
+        result.reason_code = "srgb_base_reserved_label_allocation".into();
+        result.srgb_base = Some(srgb.base);
+        result.srgb_end_inclusive = srgb.end_inclusive;
+        result.detail = format!(
+            "composed SRGB base {} is inside the reserved MPLS label allocation space; label-field encodability is not allocation validity",
+            srgb.base
+        );
+        return result;
+    }
+    if expected_end_inclusive.is_some_and(|end| end > MAX_MPLS_LABEL) {
+        result.resolution_status = "unresolved".into();
+        result.reason_code = "srgb_range_outside_mpls_label_space".into();
+        result.srgb_base = Some(srgb.base);
+        result.srgb_end_inclusive = srgb.end_inclusive;
+        result.detail =
+            "composed SRGB inclusive end exceeds the MPLS label-field encoding space".into();
         return result;
     }
     let Some(end_inclusive) = srgb.end_inclusive else {
@@ -488,6 +572,24 @@ fn resolve_prefix_sid(
         };
         return result;
     }
+    let first_range_positively_established = node_sr.srgb_population_coverage.as_deref()
+        == Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE);
+    if !first_range_positively_established {
+        result.conditional_expected_label = Some(expected);
+        result.conditional_expected_label_scope =
+            Some("conditional_arithmetic_only_range_ordering_unproven_not_forwarding_state".into());
+        result.resolution_status = "conditional_expected_label_from_retained_srgb".into();
+        result.reason_code = "srgb_range_ordering_unproven".into();
+        result.detail = match node_sr.srgb_population_coverage.as_deref() {
+            Some(coverage) => format!(
+                "base-plus-index arithmetic within the retained SRGB yields {expected}, but coverage is {coverage}; prior malformed or unsupported ranges may have been hidden by the pinned renderer, so this is not a positive expected-label resolution"
+            ),
+            None => format!(
+                "base-plus-index arithmetic within the retained SRGB yields {expected}, but legacy evidence carries no range-ordering coverage; this is not a positive expected-label resolution"
+            ),
+        };
+        return result;
+    }
     result.expected_label = Some(expected);
     result.expected_label_scope =
         "advertiser_incoming_label_expectation_not_forwarding_state".into();
@@ -536,6 +638,7 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             prefix_sids_omitted_by_evaluation_bound: 0,
             explicit_advertised_labels: 0,
             expected_index_labels_resolved: 0,
+            conditional_expected_labels: 0,
             conflicting_prefix_sid_values: 0,
             unresolved: 0,
             not_resolution_eligible: 0,
@@ -573,6 +676,7 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             prefix_sids_omitted_by_evaluation_bound: 0,
             explicit_advertised_labels: 0,
             expected_index_labels_resolved: 0,
+            conditional_expected_labels: 0,
             conflicting_prefix_sid_values: 0,
             unresolved: 0,
             not_resolution_eligible: 0,
@@ -594,7 +698,7 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
         .iter()
         .map(|vertex| (vertex.id.as_str(), vertex))
         .collect();
-    let mut observations_by_key: BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations> =
+    let mut observations_by_key: BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations<'_>> =
         BTreeMap::new();
     for prefix in &topology.prefixes {
         let Some(segment_routing) = prefix.segment_routing.as_ref() else {
@@ -613,33 +717,32 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
                     && sid.representation_flag_consistency
                         == "representation_consistent_with_flags";
                 if positive_resolution_evidence {
-                    insert_bounded_unique(
-                        &mut observations.values,
-                        &sid.value,
-                        MAX_SR_CONFLICT_VALUES,
-                        &mut observations.values_omitted,
-                    );
+                    observations.values.insert(sid.value);
                 } else {
                     observations.insufficient_resolution_evidence_observations += 1;
                 }
-                insert_bounded_unique(
-                    &mut observations.advertisers,
-                    &prefix.advertiser_vertex_id,
-                    MAX_SR_CONFLICT_ADVERTISERS,
-                    &mut observations.advertisers_omitted,
-                );
+                observations
+                    .advertisers
+                    .insert(prefix.advertiser_vertex_id.as_str());
                 for reference in &prefix.evidence_refs {
-                    insert_bounded_unique(
-                        &mut observations.evidence_refs,
-                        reference,
-                        MAX_SR_CONFLICT_EVIDENCE_REFS,
-                        &mut observations.evidence_refs_omitted,
-                    );
+                    observations.evidence_refs.insert(reference.as_str());
                 }
             }
         }
     }
-    let conflicted_keys: BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations> =
+    for observations in observations_by_key.values_mut() {
+        observations.values_omitted =
+            finalize_canonical_bounded_population(&mut observations.values, MAX_SR_CONFLICT_VALUES);
+        observations.advertisers_omitted = finalize_canonical_bounded_population(
+            &mut observations.advertisers,
+            MAX_SR_CONFLICT_ADVERTISERS,
+        );
+        observations.evidence_refs_omitted = finalize_canonical_bounded_population(
+            &mut observations.evidence_refs,
+            MAX_SR_CONFLICT_EVIDENCE_REFS,
+        );
+    }
+    let conflicted_keys: BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations<'_>> =
         observations_by_key
             .into_iter()
             .filter(|(_key, observations)| {
@@ -675,12 +778,27 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             .then_with(|| left_sid.value.cmp(&right_sid.value))
             .then_with(|| left_sid.sid_semantics.cmp(&right_sid.sid_semantics))
             .then_with(|| left_sid.algorithm.cmp(&right_sid.algorithm))
+            .then_with(|| {
+                left_sid
+                    .resolution_eligibility
+                    .cmp(&right_sid.resolution_eligibility)
+            })
+            .then_with(|| {
+                left_sid
+                    .representation_flag_consistency
+                    .cmp(&right_sid.representation_flag_consistency)
+            })
     });
 
+    let topology_input_partial = topology.omitted_prefixes > 0
+        || topology.construction_eligibility
+            != "logical_topology_derived_from_compatible_lsdb_evidence";
+    let conflict_population_complete = !topology_input_partial;
     let mut resolutions = Vec::new();
     let mut evaluated = 0usize;
     let mut explicit = 0usize;
     let mut resolved = 0usize;
+    let mut conditional = 0usize;
     let mut conflicting_values = 0usize;
     let mut unresolved = 0usize;
     let mut not_eligible = 0usize;
@@ -696,10 +814,12 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             &vertices,
             &conflicted_keys,
             limits.max_evidence_refs,
+            conflict_population_complete,
         );
         match resolution.resolution_status.as_str() {
             "explicit_advertised_mpls_label" => explicit += 1,
             "expected_label_resolved_from_advertised_srgb" => resolved += 1,
+            "conditional_expected_label_from_retained_srgb" => conditional += 1,
             "not_resolution_eligible" => not_eligible += 1,
             _ => {
                 unresolved += 1;
@@ -734,9 +854,11 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             "one or more Prefix-SIDs remain unresolved or ineligible; no label was guessed".into(),
         );
     }
-    let topology_input_partial = topology.omitted_prefixes > 0
-        || topology.construction_eligibility
-            != "logical_topology_derived_from_compatible_lsdb_evidence";
+    if conditional > 0 {
+        warnings.push(
+            "one or more conditional arithmetic results are retained with explicit ordering qualification; they are not positive expected-label resolutions".into(),
+        );
+    }
     if topology_input_partial {
         warnings.push(
             "logical topology input is partial or not definitive; resolution completeness is limited to retained eligible prefixes"
@@ -751,6 +873,8 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
         "sr_label_resolution_complete_with_unresolved_evidence"
     } else if not_eligible > 0 {
         "sr_label_resolution_complete_with_ineligible_evidence"
+    } else if conditional > 0 {
+        "sr_label_resolution_complete_with_conditional_evidence"
     } else if total_candidates == 0 {
         "sr_label_resolution_no_prefix_sid_observations"
     } else {
@@ -769,6 +893,7 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
         prefix_sids_omitted_by_evaluation_bound: omitted_by_bound,
         explicit_advertised_labels: explicit,
         expected_index_labels_resolved: resolved,
+        conditional_expected_labels: conditional,
         conflicting_prefix_sid_values: conflicting_values,
         unresolved,
         not_resolution_eligible: not_eligible,
@@ -787,8 +912,12 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
 mod tests {
     use super::*;
     use crate::igp::{
-        IgpSegmentRoutingEvidence, SrAlgorithmEvidence, SrBlockEvidence, SrPrefixSidEvidence,
-        SrSidFlags,
+        IgpSegmentRoutingEvidence, SR_ALGORITHM_POPULATION_MALFORMED,
+        SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE, SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT,
+        SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN,
+        SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE,
+        SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN, SrAlgorithmEvidence, SrBlockEvidence,
+        SrPrefixSidEvidence, SrSidFlags,
     };
     use crate::igp_topology::{LogicalTopologyScope, LogicalVertexKind};
     use crate::semantic_evidence::{AcquisitionScopeContract, ScopedPopulationCoverage};
@@ -827,12 +956,13 @@ mod tests {
                 ipv6_capable: Some(false),
             }),
             srgb_population_coverage: Some(
-                "single_rendered_range_additional_ranges_unknown".into(),
+                SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN.into(),
             ),
             algorithms: vec![SrAlgorithmEvidence {
                 algorithm: 0,
                 source_label: "SPF".into(),
             }],
+            algorithm_population_coverage: Some(SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE.into()),
             ..Default::default()
         }
     }
@@ -936,14 +1066,17 @@ mod tests {
             ))],
         );
         let result = resolve(&topology);
-        assert_eq!(result.expected_index_labels_resolved, 1);
+        assert_eq!(result.expected_index_labels_resolved, 0);
+        assert_eq!(result.conditional_expected_labels, 1);
         assert_eq!(result.unresolved, 0);
         let resolution = &result.resolutions[0];
-        assert_eq!(resolution.expected_label, Some(16_002));
+        assert_eq!(resolution.expected_label, None);
+        assert_eq!(resolution.conditional_expected_label, Some(16_002));
         assert_eq!(
-            resolution.expected_label_scope,
-            "advertiser_incoming_label_expectation_not_forwarding_state"
+            resolution.conditional_expected_label_scope.as_deref(),
+            Some("conditional_arithmetic_only_range_ordering_unproven_not_forwarding_state")
         );
+        assert_eq!(resolution.reason_code, "srgb_range_ordering_unproven");
         assert_eq!(resolution.srgb_base, Some(16_000));
         assert_eq!(resolution.srgb_end_inclusive, Some(16_999));
         assert!(
@@ -957,6 +1090,100 @@ mod tests {
                 .evidence_refs
                 .iter()
                 .any(|reference| reference == "vertex-node")
+        );
+    }
+
+    #[test]
+    fn regression_positively_established_first_srgb_range_supports_definitive_index_resolution() {
+        let mut sr = node_sr();
+        sr.srgb_population_coverage = Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE.into());
+        let topology = make_topology(
+            make_vertex("node", Some(sr)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.expected_index_labels_resolved, 1);
+        assert_eq!(result.conditional_expected_labels, 0);
+        assert_eq!(result.resolutions[0].expected_label, Some(16_002));
+        assert_eq!(result.resolutions[0].reason_code, "srgb_base_plus_index");
+    }
+
+    #[test]
+    fn regression_algorithm_zero_requires_positive_observation_or_positive_advertisement_absence() {
+        // Positively observed algorithm zero remains valid even when legacy
+        // evidence has no population-coverage metadata.
+        let mut legacy = node_sr();
+        legacy.algorithm_population_coverage = None;
+        let topology = make_topology(
+            make_vertex("node", Some(legacy)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.conditional_expected_labels, 1);
+        assert_eq!(result.unresolved, 0);
+
+        // Positively established absence of the protocol advertisement is the
+        // only empty-population state that activates the RFC 8667 algorithm-zero default.
+        let mut absent = node_sr();
+        absent.algorithms.clear();
+        absent.algorithm_population_coverage =
+            Some(SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT.into());
+        let topology = make_topology(
+            make_vertex("node", Some(absent)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.conditional_expected_labels, 1);
+        assert_eq!(result.unresolved, 0);
+
+        // The pinned renderer may omit the object either because the protocol
+        // advertisement is absent or because a nonzero-only population is hidden
+        // behind the algorithm-slot-zero rendering gate. This is unproven, not defaultable.
+        let mut omitted = node_sr();
+        omitted.algorithms.clear();
+        omitted.algorithm_population_coverage =
+            Some(SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN.into());
+        let topology = make_topology(
+            make_vertex("node", Some(omitted)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.unresolved, 1);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "algorithm_applicability_unproven"
+        );
+        assert_eq!(result.resolutions[0].conditional_expected_label, None);
+
+        // A malformed or partially retained object that normalizes to an empty
+        // vector is likewise not positive advertisement absence.
+        let mut malformed = node_sr();
+        malformed.algorithms.clear();
+        malformed.algorithm_population_coverage = Some(SR_ALGORITHM_POPULATION_MALFORMED.into());
+        let topology = make_topology(
+            make_vertex("node", Some(malformed)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.unresolved, 1);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "algorithm_applicability_unproven"
         );
     }
 
@@ -1024,18 +1251,19 @@ mod tests {
         );
         let result = resolve(&topology);
         assert_eq!(
-            result.resolutions[0].expected_label,
-            Some(16_002),
-            "algorithm 0 is the default and does not require explicit SR-Algorithm evidence"
+            result.resolutions[0].reason_code, "algorithm_applicability_unproven",
+            "an empty normalized vector without positive absence/coverage evidence is not proof that the protocol SR-Algorithm advertisement was absent"
         );
+        assert_eq!(result.resolutions[0].expected_label, None);
+        assert_eq!(result.resolutions[0].conditional_expected_label, None);
 
         let mut nonzero = prefix_sid(2, "index_resolution_scope_unestablished");
         nonzero.algorithm = Some(128);
         let topology = make_topology(make_vertex("node", Some(sr)), vec![prefix(nonzero)]);
         let result = resolve(&topology);
         assert_eq!(
-            result.resolutions[0].reason_code,
-            "algorithm_not_advertised_by_node"
+            result.resolutions[0].reason_code, "algorithm_applicability_unproven",
+            "legacy/unknown coverage for an empty population cannot positively exclude a nonzero algorithm"
         );
 
         let topology = make_topology(
@@ -1087,9 +1315,10 @@ mod tests {
             .push(make_vertex("node-b", Some(node_sr())));
         let result = resolve(&topology);
         assert_eq!(result.conflicting_prefix_sid_values, 0);
+        assert_eq!(result.conflicting_prefix_sid_values, 0);
         assert_eq!(
-            result.expected_index_labels_resolved, 2,
-            "the same global index at multiple advertisers is consistent anycast evidence"
+            result.conditional_expected_labels, 2,
+            "the same global index at multiple advertisers is consistent anycast evidence; retained-range arithmetic remains conditional under pinned renderer coverage"
         );
     }
 
@@ -1203,6 +1432,7 @@ mod tests {
             algorithm: 128,
             source_label: "Flex-Algo-128".into(),
         }];
+        sr.algorithm_population_coverage = Some(SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE.into());
         let topology = make_topology(
             make_vertex("node", Some(sr)),
             vec![prefix(prefix_sid(
@@ -1251,8 +1481,11 @@ mod tests {
             "srgb_address_family_capability_unknown"
         );
 
+        let mut positive_ordering_sr = node_sr();
+        positive_ordering_sr.srgb_population_coverage =
+            Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE.into());
         let mut unicast = make_topology(
-            make_vertex("node", Some(node_sr())),
+            make_vertex("node", Some(positive_ordering_sr)),
             vec![prefix(prefix_sid(
                 2,
                 "index_resolution_scope_unestablished",
@@ -1429,6 +1662,220 @@ mod tests {
         assert_eq!(
             result.conflicting_prefix_sid_values, 0,
             "legacy/ineligible evidence is not positive proof of conflicting values"
+        );
+    }
+
+    #[test]
+    fn regression_srgb_range_identity_and_label_allocation_are_validated_independently() {
+        let cases: Vec<(SrBlockEvidence, &str)> = vec![
+            (
+                SrBlockEvidence {
+                    base: 16_000,
+                    range: 0,
+                    end_inclusive: None,
+                    ipv4_capable: Some(true),
+                    ipv6_capable: Some(false),
+                },
+                "srgb_range_malformed_or_inconsistent",
+            ),
+            (
+                SrBlockEvidence {
+                    base: 16_000,
+                    range: 1_000,
+                    end_inclusive: Some(16_998),
+                    ipv4_capable: Some(true),
+                    ipv6_capable: Some(false),
+                },
+                "srgb_range_malformed_or_inconsistent",
+            ),
+            (
+                SrBlockEvidence {
+                    base: 15,
+                    range: 10,
+                    end_inclusive: Some(24),
+                    ipv4_capable: Some(true),
+                    ipv6_capable: Some(false),
+                },
+                "srgb_base_reserved_label_allocation",
+            ),
+            (
+                SrBlockEvidence {
+                    base: MAX_MPLS_LABEL - 10,
+                    range: 20,
+                    end_inclusive: Some(MAX_MPLS_LABEL + 9),
+                    ipv4_capable: Some(true),
+                    ipv6_capable: Some(false),
+                },
+                "srgb_range_outside_mpls_label_space",
+            ),
+        ];
+        for (block, expected_reason) in cases {
+            let mut sr = node_sr();
+            sr.srgb = Some(block);
+            let topology = make_topology(
+                make_vertex("node", Some(sr)),
+                vec![prefix(prefix_sid(
+                    2,
+                    "index_resolution_scope_unestablished",
+                ))],
+            );
+            let result = resolve(&topology);
+            assert_eq!(result.resolutions[0].reason_code, expected_reason);
+            assert_eq!(result.resolutions[0].expected_label, None);
+            assert_eq!(result.resolutions[0].conditional_expected_label, None);
+        }
+    }
+
+    #[test]
+    fn regression_resolution_evidence_omissions_are_exact_unique_and_order_independent() {
+        let build = |references: &[&str], limit: usize| {
+            let mut item = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+            item.evidence_refs = references
+                .iter()
+                .map(|reference| reference.to_string())
+                .collect();
+            let mut vertex = make_vertex("node", Some(node_sr()));
+            vertex.evidence_refs.clear();
+            let topology = make_topology(vertex, vec![item]);
+            resolve_expected_sr_labels(SrLabelResolutionInput {
+                topology: &topology,
+                resource_limits: SrLabelResolutionResourceLimits {
+                    max_evidence_refs: limit,
+                    ..Default::default()
+                },
+            })
+        };
+        for references in [
+            vec!["ref-b", "ref-a", "ref-b"],
+            vec!["ref-a", "ref-b", "ref-b"],
+        ] {
+            let result = build(&references, 1);
+            assert_eq!(
+                result.resolutions[0].evidence_refs,
+                vec!["ref-a".to_string()]
+            );
+            assert_eq!(
+                result.resolutions[0].evidence_refs_omitted, 1,
+                "duplicate references never inflate the exact unique omission count"
+            );
+        }
+        let zero = build(&["ref-b", "ref-a", "ref-b"], 0);
+        assert!(zero.resolutions[0].evidence_refs.is_empty());
+        assert_eq!(zero.resolutions[0].evidence_refs_omitted, 2);
+    }
+
+    #[test]
+    fn regression_conflict_detail_omissions_are_exact_unique_and_canonical_under_permutation() {
+        let build = |reverse: bool| {
+            let mut prefixes = Vec::new();
+            for index in 0..17u64 {
+                let repetitions = if index == 16 { 3 } else { 1 };
+                for _ in 0..repetitions {
+                    let mut item = prefix(prefix_sid(
+                        index + 2,
+                        "index_resolution_scope_unestablished",
+                    ));
+                    item.advertiser_vertex_id = format!("node-{index:02}");
+                    item.evidence_refs = vec![format!("conflict-ref-{index:02}")];
+                    prefixes.push(item);
+                }
+            }
+            if reverse {
+                prefixes.reverse();
+            }
+            let topology = make_topology(make_vertex("node-00", Some(node_sr())), prefixes);
+            resolve(&topology)
+        };
+        let forward = build(false);
+        let reversed = build(true);
+        assert_eq!(forward.conflicting_prefix_sid_values, 19);
+        assert_eq!(reversed.conflicting_prefix_sid_values, 19);
+        let first = &forward.resolutions[0];
+        let reversed_first = &reversed.resolutions[0];
+        assert_eq!(first.conflicting_values.len(), MAX_SR_CONFLICT_VALUES);
+        assert_eq!(first.conflicting_values, reversed_first.conflicting_values);
+        assert_eq!(
+            first.conflicting_advertiser_vertex_ids,
+            reversed_first.conflicting_advertiser_vertex_ids
+        );
+        assert_eq!(
+            first.conflict_evidence_refs,
+            reversed_first.conflict_evidence_refs
+        );
+        assert_eq!(first.conflict_detail_omissions, 19);
+        assert_eq!(
+            first.conflict_detail_omissions, reversed_first.conflict_detail_omissions,
+            "canonical bounded detail populations and exact unique omission counts are input-order independent"
+        );
+    }
+
+    #[test]
+    fn regression_identical_candidate_sort_keys_remain_order_independent_across_eligibility_evidence()
+     {
+        let build = |reverse: bool| {
+            let eligible = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+            let mut legacy = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+            legacy.segment_routing.as_mut().unwrap().prefix_sids[0].resolution_eligibility =
+                "not_resolution_eligible_legacy_parser_revision".into();
+            let prefixes = if reverse {
+                vec![legacy, eligible]
+            } else {
+                vec![eligible, legacy]
+            };
+            resolve(&make_topology(
+                make_vertex("node", Some(node_sr())),
+                prefixes,
+            ))
+        };
+        let forward = build(false);
+        let reversed = build(true);
+        let statuses: Vec<(&str, &str)> = forward
+            .resolutions
+            .iter()
+            .map(|resolution| {
+                (
+                    resolution.resolution_status.as_str(),
+                    resolution.reason_code.as_str(),
+                )
+            })
+            .collect();
+        let reversed_statuses: Vec<(&str, &str)> = reversed
+            .resolutions
+            .iter()
+            .map(|resolution| {
+                (
+                    resolution.resolution_status.as_str(),
+                    resolution.reason_code.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(statuses, reversed_statuses);
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses.iter().any(|status| status.0 == "unresolved"));
+        assert!(
+            statuses
+                .iter()
+                .any(|status| status.0 == "not_resolution_eligible")
+        );
+    }
+
+    #[test]
+    fn regression_conflict_completeness_is_limited_by_partial_topology_input() {
+        let mut first = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        first.advertiser_vertex_id = "node-a".into();
+        let mut second = prefix(prefix_sid(3, "index_resolution_scope_unestablished"));
+        second.advertiser_vertex_id = "node-b".into();
+        let mut topology =
+            make_topology(make_vertex("node-a", Some(node_sr())), vec![first, second]);
+        topology
+            .vertices
+            .push(make_vertex("node-b", Some(node_sr())));
+        topology.omitted_prefixes = 1;
+        let result = resolve(&topology);
+        assert_eq!(
+            result.resolutions[0].conflict_determination_complete,
+            Some(false),
+            "an omitted/provisional topology cannot prove absence of additional competing advertisements"
         );
     }
 

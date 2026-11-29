@@ -1696,12 +1696,17 @@ async fn authorized_query_exposes_typed_isis_te_and_sr_evidence_in_entries_and_t
         "expected_sr_labels_from_igp_advertised_sid_and_srgb_evidence_not_configured_accepted_lfib_or_forwarding"
     );
     assert_eq!(resolution["prefix_sid_advertisements"], 1);
-    assert_eq!(resolution["expected_index_labels_resolved"], 1);
+    assert_eq!(resolution["expected_index_labels_resolved"], 0);
+    assert_eq!(resolution["conditional_expected_labels"], 1);
     assert_eq!(
         resolution["resolutions"][0]["resolution_status"],
-        "expected_label_resolved_from_advertised_srgb"
+        "conditional_expected_label_from_retained_srgb"
     );
-    assert_eq!(resolution["resolutions"][0]["expected_label"], 16002);
+    assert_eq!(
+        resolution["resolutions"][0]["conditional_expected_label"], 16002,
+        "the pinned FRR renderer retains one valid SRGB but does not prove that no prior malformed/unsupported range was skipped"
+    );
+    assert!(resolution["resolutions"][0].get("expected_label").is_none());
     assert_eq!(resolution["resolutions"][0]["srgb_base"], 16000);
     let sr_evidence_refs = resolution["resolutions"][0]["evidence_refs"]
         .as_array()

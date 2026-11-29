@@ -442,11 +442,14 @@ fn validate_sr_block(block: &crate::igp::SrBlockEvidence) -> Result<()> {
         .base
         .checked_add(block.range)
         .and_then(|end_exclusive| end_exclusive.checked_sub(1));
-    if block.range == 0
-        || end != block.end_inclusive
-        || end.is_none_or(|end| end > crate::igp::MAX_MPLS_LABEL)
-    {
-        bail!("IGP SR block range/end identity is malformed or outside the MPLS label space")
+    if block.range == 0 || end != block.end_inclusive {
+        bail!("IGP SR block range/end identity is malformed or inconsistent")
+    }
+    if end.is_none_or(|end| end > crate::igp::MAX_MPLS_LABEL) {
+        bail!("IGP SR block range exceeds the MPLS label-field encoding space")
+    }
+    if block.base < crate::igp::MIN_UNRESERVED_MPLS_LABEL {
+        bail!("IGP SR block base uses a reserved MPLS label allocation")
     }
     Ok(())
 }
@@ -481,6 +484,18 @@ fn validate_segment_routing(
     }
     if segment_routing.algorithms.len() > crate::igp::MAX_TYPED_SR_ALGORITHMS_PER_NODE {
         bail!("IGP SR algorithm population exceeds typed retention boundary")
+    }
+    for coverage in [
+        &segment_routing.algorithm_population_coverage,
+        &segment_routing.srgb_population_coverage,
+        &segment_routing.srlb_population_coverage,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if coverage.len() > 256 || coverage.chars().any(|c| c.is_control()) {
+            bail!("IGP SR population coverage metadata is malformed")
+        }
     }
     for algorithm in &segment_routing.algorithms {
         if algorithm.source_label.len() > 128

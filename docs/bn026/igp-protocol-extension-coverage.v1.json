@@ -1117,11 +1117,11 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "FRR segmentRoutingGb rendering typed where exposed",
-          "normalization_support": "single advertised SRGB block normalized with checked base/range/end arithmetic",
-          "semantic_interpretation": "label-space applicability bits preserved; overflow/out-of-label-space ranges rejected with diagnostics",
-          "analytical_support": "bounded expected Prefix-SID index-to-label resolution uses applicable retained SRGB evidence with checked arithmetic and explicit address-family applicability; multi-range ordering remains an explicit normalization limitation rather than continuous-block inference",
+          "normalization_support": "single retained SRGB block normalized with checked base/range/end consistency, zero-length rejection, reserved-label allocation rejection and label-field bounds",
+          "semantic_interpretation": "label-space applicability bits preserved; the pinned decoder/retained block does not prove that no prior malformed or unsupported range was skipped",
+          "analytical_support": "bounded Prefix-SID index arithmetic is positive only when first-advertised-range ordering is positively established; pinned single-retained-range evidence otherwise yields explicitly qualified conditional arithmetic or unresolved evidence, never continuous-block or complete-population inference",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified",
-          "notes": "The pinned FRR rendering exposes one block object. Indices outside the retained range are unresolved additional-range evidence when unrendered ranges may exist, not definitive global out-of-range proof; no multi-range SRGB inference is made."
+          "notes": "The pinned FRR rendering exposes one block object. FRR retains the first locally valid range and skips later ranges; hidden prior malformed/unsupported ranges make ordering unproven. Indices outside the retained range remain unresolved because additional unrendered ranges may exist. Reserved MPLS labels are invalid allocation bases even though representable in the label field."
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1210,7 +1210,7 @@
           "raw_evidence_availability": "FRR Prefix-SID sub-TLV rendering typed where exposed",
           "normalization_support": "prefix SID label/index, algorithm and flags normalized with bounded retention",
           "semantic_interpretation": "explicit label, SRGB index and contradictory dual-form advertisements distinguished; unknown flags/algorithm numeric evidence retained",
-          "analytical_support": "explicit advertised labels are reported as raw advertisement representations, while consistent global indices are resolved to advertiser-local expected MPLS labels only through bounded SRGB/algorithm/scope evidence; conflicts retain bounded competing provenance and no configured/installed/LFIB state is implied",
+          "analytical_support": "explicit advertised labels are reported strictly as raw advertisement representations; consistent global indices produce positive advertiser-local expected MPLS labels only when typed algorithm applicability and first-advertised SRGB ordering are positively established, otherwise conditional arithmetic or explicit unresolved states are returned; conflicts retain canonical bounded competing provenance and no configured/installed/LFIB state is implied",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified",
           "notes": "Consistent equal indices across advertisers are anycast-compatible evidence but do not prove intentional anycast configuration. Different advertiser SRGB bases may legitimately produce different expected local labels."
         },
@@ -1344,11 +1344,11 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "FRR algorithm, MSD and SID flag rendering typed where exposed",
-          "normalization_support": "algorithm labels, untyped node MSD and known/unknown SID flags normalized with bounds",
+          "normalization_support": "algorithm labels, additive algorithm-population coverage, untyped node MSD and known/unknown SID flags normalized with bounds",
           "semantic_interpretation": "advertised algorithms remain distinct from configured/effective/selected algorithms and Flex-Algo definitions; MSD type limitation explicit",
-          "analytical_support": "SR label resolution applies RFC 8667 algorithm eligibility conservatively: algorithm 0 is default only when no positive algorithm population is composed, nonzero algorithms require positive advertisement, and malformed/partial renderer limitations remain explicit",
+          "analytical_support": "SR label resolution applies RFC 8667 algorithm eligibility conservatively: positively observed algorithms are honored, algorithm 0 defaults only on positively established advertisement absence, positively complete nonzero-only populations exclude algorithm 0, and renderer-omitted/malformed/partial populations leave applicability unproven",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified",
-          "notes": "Advertisement of an algorithm does not establish use by a prefix, path or forwarding entry. The pinned renderer cannot always distinguish an absent algorithm advertisement from malformed or omitted rendering."
+          "notes": "Advertisement of an algorithm does not establish use by a prefix, path or forwarding entry. Pinned FRR 10.6.1 renders segmentRoutingAlgorithm only when algorithm slot zero is set, so an omitted object cannot distinguish protocol absence from a hidden nonzero-only population."
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -2080,7 +2080,7 @@
           "raw_evidence_availability": "uses normalized logical topology and TE evidence already acquired from the pinned FRR rendering; no separate CSPF acquisition source required",
           "normalization_support": "consumes existing bounded normalized scoped logical topology/TE evidence; no new wire/parser claim",
           "semantic_interpretation": "explicit IGP/TE/average-delay metric selection, exact-priority bandwidth, three-state affinity evidence and strictly per-link advertised-delay threshold semantics implemented; unknown evidence never becomes zero cost, infinite bandwidth, clear affinity or zero delay",
-          "analytical_support": "bounded logical CSPF candidate implemented over the shared SPF engine with endpoint validation, preprocessing/evaluation budgets, deterministic explanations, nested SPF status preservation and explicit unknown-evidence policy; synthetic-control validation only",
+          "analytical_support": "bounded logical CSPF candidate implemented over the shared SPF engine with endpoint validation, preprocessing/evaluation budgets, deterministic explanations, nested SPF distance/input qualification and explicit unknown-evidence policy; path optimality distinguishes definitive complete-input optimality, constrained-subgraph/provisional optimality, partial enumeration, resource exhaustion and no-path states; synthetic-control validation only",
           "operational_qualification": "unqualified synthetic-control analytical candidate"
         },
         "sr_linux": {

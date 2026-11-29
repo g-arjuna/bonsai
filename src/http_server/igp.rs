@@ -530,6 +530,16 @@ pub(super) async fn query(
             "routing scope does not authorize IGP evidence for this canonical device",
         ));
     }
+    // Admit CPU-bound CSPF/SR analytical requests before loading and preparing
+    // potentially large retained evidence. Authentication, authorization and
+    // inexpensive selector validation have completed at this point.
+    let analysis_permit = if params.include_topology
+        && (params.include_sr_label_resolution || cspf_requested(&params))
+    {
+        Some(try_acquire_analysis_permit()?)
+    } else {
+        None
+    };
     let identity = crate::enrichment::igp::IgpEvidenceIdentity::query(
         &target,
         crate::enrichment::igp::IGP_FRR_ACQUISITION_PROFILE,
@@ -782,13 +792,6 @@ pub(super) async fn query(
             let spf_source = params.spf_source_vertex_id.clone();
             let spf_destination = params.spf_destination_vertex_id.clone();
             let analysis_mode_for_topology = analysis_mode.clone();
-            let cspf_sr_analysis_requested =
-                cspf_selection.is_some() || include_sr_label_resolution;
-            let analysis_permit = if cspf_sr_analysis_requested {
-                Some(try_acquire_analysis_permit()?)
-            } else {
-                None
-            };
             let (derived_topology_json, derived_spf_json, derived_cspf_json, derived_sr_json) =
                 tokio::task::spawn_blocking(move || {
                     // Keep the owned permit inside the blocking task. A dropped
