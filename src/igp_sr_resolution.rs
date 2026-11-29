@@ -24,11 +24,49 @@ fn prefix_sid_conflict_key(
 }
 
 pub const MAX_SR_LABEL_RESOLUTION_EVALUATIONS: usize = 20_000;
+pub const MAX_SR_LABEL_RESOLUTION_PREPROCESSING_CANDIDATES: usize = 100_000;
 pub const MAX_SR_LABEL_RESOLUTION_RESULTS: usize = 4096;
 pub const MAX_SR_LABEL_RESOLUTION_EVIDENCE_REFS: usize = 64;
+pub const MAX_SR_CONFLICT_VALUES: usize = 8;
+pub const MAX_SR_CONFLICT_ADVERTISERS: usize = 8;
+pub const MAX_SR_CONFLICT_EVIDENCE_REFS: usize = 16;
+
+#[derive(Clone, Debug, Default)]
+struct PrefixSidConflictObservations {
+    values: BTreeSet<u64>,
+    advertisers: BTreeSet<String>,
+    evidence_refs: BTreeSet<String>,
+    observations: usize,
+    insufficient_resolution_evidence_observations: usize,
+    values_omitted: usize,
+    advertisers_omitted: usize,
+    evidence_refs_omitted: usize,
+}
+
+fn insert_bounded_unique<T: Ord + Clone>(
+    set: &mut BTreeSet<T>,
+    value: &T,
+    limit: usize,
+    omitted: &mut usize,
+) {
+    if set.contains(value) {
+        return;
+    }
+    if set.len() >= limit {
+        *omitted += 1;
+    } else {
+        set.insert(value.clone());
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SrLabelResolutionResourceLimits {
+    /// Maximum candidate population admitted to deterministic sorting and
+    /// conflict-index preprocessing. If the input exceeds this bound no
+    /// candidate is resolved: unexamined advertisements could contain
+    /// contradictory evidence, so partial conflict detection must not be
+    /// treated as conflict-free.
+    pub max_preprocessing_candidates: usize,
     pub max_evaluations: usize,
     pub max_results: usize,
     pub max_evidence_refs: usize,
@@ -37,6 +75,7 @@ pub struct SrLabelResolutionResourceLimits {
 impl Default for SrLabelResolutionResourceLimits {
     fn default() -> Self {
         Self {
+            max_preprocessing_candidates: MAX_SR_LABEL_RESOLUTION_PREPROCESSING_CANDIDATES,
             max_evaluations: MAX_SR_LABEL_RESOLUTION_EVALUATIONS,
             max_results: MAX_SR_LABEL_RESOLUTION_RESULTS,
             max_evidence_refs: MAX_SR_LABEL_RESOLUTION_EVIDENCE_REFS,
@@ -47,6 +86,9 @@ impl Default for SrLabelResolutionResourceLimits {
 impl SrLabelResolutionResourceLimits {
     fn clamped(self) -> Self {
         Self {
+            max_preprocessing_candidates: self
+                .max_preprocessing_candidates
+                .min(MAX_SR_LABEL_RESOLUTION_PREPROCESSING_CANDIDATES),
             max_evaluations: self
                 .max_evaluations
                 .min(MAX_SR_LABEL_RESOLUTION_EVALUATIONS),
@@ -72,6 +114,21 @@ pub struct ExpectedSrLabelResolution {
     pub sid_semantics: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub algorithm: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_values: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_advertiser_vertex_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_evidence_refs: Vec<String>,
+    pub conflict_observations: usize,
+    pub conflict_insufficient_resolution_evidence_observations: usize,
+    pub conflict_detail_omissions: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_determination_complete: Option<bool>,
     pub resolution_status: String,
     pub reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,7 +142,14 @@ pub struct ExpectedSrLabelResolution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srgb_end_inclusive: Option<u64>,
     pub evidence_refs: Vec<String>,
+    /// Unique references omitted by this resolution output's own bound.
     pub evidence_refs_omitted: usize,
+    /// Omissions already recorded when the attachment vertex was composed.
+    /// These are exact upstream omission events, but cannot be combined with
+    /// resolution-level omissions as exact unique-reference totals when the
+    /// omitted identities are unavailable.
+    pub upstream_evidence_refs_omitted: usize,
+    pub evidence_reference_completeness: String,
     pub detail: String,
 }
 
@@ -95,8 +159,16 @@ pub struct SrLabelResolutionResult {
     pub topology_construction_eligibility: String,
     pub topology_omitted_prefixes: usize,
     pub prefixes_in_topology: usize,
+    /// Exact candidate count when `prefix_sid_advertisements_count_complete` is
+    /// true; otherwise a lower bound establishing that the preprocessing bound
+    /// was exceeded.
     pub prefix_sid_advertisements: usize,
+    pub prefix_sid_advertisements_count_complete: bool,
     pub prefix_sids_evaluated: usize,
+    /// Lower bound when preprocessing was abandoned before the complete input
+    /// population could be counted.
+    pub prefix_sids_omitted_by_preprocessing_bound: usize,
+    pub preprocessing_bound_exhausted: bool,
     pub prefix_sids_omitted_by_evaluation_bound: usize,
     pub explicit_advertised_labels: usize,
     pub expected_index_labels_resolved: usize,
@@ -124,6 +196,9 @@ fn bounded_evidence_refs(
             .into_iter()
             .flatten(),
     ) {
+        if refs.contains(reference) {
+            continue;
+        }
         if refs.len() >= limit {
             omitted += 1;
         } else {
@@ -147,6 +222,15 @@ fn base_resolution(
         sid: sid.value,
         sid_semantics: sid.sid_semantics.clone(),
         algorithm: sid.algorithm,
+        address_family: prefix.address_family.clone(),
+        topology_id: prefix.topology_id.clone(),
+        conflicting_values: Vec::new(),
+        conflicting_advertiser_vertex_ids: Vec::new(),
+        conflict_evidence_refs: Vec::new(),
+        conflict_observations: 0,
+        conflict_insufficient_resolution_evidence_observations: 0,
+        conflict_detail_omissions: 0,
+        conflict_determination_complete: None,
         resolution_status: "unevaluated".into(),
         reason_code: "unevaluated".into(),
         expected_label: None,
@@ -155,6 +239,18 @@ fn base_resolution(
         srgb_end_inclusive: None,
         evidence_refs,
         evidence_refs_omitted,
+        upstream_evidence_refs_omitted: vertex
+            .map(|vertex| vertex.evidence_refs_omitted)
+            .unwrap_or(0),
+        evidence_reference_completeness: if vertex
+            .map(|vertex| vertex.evidence_refs_omitted)
+            .unwrap_or(0)
+            > 0
+        {
+            "limited_upstream_omitted_reference_identities_unavailable".into()
+        } else {
+            "exact_unique_retained_and_resolution_omission_counts".into()
+        },
         detail: String::new(),
     }
 }
@@ -163,7 +259,7 @@ fn resolve_prefix_sid(
     prefix: &LogicalTopologyPrefix,
     sid: &crate::igp::SrPrefixSidEvidence,
     vertices: &BTreeMap<&str, &LogicalTopologyVertex>,
-    conflicted_keys: &BTreeSet<PrefixSidConflictKey>,
+    conflicted_keys: &BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations>,
     evidence_limit: usize,
 ) -> ExpectedSrLabelResolution {
     let vertex = vertices.get(prefix.advertiser_vertex_id.as_str()).copied();
@@ -177,7 +273,25 @@ fn resolve_prefix_sid(
         );
         return result;
     }
+    if sid.representation_flag_consistency != "representation_consistent_with_flags" {
+        result.resolution_status = "not_resolution_eligible".into();
+        result.reason_code = "sid_representation_flags_inconsistent".into();
+        result.detail = format!(
+            "Prefix-SID representation/flag evidence is {}",
+            sid.representation_flag_consistency
+        );
+        return result;
+    }
     if sid.sid_semantics == "mpls_label" {
+        if sid.value > MAX_MPLS_LABEL {
+            result.resolution_status = "unresolved".into();
+            result.reason_code = "explicit_label_outside_mpls_label_space".into();
+            result.detail = format!(
+                "explicit advertised label {} exceeds the MPLS label-space maximum {}",
+                sid.value, MAX_MPLS_LABEL
+            );
+            return result;
+        }
         result.resolution_status = "explicit_advertised_mpls_label".into();
         result.reason_code = "label_explicitly_advertised".into();
         result.expected_label = Some(sid.value);
@@ -197,12 +311,30 @@ fn resolve_prefix_sid(
         );
         return result;
     }
-    if conflicted_keys.contains(&prefix_sid_conflict_key(prefix, sid)) {
+    if let Some(conflict) = conflicted_keys.get(&prefix_sid_conflict_key(prefix, sid)) {
+        result.conflicting_values = conflict.values.iter().copied().collect();
+        result.conflicting_advertiser_vertex_ids = conflict.advertisers.iter().cloned().collect();
+        result.conflict_evidence_refs = conflict.evidence_refs.iter().cloned().collect();
+        result.conflict_observations = conflict.observations;
+        result.conflict_insufficient_resolution_evidence_observations =
+            conflict.insufficient_resolution_evidence_observations;
+        result.conflict_detail_omissions = conflict
+            .values_omitted
+            .saturating_add(conflict.advertisers_omitted)
+            .saturating_add(conflict.evidence_refs_omitted);
+        result.conflict_determination_complete = Some(true);
         result.resolution_status = "unresolved".into();
-        result.reason_code = "prefix_sid_value_conflict".into();
-        result.detail =
-            "distinct Prefix-SID index values are advertised for the same prefix, topology and algorithm; anycast consistency cannot be established"
-                .into();
+        if conflict.values.len() > 1 {
+            result.reason_code = "prefix_sid_value_conflict".into();
+            result.detail =
+                "distinct resolution-eligible Prefix-SID index values are advertised for the same prefix, topology and algorithm; anycast consistency cannot be established"
+                    .into();
+        } else {
+            result.reason_code = "prefix_sid_conflict_evidence_insufficient".into();
+            result.detail =
+                "competing Prefix-SID evidence exists but is malformed, legacy, contradictory or otherwise ineligible; it is neither positive conflict evidence nor safely discardable consistency evidence"
+                    .into();
+        }
         return result;
     }
     let Some(vertex) = vertex else {
@@ -248,20 +380,28 @@ fn resolve_prefix_sid(
         result.detail = "the Prefix-SID has no valid typed algorithm".into();
         return result;
     };
-    // RFC 8667 permits algorithm 0 as the default SPF algorithm without an
-    // explicit SR-Algorithm advertisement. Nonzero algorithms must be
-    // positively advertised by the same node; otherwise the Prefix-SID is ignored.
-    if algorithm != 0
-        && !node_sr
-            .algorithms
-            .iter()
-            .any(|candidate| candidate.algorithm == algorithm)
-    {
+    // RFC 8667 algorithm 0 defaulting applies when the SR-Algorithm
+    // advertisement is absent. A positively advertised population that omits
+    // algorithm 0 does not support algorithm 0. The pinned renderer cannot
+    // distinguish an absent advertisement from a malformed/omitted empty
+    // population; that normalization limitation is explicit in the evidence
+    // contract rather than being turned into positive protocol proof.
+    let algorithm_population_advertised = !node_sr.algorithms.is_empty();
+    let algorithm_supported = node_sr
+        .algorithms
+        .iter()
+        .any(|candidate| candidate.algorithm == algorithm)
+        || (algorithm == 0 && !algorithm_population_advertised);
+    if !algorithm_supported {
         result.resolution_status = "unresolved".into();
         result.reason_code = "algorithm_not_advertised_by_node".into();
-        result.detail = format!(
-            "the advertiser does not have compatible composed evidence for nonzero algorithm {algorithm}"
-        );
+        result.detail = if algorithm == 0 {
+            "the advertiser has a positive SR-Algorithm population that does not include default algorithm 0".into()
+        } else {
+            format!(
+                "the advertiser does not have compatible composed evidence for nonzero algorithm {algorithm}"
+            )
+        };
         return result;
     }
     let Some(end_inclusive) = srgb.end_inclusive else {
@@ -273,19 +413,68 @@ fn resolve_prefix_sid(
     };
     result.srgb_base = Some(srgb.base);
     result.srgb_end_inclusive = Some(end_inclusive);
+    let family_capability = match prefix.address_family.as_deref() {
+        Some("ipv4") => srgb.ipv4_capable,
+        Some("ipv6") => srgb.ipv6_capable,
+        _ => None,
+    };
+    match (prefix.address_family.as_deref(), family_capability) {
+        (Some("ipv4" | "ipv6"), Some(true)) => {}
+        (Some(family), Some(false)) => {
+            result.resolution_status = "unresolved".into();
+            result.reason_code = "srgb_address_family_positively_incompatible".into();
+            result.detail = format!(
+                "the composed SRGB is positively not advertised as capable for address family {family}"
+            );
+            return result;
+        }
+        _ => {
+            result.resolution_status = "unresolved".into();
+            result.reason_code = "srgb_address_family_capability_unknown".into();
+            result.detail =
+                "SRGB address-family applicability is absent, unknown or outside the supported typed scope"
+                    .into();
+            return result;
+        }
+    }
     let Some(expected) = srgb.base.checked_add(sid.value) else {
         result.resolution_status = "unresolved".into();
         result.reason_code = "srgb_index_arithmetic_overflow".into();
         result.detail = "SRGB base plus Prefix-SID index overflowed u64".into();
         return result;
     };
-    if expected > end_inclusive || expected > MAX_MPLS_LABEL {
+    if expected > MAX_MPLS_LABEL {
         result.resolution_status = "unresolved".into();
-        result.reason_code = "srgb_index_outside_advertised_range".into();
+        result.reason_code = "srgb_index_arithmetic_outside_mpls_label_space".into();
         result.detail = format!(
-            "index {} arithmetic produces {expected}, outside the advertised SRGB end {end_inclusive} or MPLS label space",
+            "index {} arithmetic produces {expected}, outside the MPLS label space",
             sid.value
         );
+        return result;
+    }
+    if expected > end_inclusive {
+        let additional_ranges_unknown = node_sr
+            .srgb_population_coverage
+            .as_deref()
+            .is_some_and(|coverage| coverage.contains("additional_ranges_unknown"));
+        result.resolution_status = "unresolved".into();
+        result.reason_code = if additional_ranges_unknown {
+            "srgb_index_outside_retained_range_additional_ranges_unknown"
+        } else {
+            "srgb_index_outside_advertised_range"
+        }
+        .into();
+        result.detail = if additional_ranges_unknown {
+            format!(
+                "index {} arithmetic produces {expected}, outside the retained SRGB end {end_inclusive}; additional unrendered ranges may exist, so this is unresolved rather than definitive global out-of-range evidence",
+                sid.value
+            )
+        } else {
+            format!(
+                "index {} arithmetic produces {expected}, outside the advertised SRGB end {end_inclusive}",
+                sid.value
+            )
+        };
         return result;
     }
     result.expected_label = Some(expected);
@@ -308,17 +497,50 @@ fn resolve_prefix_sid(
 pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelResolutionResult {
     let limits = input.resource_limits.clamped();
     let topology = input.topology;
-    let total_candidates: usize = topology
-        .prefixes
-        .iter()
-        .map(|prefix| {
-            prefix
-                .segment_routing
-                .as_ref()
-                .map(|sr| sr.prefix_sids.len())
-                .unwrap_or(0)
-        })
-        .sum();
+    let mut total_candidates = 0usize;
+    let mut candidate_count_complete = true;
+    'candidate_count: for prefix in &topology.prefixes {
+        let Some(segment_routing) = prefix.segment_routing.as_ref() else {
+            continue;
+        };
+        for _sid in &segment_routing.prefix_sids {
+            total_candidates += 1;
+            if total_candidates > limits.max_preprocessing_candidates {
+                candidate_count_complete = false;
+                break 'candidate_count;
+            }
+        }
+    }
+    if !candidate_count_complete {
+        return SrLabelResolutionResult {
+            calculation_status: "sr_label_resolution_preprocessing_resource_bound_exhausted".into(),
+            topology_construction_eligibility: topology.construction_eligibility.clone(),
+            topology_omitted_prefixes: topology.omitted_prefixes,
+            prefixes_in_topology: topology.prefixes.len(),
+            prefix_sid_advertisements: total_candidates,
+            prefix_sid_advertisements_count_complete: false,
+            prefix_sids_evaluated: 0,
+            prefix_sids_omitted_by_preprocessing_bound: total_candidates,
+            preprocessing_bound_exhausted: true,
+            prefix_sids_omitted_by_evaluation_bound: 0,
+            explicit_advertised_labels: 0,
+            expected_index_labels_resolved: 0,
+            conflicting_prefix_sid_values: 0,
+            unresolved: 0,
+            not_resolution_eligible: 0,
+            results_returned: 0,
+            results_omitted: 0,
+            evaluation_bound_exhausted: false,
+            resolutions: Vec::new(),
+            evidence_boundary:
+                "expected_sr_labels_from_igp_advertised_sid_and_srgb_evidence_not_configured_accepted_lfib_or_forwarding"
+                    .into(),
+            warnings: vec![format!(
+                "candidate count lower bound {total_candidates} exceeds preprocessing bound {}; no partial conflict-free resolution is claimed",
+                limits.max_preprocessing_candidates
+            )],
+        };
+    }
     let mut unique_vertex_ids = BTreeSet::new();
     let mut duplicate_vertex_ids = BTreeSet::new();
     for vertex in &topology.vertices {
@@ -333,7 +555,10 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             topology_omitted_prefixes: topology.omitted_prefixes,
             prefixes_in_topology: topology.prefixes.len(),
             prefix_sid_advertisements: total_candidates,
+            prefix_sid_advertisements_count_complete: true,
             prefix_sids_evaluated: 0,
+            prefix_sids_omitted_by_preprocessing_bound: 0,
+            preprocessing_bound_exhausted: false,
             prefix_sids_omitted_by_evaluation_bound: 0,
             explicit_advertised_labels: 0,
             expected_index_labels_resolved: 0,
@@ -358,7 +583,8 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
         .iter()
         .map(|vertex| (vertex.id.as_str(), vertex))
         .collect();
-    let mut values_by_key: BTreeMap<PrefixSidConflictKey, BTreeSet<u64>> = BTreeMap::new();
+    let mut observations_by_key: BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations> =
+        BTreeMap::new();
     for prefix in &topology.prefixes {
         let Some(segment_routing) = prefix.segment_routing.as_ref() else {
             continue;
@@ -367,17 +593,49 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
             if sid.sid_semantics == "index_resolution_scope_unestablished"
                 && sid.flags.local != Some(true)
             {
-                values_by_key
+                let observations = observations_by_key
                     .entry(prefix_sid_conflict_key(prefix, sid))
-                    .or_default()
-                    .insert(sid.value);
+                    .or_default();
+                observations.observations += 1;
+                let positive_resolution_evidence = sid.resolution_eligibility
+                    == "eligible_for_later_resolution_advertisement_only"
+                    && sid.representation_flag_consistency
+                        == "representation_consistent_with_flags";
+                if positive_resolution_evidence {
+                    insert_bounded_unique(
+                        &mut observations.values,
+                        &sid.value,
+                        MAX_SR_CONFLICT_VALUES,
+                        &mut observations.values_omitted,
+                    );
+                } else {
+                    observations.insufficient_resolution_evidence_observations += 1;
+                }
+                insert_bounded_unique(
+                    &mut observations.advertisers,
+                    &prefix.advertiser_vertex_id,
+                    MAX_SR_CONFLICT_ADVERTISERS,
+                    &mut observations.advertisers_omitted,
+                );
+                for reference in &prefix.evidence_refs {
+                    insert_bounded_unique(
+                        &mut observations.evidence_refs,
+                        reference,
+                        MAX_SR_CONFLICT_EVIDENCE_REFS,
+                        &mut observations.evidence_refs_omitted,
+                    );
+                }
             }
         }
     }
-    let conflicted_keys: BTreeSet<PrefixSidConflictKey> = values_by_key
-        .into_iter()
-        .filter_map(|(key, values)| (values.len() > 1).then_some(key))
-        .collect();
+    let conflicted_keys: BTreeMap<PrefixSidConflictKey, PrefixSidConflictObservations> =
+        observations_by_key
+            .into_iter()
+            .filter(|(_key, observations)| {
+                observations.values.len() > 1
+                    || observations.insufficient_resolution_evidence_observations > 0
+            })
+            .collect();
     let mut ordered: Vec<(&LogicalTopologyPrefix, &crate::igp::SrPrefixSidEvidence)> = topology
         .prefixes
         .iter()
@@ -480,6 +738,10 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
         "sr_label_resolution_partial_input_topology"
     } else if unresolved > 0 {
         "sr_label_resolution_complete_with_unresolved_evidence"
+    } else if not_eligible > 0 {
+        "sr_label_resolution_complete_with_ineligible_evidence"
+    } else if total_candidates == 0 {
+        "sr_label_resolution_no_prefix_sid_observations"
     } else {
         "sr_label_resolution_evaluation_complete"
     };
@@ -489,7 +751,10 @@ pub fn resolve_expected_sr_labels(input: SrLabelResolutionInput<'_>) -> SrLabelR
         topology_omitted_prefixes: topology.omitted_prefixes,
         prefixes_in_topology: topology.prefixes.len(),
         prefix_sid_advertisements: total_candidates,
+        prefix_sid_advertisements_count_complete: true,
         prefix_sids_evaluated: evaluated,
+        prefix_sids_omitted_by_preprocessing_bound: 0,
+        preprocessing_bound_exhausted: false,
         prefix_sids_omitted_by_evaluation_bound: omitted_by_bound,
         explicit_advertised_labels: explicit,
         expected_index_labels_resolved: resolved,
@@ -772,7 +1037,7 @@ mod tests {
         let result = resolve(&topology);
         assert_eq!(
             result.resolutions[0].reason_code,
-            "srgb_index_outside_advertised_range"
+            "srgb_index_outside_retained_range_additional_ranges_unknown"
         );
         assert_eq!(result.resolutions[0].expected_label, None);
     }
@@ -881,5 +1146,310 @@ mod tests {
             result.calculation_status,
             "sr_label_resolution_partial_resource_bound"
         );
+    }
+
+    #[test]
+    fn regression_duplicate_evidence_reference_at_bound_is_not_an_omission() {
+        let mut shared = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        shared.evidence_refs = vec!["shared-lsp".into()];
+        let mut vertex = make_vertex("node", Some(node_sr()));
+        vertex.evidence_refs = vec!["shared-lsp".into()];
+        let topology = make_topology(vertex, vec![shared]);
+        let result = resolve_expected_sr_labels(SrLabelResolutionInput {
+            topology: &topology,
+            resource_limits: SrLabelResolutionResourceLimits {
+                max_evidence_refs: 1,
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            result.resolutions[0].evidence_refs,
+            vec!["shared-lsp".to_string()]
+        );
+        assert_eq!(
+            result.resolutions[0].evidence_refs_omitted, 0,
+            "a duplicate reference already retained in the bounded set is deduplicated, not omitted"
+        );
+    }
+
+    #[test]
+    fn regression_ineligible_evidence_is_distinct_from_all_evidence_resolved() {
+        let mut sid = prefix_sid(2, "index_resolution_scope_unestablished");
+        sid.resolution_eligibility = "not_resolution_eligible_legacy_parser_revision".into();
+        let topology = make_topology(make_vertex("node", Some(node_sr())), vec![prefix(sid)]);
+        let result = resolve(&topology);
+        assert_eq!(result.not_resolution_eligible, 1);
+        assert_eq!(
+            result.calculation_status, "sr_label_resolution_complete_with_ineligible_evidence",
+            "successful iteration over a wholly ineligible population is not successful resolution of that evidence"
+        );
+    }
+
+    #[test]
+    fn regression_positive_algorithm_population_omitting_zero_does_not_default_to_zero() {
+        let mut sr = node_sr();
+        sr.algorithms = vec![SrAlgorithmEvidence {
+            algorithm: 128,
+            source_label: "Flex-Algo-128".into(),
+        }];
+        let topology = make_topology(
+            make_vertex("node", Some(sr)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.unresolved, 1);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "algorithm_not_advertised_by_node"
+        );
+        assert_eq!(result.resolutions[0].expected_label, None);
+    }
+
+    #[test]
+    fn regression_srgb_address_family_applicability_is_explicit() {
+        let mut sr = node_sr();
+        sr.srgb.as_mut().unwrap().ipv4_capable = Some(false);
+        let topology = make_topology(
+            make_vertex("node", Some(sr)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "srgb_address_family_positively_incompatible"
+        );
+
+        let mut sr = node_sr();
+        sr.srgb.as_mut().unwrap().ipv4_capable = None;
+        let topology = make_topology(
+            make_vertex("node", Some(sr)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "srgb_address_family_capability_unknown"
+        );
+    }
+
+    #[test]
+    fn regression_preprocessing_candidate_bound_prevents_partial_conflict_free_resolution() {
+        let mut multi = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        multi.segment_routing.as_mut().unwrap().prefix_sids.extend([
+            prefix_sid(3, "index_resolution_scope_unestablished"),
+            prefix_sid(4, "index_resolution_scope_unestablished"),
+        ]);
+        let topology = make_topology(make_vertex("node", Some(node_sr())), vec![multi]);
+        let result = resolve_expected_sr_labels(SrLabelResolutionInput {
+            topology: &topology,
+            resource_limits: SrLabelResolutionResourceLimits {
+                max_preprocessing_candidates: 2,
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            result.calculation_status,
+            "sr_label_resolution_preprocessing_resource_bound_exhausted"
+        );
+        assert!(!result.prefix_sid_advertisements_count_complete);
+        assert_eq!(result.prefix_sid_advertisements, 3);
+        assert_eq!(result.prefix_sids_evaluated, 0);
+        assert!(result.preprocessing_bound_exhausted);
+        assert!(result.resolutions.is_empty());
+    }
+
+    #[test]
+    fn regression_upstream_vertex_evidence_omissions_are_not_claimed_as_exact_unique_totals() {
+        let mut vertex = make_vertex("node", Some(node_sr()));
+        vertex.evidence_refs_omitted = 2;
+        let topology = make_topology(
+            vertex,
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.resolutions[0].upstream_evidence_refs_omitted, 2);
+        assert_eq!(
+            result.resolutions[0].evidence_reference_completeness,
+            "limited_upstream_omitted_reference_identities_unavailable"
+        );
+    }
+
+    #[test]
+    fn regression_invalid_explicit_label_and_inconsistent_representation_fail_closed() {
+        let mut invalid = prefix_sid(MAX_MPLS_LABEL + 1, "mpls_label");
+        invalid.flags.value = Some(true);
+        invalid.flags.local = Some(true);
+        let topology = make_topology(make_vertex("node", None), vec![prefix(invalid)]);
+        let result = resolve(&topology);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "explicit_label_outside_mpls_label_space"
+        );
+        assert_eq!(result.resolutions[0].expected_label, None);
+
+        let mut inconsistent = prefix_sid(24_002, "mpls_label");
+        inconsistent.representation_flag_consistency = "representation_conflicts_with_flags".into();
+        let topology = make_topology(make_vertex("node", None), vec![prefix(inconsistent)]);
+        let result = resolve(&topology);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "sid_representation_flags_inconsistent"
+        );
+        assert_eq!(result.resolutions[0].expected_label, None);
+    }
+
+    #[test]
+    fn regression_conflict_provenance_identifies_competing_bounded_evidence() {
+        let mut first = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        first.advertiser_vertex_id = "node-a".into();
+        first.evidence_refs = vec!["conflict-a".into()];
+        let mut second = prefix(prefix_sid(3, "index_resolution_scope_unestablished"));
+        second.advertiser_vertex_id = "node-b".into();
+        second.evidence_refs = vec!["conflict-b".into()];
+        let mut topology =
+            make_topology(make_vertex("node-a", Some(node_sr())), vec![first, second]);
+        topology
+            .vertices
+            .push(make_vertex("node-b", Some(node_sr())));
+        let result = resolve(&topology);
+        assert_eq!(result.conflicting_prefix_sid_values, 2);
+        for resolution in &result.resolutions {
+            assert_eq!(resolution.reason_code, "prefix_sid_value_conflict");
+            assert_eq!(resolution.conflicting_values, vec![2, 3]);
+            assert_eq!(
+                resolution.conflicting_advertiser_vertex_ids,
+                vec!["node-a".to_string(), "node-b".to_string()]
+            );
+            assert_eq!(
+                resolution.conflict_evidence_refs,
+                vec!["conflict-a".to_string(), "conflict-b".to_string()]
+            );
+            assert_eq!(resolution.conflict_observations, 2);
+            assert_eq!(resolution.conflict_determination_complete, Some(true));
+        }
+    }
+
+    #[test]
+    fn regression_resolution_record_preserves_typed_scope_identity() {
+        let mut scoped = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        scoped.address_family = Some("ipv4".into());
+        scoped.topology_id = Some("2".into());
+        let topology = make_topology(make_vertex("node", Some(node_sr())), vec![scoped]);
+        let result = resolve(&topology);
+        assert_eq!(
+            result.resolutions[0].address_family.as_deref(),
+            Some("ipv4")
+        );
+        assert_eq!(result.resolutions[0].topology_id.as_deref(), Some("2"));
+    }
+
+    #[test]
+    fn regression_ineligible_competing_sid_evidence_is_insufficient_not_positive_conflict_or_noise_free()
+     {
+        let mut legacy = prefix_sid(3, "index_resolution_scope_unestablished");
+        legacy.resolution_eligibility = "not_resolution_eligible_legacy_parser_revision".into();
+        let mut multi = prefix(prefix_sid(2, "index_resolution_scope_unestablished"));
+        multi
+            .segment_routing
+            .as_mut()
+            .unwrap()
+            .prefix_sids
+            .push(legacy);
+        let topology = make_topology(make_vertex("node", Some(node_sr())), vec![multi]);
+        let result = resolve(&topology);
+        let eligible_resolution = result
+            .resolutions
+            .iter()
+            .find(|resolution| resolution.sid == 2)
+            .expect("eligible index resolution record");
+        assert_eq!(
+            eligible_resolution.reason_code,
+            "prefix_sid_conflict_evidence_insufficient"
+        );
+        assert_eq!(eligible_resolution.conflicting_values, vec![2]);
+        assert_eq!(
+            eligible_resolution.conflict_insufficient_resolution_evidence_observations,
+            1
+        );
+        assert_eq!(eligible_resolution.expected_label, None);
+        assert_eq!(
+            result.conflicting_prefix_sid_values, 0,
+            "legacy/ineligible evidence is not positive proof of conflicting values"
+        );
+    }
+
+    #[test]
+    #[ignore = "resource measurement; run explicitly in the trusted build lane"]
+    fn measurement_sr_resolution_normal_and_adversarial_scaling() {
+        for population in [100usize, 1_000, 10_000] {
+            let vertex = make_vertex("node", Some(node_sr()));
+            let mut prefixes = Vec::with_capacity(population);
+            for index in 0..population {
+                let mut item = prefix(prefix_sid(
+                    (index % 500) as u64,
+                    "index_resolution_scope_unestablished",
+                ));
+                item.prefix = format!("198.51.{}.{}/32", (index / 256) % 256, index % 256);
+                item.evidence_refs = vec![format!("normal-prefix-{index}")];
+                prefixes.push(item);
+            }
+            let topology = make_topology(vertex, prefixes);
+            let started = std::time::Instant::now();
+            let result = resolve(&topology);
+            println!(
+                "sr_normal_candidates={population} elapsed_ms={} status={} resolved={} evaluated={}",
+                started.elapsed().as_millis(),
+                result.calculation_status,
+                result.expected_index_labels_resolved,
+                result.prefix_sids_evaluated
+            );
+            assert_eq!(result.prefix_sids_evaluated, population);
+        }
+
+        for population in [1_000usize, 10_000] {
+            let first_vertex = make_vertex("node-00000", Some(node_sr()));
+            let mut topology = make_topology(first_vertex, Vec::new());
+            let mut prefixes = Vec::with_capacity(population);
+            for index in 0..population {
+                let vertex_id = format!("node-{index:05}");
+                if index > 0 {
+                    topology
+                        .vertices
+                        .push(make_vertex(&vertex_id, Some(node_sr())));
+                }
+                let mut item = prefix(prefix_sid(
+                    if index % 2 == 0 { 2 } else { 3 },
+                    "index_resolution_scope_unestablished",
+                ));
+                item.advertiser_vertex_id = vertex_id;
+                item.evidence_refs = vec![format!("adversarial-prefix-{index}")];
+                prefixes.push(item);
+            }
+            topology.prefixes = prefixes;
+            let started = std::time::Instant::now();
+            let result = resolve(&topology);
+            println!(
+                "sr_adversarial_same_key_candidates={population} elapsed_ms={} status={} conflicts={} results_returned={} results_omitted={}",
+                started.elapsed().as_millis(),
+                result.calculation_status,
+                result.conflicting_prefix_sid_values,
+                result.results_returned,
+                result.results_omitted
+            );
+            assert_eq!(result.prefix_sids_evaluated, population);
+            assert_eq!(result.conflicting_prefix_sid_values, population);
+        }
     }
 }

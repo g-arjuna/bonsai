@@ -1703,12 +1703,24 @@ async fn authorized_query_exposes_typed_isis_te_and_sr_evidence_in_entries_and_t
     );
     assert_eq!(resolution["resolutions"][0]["expected_label"], 16002);
     assert_eq!(resolution["resolutions"][0]["srgb_base"], 16000);
+    let sr_evidence_refs = resolution["resolutions"][0]["evidence_refs"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        sr_evidence_refs.len(),
+        1,
+        "the synthetic prefix and node-SR evidence originate in one shared IS-IS LSP and must deduplicate to exactly that shared evidence identity: {resolution}"
+    );
     assert!(
-        !resolution["resolutions"][0]["evidence_refs"]
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "SR expected-label evidence does not cite its supporting advertisement evidence: {resolution}"
+        sr_evidence_refs[0]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("lsdb-advertisement-"),
+        "shared SR evidence reference must retain stable typed LSDB provenance: {resolution}"
+    );
+    assert_eq!(
+        resolution["resolutions"][0]["evidence_refs_omitted"], 0,
+        "the repeated shared-LSP reference is deduplicated rather than counted as omitted: {resolution}"
     );
 }
 
@@ -1770,6 +1782,10 @@ async fn cspf_and_sr_label_resolution_selection_validation_is_fail_closed() {
         ),
         (
             "include_topology=true&cspf_source_vertex_id=a&cspf_destination_vertex_id=d&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge&cspf_require_all_affinity_bits=x",
+            "invalid_cspf_constraint_selection",
+        ),
+        (
+            "include_topology=true&cspf_source_vertex_id=a&cspf_destination_vertex_id=d&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge&cspf_maximum_average_delay_microseconds=50",
             "invalid_cspf_constraint_selection",
         ),
         (

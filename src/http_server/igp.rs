@@ -102,6 +102,31 @@ fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::Targe
 const MAX_RETURNED_ADJACENCIES: usize = 2048;
 const MAX_RETURNED_LSDB_ENTRIES: usize = 4096;
 const MAX_IGP_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
+/// CSPF and SR resolution are CPU-bound analytical work inside `spawn_blocking`.
+/// Bound concurrent admissions independently of client connection lifetime;
+/// blocking tasks are not cancellable once spawned.
+const MAX_IGP_ANALYSIS_INFLIGHT: usize = 2;
+
+lazy_static::lazy_static! {
+    static ref IGP_ANALYSIS_PERMITS: std::sync::Arc<tokio::sync::Semaphore> =
+        std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_IGP_ANALYSIS_INFLIGHT));
+}
+
+fn try_acquire_analysis_permit() -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    match IGP_ANALYSIS_PERMITS.clone().try_acquire_owned() {
+        Ok(permit) => Ok(permit),
+        Err(tokio::sync::TryAcquireError::NoPermits) => Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "igp_analysis_capacity_exhausted",
+            "bounded IGP CSPF/SR analysis capacity is exhausted; the request is rejected rather than queued without bound",
+        )),
+        Err(tokio::sync::TryAcquireError::Closed) => Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "igp_analysis_admission_unavailable",
+            "bounded IGP analysis admission control is unavailable",
+        )),
+    }
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct IgpQueryParams {
@@ -124,6 +149,9 @@ pub struct IgpQueryParams {
     pub cspf_metric_selection: Option<String>,
     pub cspf_minimum_unreserved_bandwidth_bytes_per_second: Option<f64>,
     pub cspf_bandwidth_priority: Option<u8>,
+    pub cspf_per_link_maximum_advertised_average_delay_microseconds: Option<u64>,
+    /// Rejected legacy draft selector retained only so it cannot be silently
+    /// ignored or misread as an end-to-end delay budget.
     pub cspf_maximum_average_delay_microseconds: Option<u64>,
     pub cspf_require_all_affinity_bits: Option<String>,
     pub cspf_require_any_affinity_bits: Option<String>,
@@ -198,7 +226,9 @@ fn cspf_requested(params: &IgpQueryParams) -> bool {
             .cspf_minimum_unreserved_bandwidth_bytes_per_second
             .is_some()
         || params.cspf_bandwidth_priority.is_some()
-        || params.cspf_maximum_average_delay_microseconds.is_some()
+        || params
+            .cspf_per_link_maximum_advertised_average_delay_microseconds
+            .is_some()
         || params.cspf_require_all_affinity_bits.is_some()
         || params.cspf_require_any_affinity_bits.is_some()
         || params.cspf_exclude_any_affinity_bits.is_some()
@@ -284,7 +314,8 @@ fn build_cspf_selection(
         minimum_unreserved_bandwidth_bytes_per_second: params
             .cspf_minimum_unreserved_bandwidth_bytes_per_second,
         bandwidth_priority: params.cspf_bandwidth_priority,
-        maximum_average_delay_microseconds: params.cspf_maximum_average_delay_microseconds,
+        per_link_maximum_advertised_average_delay_microseconds: params
+            .cspf_per_link_maximum_advertised_average_delay_microseconds,
         require_all_affinity_bits: parse_cspf_affinity_bits(
             "cspf_require_all_affinity_bits",
             params.cspf_require_all_affinity_bits.as_deref(),
@@ -464,6 +495,13 @@ fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
             StatusCode::UNPROCESSABLE_ENTITY,
             "incomplete_sr_label_resolution_selection",
             "SR label resolution requires include_topology=true so the scoped logical topology contract is explicit",
+        ));
+    }
+    if params.cspf_maximum_average_delay_microseconds.is_some() {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_cspf_constraint_selection",
+            "cspf_maximum_average_delay_microseconds is not accepted because it is ambiguous; use cspf_per_link_maximum_advertised_average_delay_microseconds for the strictly per-link advertised-delay threshold",
         ));
     }
     build_cspf_selection(params)?;
@@ -744,8 +782,19 @@ pub(super) async fn query(
             let spf_source = params.spf_source_vertex_id.clone();
             let spf_destination = params.spf_destination_vertex_id.clone();
             let analysis_mode_for_topology = analysis_mode.clone();
+            let cspf_sr_analysis_requested =
+                cspf_selection.is_some() || include_sr_label_resolution;
+            let analysis_permit = if cspf_sr_analysis_requested {
+                Some(try_acquire_analysis_permit()?)
+            } else {
+                None
+            };
             let (derived_topology_json, derived_spf_json, derived_cspf_json, derived_sr_json) =
                 tokio::task::spawn_blocking(move || {
+                    // Keep the owned permit inside the blocking task. A dropped
+                    // HTTP request cannot release admission capacity while
+                    // uncancellable CPU work is still running.
+                    let _analysis_permit = analysis_permit;
                     let topology = crate::igp_topology::derive_logical_topology(
                         crate::igp_topology::LogicalTopologyInput {
                             entries: &owned,
@@ -1161,4 +1210,30 @@ pub(super) async fn collect(
             "IGP collection task failed",
         )
     })?
+}
+
+#[cfg(test)]
+mod igp_analysis_admission_tests {
+    use super::*;
+
+    #[test]
+    fn regression_igp_analysis_admission_rejects_after_bounded_slots_are_held() {
+        let mut held = Vec::new();
+        for _ in 0..MAX_IGP_ANALYSIS_INFLIGHT {
+            held.push(try_acquire_analysis_permit().unwrap_or_else(|error| {
+                panic!("initial bounded permit acquisition failed: {error:?}")
+            }));
+        }
+        let error = match try_acquire_analysis_permit() {
+            Ok(_permit) => panic!("admission accepted more than the bounded in-flight population"),
+            Err(error) => error,
+        };
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            error.1.0["reason_code"],
+            serde_json::json!("igp_analysis_capacity_exhausted")
+        );
+        drop(held);
+        assert!(try_acquire_analysis_permit().is_ok());
+    }
 }

@@ -6,6 +6,7 @@
 - Product: Bonsai. Routing protocol/history components originate in RustyBMP (`crates/rbmp-core`, `crates/rbmp-rib`, `crates/rbmp-store`).
 - Read `BONSAI_BACKLOG.md` and `docs/STATUS.md` (older planning documents are historical references); inspect current Git state before making changes.
 - Work on one task at a time. Preserve unrelated local changes.
+- Repository branch hygiene: following successful task integration, verify branch ancestry/content, dependent PRs, worktree state and unique changes; delete conclusively integrated and unused task branches, prune stale tracking references, and report retained branches with their reason. Never delete active stacked bases or unmerged work.
 - Reproduce correctness bugs before fixing them; use independent expected values.
 - Protocol parsers must reject malformed input without panic or unbounded allocation (`validate_bmp_header`, `read_bmp_frame`).
 - Preserve exporter (`ObservationSource`), instance/VRF (`PeerKey`), view (`ViewKey`), family (`CanonicalNlri`), path (`path_id`) and session epoch identity end to end.
