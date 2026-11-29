@@ -1,0 +1,23 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib --offline --profile ci igp_cspf
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-modern)
+    Finished `ci` profile [optimized] target(s) in 5m 25s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 12 tests
+test igp_cspf::tests::conflicting_affinity_evidence_is_unknown_not_positive_clearance ... ok
+test igp_cspf::tests::average_delay_is_a_metric_and_a_bounded_constraint ... ok
+test igp_cspf::tests::bandwidth_uses_the_exact_priority_without_summation_and_explains_exclusion ... ok
+test igp_cspf::tests::invalid_constraints_are_rejected_without_computation ... ok
+test igp_cspf::tests::explicit_te_metric_selection_changes_the_logical_path ... ok
+test igp_cspf::tests::malformed_base_affinity_aliases_and_unknown_delay_anomaly_are_not_success ... ok
+test igp_cspf::tests::missing_selected_metric_is_unknown_and_never_zero_cost ... ok
+test igp_cspf::tests::sparse_extended_affinity_word_indices_are_interpreted_at_their_original_positions ... ok
+test igp_cspf::tests::missing_or_conflicting_bandwidth_evidence_excludes_or_abstains ... ok
+test igp_cspf::tests::first_extended_affinity_word_overlaps_base_bits_and_conflicts_are_unknown ... ok
+test igp_cspf::tests::spf_resource_limits_are_reused_by_constrained_computation ... ok
+test igp_cspf::tests::explanations_are_bounded_exactly ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 976 filtered out; finished in 0.00s
+

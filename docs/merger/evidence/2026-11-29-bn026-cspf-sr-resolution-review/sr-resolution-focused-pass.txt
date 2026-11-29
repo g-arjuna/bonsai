@@ -1,0 +1,12 @@
+
+running 7 tests
+test igp_sr_resolution::tests::algorithm_and_range_are_enforced_conservatively ... ok
+test igp_sr_resolution::tests::conflicting_or_missing_node_sr_evidence_never_produces_a_guess ... ok
+test igp_sr_resolution::tests::consistent_prefix_sid_index_resolves_as_advertiser_srgb_base_plus_index ... ok
+test igp_sr_resolution::tests::distinct_index_values_for_one_prefix_are_conflicting_but_consistent_anycast_is_not ... ok
+test igp_sr_resolution::tests::duplicate_vertices_and_partial_topology_input_are_fail_closed_or_explicit ... ok
+test igp_sr_resolution::tests::explicit_labels_are_reported_without_srgb_index_arithmetic ... ok
+test igp_sr_resolution::tests::negative_resolution_eligibility_and_bounds_are_explicit ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 981 filtered out; finished in 0.00s
+
