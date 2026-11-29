@@ -1,0 +1,32 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 sh -c cargo test -p bonsai --lib --offline --profile ci regression_ -- --nocapture && cargo test -p bonsai --lib --offline --profile ci measurement_ -- --ignored --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-modern)
+    Finished `ci` profile [optimized] target(s) in 5m 33s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 19 tests
+test http_server::igp::igp_analysis_admission_tests::regression_igp_analysis_admission_rejects_after_bounded_slots_are_held ... ok
+test igp_cspf::tests::regression_invalid_endpoint_precedes_unknown_evidence_abstention ... ok
+test igp_cspf::tests::regression_cspf_preprocessing_bounds_are_explicit_before_spf ... ok
+test igp_cspf::tests::regression_per_link_delay_threshold_is_not_cumulative_path_budget ... ok
+test igp_cspf::tests::regression_input_permutation_is_deterministic ... ok
+test igp_cspf::tests::regression_unknown_evidence_does_not_obscure_unreachable_destination_status ... ok
+test igp_cspf::tests::regression_negative_duplicate_zero_and_exact_priority_bandwidth_are_distinct ... ok
+test igp_cspf::tests::regression_unknown_evidence_does_not_obscure_nested_spf_resource_exhaustion ... ok
+test igp_sr_resolution::tests::regression_duplicate_evidence_reference_at_bound_is_not_an_omission ... ok
+test igp_sr_resolution::tests::regression_conflict_provenance_identifies_competing_bounded_evidence ... ok
+test igp_cspf::tests::regression_valid_extended_affinity_alias_cannot_hide_malformed_or_duplicate_word_evidence ... ok
+test igp_sr_resolution::tests::regression_ineligible_competing_sid_evidence_is_insufficient_not_positive_conflict_or_noise_free ... ok
+test igp_sr_resolution::tests::regression_ineligible_evidence_is_distinct_from_all_evidence_resolved ... ok
+test igp_sr_resolution::tests::regression_invalid_explicit_label_and_inconsistent_representation_fail_closed ... ok
+test igp_sr_resolution::tests::regression_positive_algorithm_population_omitting_zero_does_not_default_to_zero ... ok
+test igp_sr_resolution::tests::regression_preprocessing_candidate_bound_prevents_partial_conflict_free_resolution ... ok
+test igp_sr_resolution::tests::regression_upstream_vertex_evidence_omissions_are_not_claimed_as_exact_unique_totals ... ok
+test igp_sr_resolution::tests::regression_srgb_address_family_applicability_is_explicit ... ok
+test igp_sr_resolution::tests::regression_resolution_record_preserves_typed_scope_identity ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 990 filtered out; finished in 0.00s
+
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-modern)
+redundant_second_compile_stopped
