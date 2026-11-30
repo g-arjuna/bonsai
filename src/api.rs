@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use futures::{Stream, StreamExt};
 use lbug::{Connection, Value};
+use prost::Message as _;
+use sha2::{Digest, Sha256};
 use tokio_stream::wrappers::BroadcastStream;
 use tonic::{Code, Request, Response, Status, Streaming};
 
@@ -27,8 +29,10 @@ use crate::write_coordinator::{PriorityWriteRequest, WriteCoordinator};
 /// M6E bumped the wire contract for authenticated remote-collector YANG
 /// discovery (PollYangDiscoveryJobs / SubmitYangDiscoveryResult). v5
 /// collectors remain MinorSkew-compatible for all pre-existing RPCs but
-/// are never dispatched executable discovery jobs.
-pub const PROTOCOL_VERSION_CURRENT: u32 = 6;
+/// are never dispatched executable discovery jobs. OI-1/OI-2 v7 adds
+/// critical-observation receipt metadata and explicit per-record durable
+/// outcomes; additive legacy traffic remains minor-skew compatible.
+pub const PROTOCOL_VERSION_CURRENT: u32 = 7;
 pub const PROTOCOL_VERSION: u32 = PROTOCOL_VERSION_CURRENT;
 
 /// Minimum collector protocol version that understands the acquisition
@@ -100,6 +104,14 @@ pub struct TargetConnInfo {
     pub username: Option<String>,
     pub password: Option<String>,
     pub conn_security: crate::gnmi_security::ConnSecurity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CriticalAdmissionDecision {
+    NotCritical,
+    NewlyDurable,
+    Duplicate,
+    TerminalReject(String),
 }
 
 pub struct BonsaiService<S: BonsaiStore> {
@@ -405,6 +417,250 @@ impl<S: BonsaiStore> BonsaiService<S> {
     /// metadata; provisional classes require a `*src/` source key
     /// namespaced to the authenticated collector. Path prefixes never
     /// establish authority. Dev-compat plaintext keeps legacy behavior.
+    /// Persist a terminal critical disposition before reporting it to the
+    /// collector. If even this small negative ledger cannot be written, the
+    /// stream fails retryably rather than converting the record into a silent
+    /// checkpoint gap.
+    fn record_terminal_observation_rejection(
+        &self,
+        wire: &pb::TelemetryIngestUpdate,
+        telemetry: &crate::telemetry::TelemetryUpdate,
+        detail: &str,
+    ) -> std::result::Result<(), Status> {
+        let store = self.registry.sqlite_store().ok_or_else(|| {
+            Status::unavailable("critical observation rejection ledger unavailable")
+        })?;
+        let rejections = store.count_observation_rejections().map_err(|e| {
+            tracing::error!(%e, "critical rejection ledger accounting failed");
+            Status::unavailable("critical rejection ledger accounting unavailable")
+        })?;
+        if rejections >= crate::observation::MAX_CRITICAL_RECEIPT_ROWS {
+            return Err(Status::unavailable(
+                "critical observation rejection ledger is at its bound; batch retained",
+            ));
+        }
+        let encoded = wire.encode_to_vec();
+        let key = if wire.observation_id.is_empty() {
+            let mut h = Sha256::new();
+            h.update(&encoded);
+            format!("reject:{:x}", h.finalize())
+        } else {
+            wire.observation_id.clone()
+        };
+        store
+            .record_observation_rejection(
+                &key,
+                (!wire.observation_id.is_empty()).then_some(wire.observation_id.as_str()),
+                &wire.observation_class,
+                &wire.collector_id,
+                (!wire.collector_epoch.is_empty()).then_some(wire.collector_epoch.as_str()),
+                (wire.collector_sequence != 0).then_some(wire.collector_sequence),
+                Some(&wire.target),
+                crate::observation::interface_name(telemetry).as_deref(),
+                detail,
+                &encoded,
+            )
+            .map_err(|e| {
+                tracing::error!(%e, "critical rejection ledger write failed");
+                Status::unavailable("critical observation rejection ledger write failed")
+            })
+    }
+
+    /// Durable admission of the selected critical interface observation
+    /// family. The store insert happens before any volatile core bus
+    /// publication. Ok(NewlyDurable) means the caller must still publish;
+    /// Duplicate is not republished; TerminalReject is protocol-visible and
+    /// must not overwrite existing durable evidence.
+    fn admit_critical_observation(
+        &self,
+        grant: Option<&CollectorGrant>,
+        wire: &pb::TelemetryIngestUpdate,
+        telemetry: &mut crate::telemetry::TelemetryUpdate,
+    ) -> std::result::Result<CriticalAdmissionDecision, Status> {
+        if wire.observation_class.is_empty() {
+            return Ok(CriticalAdmissionDecision::NotCritical);
+        }
+        if wire.observation_class != crate::observation::CLASS_INTERFACE_OPER_STATE {
+            return Ok(CriticalAdmissionDecision::TerminalReject(format!(
+                "unsupported critical observation class '{}'",
+                wire.observation_class
+            )));
+        }
+        let Some(grant) = grant else {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical observation requires authenticated collector identity".to_string(),
+            ));
+        };
+        if wire.collector_id != grant.collector_id() {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "observation collector_id does not match authenticated collector".to_string(),
+            ));
+        }
+        if let Err(detail) = crate::observation::validate_transport_identity(
+            &wire.observation_id,
+            &wire.collector_epoch,
+            wire.collector_sequence,
+        ) {
+            return Ok(CriticalAdmissionDecision::TerminalReject(detail));
+        }
+        if wire.source_protocol != "gnmi" || wire.plan_id.is_empty() || wire.session_id.is_empty() {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical interface observation lacks gnmi session provenance".to_string(),
+            ));
+        }
+        let expected_time_quality = crate::observation::event_time_quality(wire.timestamp_ns);
+        if wire.event_time_quality != expected_time_quality {
+            return Ok(CriticalAdmissionDecision::TerminalReject(format!(
+                "event time quality '{}' does not match source timestamp evidence '{}'",
+                wire.event_time_quality, expected_time_quality
+            )));
+        }
+        let Some(interface_name) = crate::observation::interface_name(telemetry) else {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical observation does not carry supported interface identity".to_string(),
+            ));
+        };
+
+        // Deletes classify as Ignored by the legacy telemetry classifier, so
+        // critical admission performs canonical target authorization for the
+        // whole critical family rather than relying on classifier routing.
+        let target = self
+            .registry
+            .find_by_canonical_address(&telemetry.target)
+            .map_err(|e| {
+                tracing::error!(%e, "critical observation registry lookup failed");
+                Status::internal("device registry error")
+            })?;
+        let Some(target) = target else {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical observation target is not registered".to_string(),
+            ));
+        };
+        if !target.enabled || target.collector_id.as_deref() != Some(grant.collector_id()) {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical observation target is not assigned to this collector".to_string(),
+            ));
+        }
+        let Some(device_identity) = target.external_id.as_deref().filter(|id| !id.is_empty())
+        else {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical observation target lacks canonical external device identity".to_string(),
+            ));
+        };
+        telemetry.vendor = target.vendor.clone().unwrap_or_default();
+        telemetry.hostname = target.hostname.clone().unwrap_or_default();
+        telemetry.role = target.role.clone().unwrap_or_default();
+        telemetry.site = target.site.clone().unwrap_or_default();
+
+        let oper_state = if wire.is_delete {
+            None
+        } else {
+            match telemetry.classify() {
+                crate::telemetry::TelemetryEvent::InterfaceOperStatus { oper_status, .. } => {
+                    Some(oper_status)
+                }
+                _ => {
+                    return Ok(CriticalAdmissionDecision::TerminalReject(
+                        "critical observation payload is not an interface oper-state".to_string(),
+                    ));
+                }
+            }
+        };
+
+        let store = self
+            .registry
+            .sqlite_store()
+            .ok_or_else(|| Status::unavailable("critical observation receipt store unavailable"))?;
+        let rows = store.count_observation_receipts().map_err(|e| {
+            tracing::error!(%e, "critical receipt row-count check failed");
+            Status::unavailable("critical receipt store accounting unavailable")
+        })?;
+        let bytes = store.observation_receipt_storage_bytes().map_err(|e| {
+            tracing::error!(%e, "critical receipt byte accounting failed");
+            Status::unavailable("critical receipt store accounting unavailable")
+        })?;
+        if rows >= crate::observation::MAX_CRITICAL_RECEIPT_ROWS
+            || bytes >= crate::observation::MAX_CRITICAL_RECEIPT_BYTES
+        {
+            return Err(Status::unavailable(
+                "critical observation receipt store is at its configured bound; batch retained",
+            ));
+        }
+
+        if let Some((latest_epoch, latest_sequence)) = store
+            .latest_interface_receipt_position(device_identity, grant.scope(), &interface_name)
+            .map_err(|e| {
+                tracing::error!(%e, "critical receipt source-position lookup failed");
+                Status::unavailable("critical receipt source-position state unavailable")
+            })?
+        {
+            let stale_epoch = wire.collector_epoch < latest_epoch;
+            let stale_sequence =
+                wire.collector_epoch == latest_epoch && wire.collector_sequence < latest_sequence;
+            if stale_epoch || stale_sequence {
+                return Ok(CriticalAdmissionDecision::TerminalReject(
+                    "stale collector epoch/sequence cannot overwrite newer authoritative observation"
+                        .to_string(),
+                ));
+            }
+        }
+
+        let prior = store
+            .latest_interface_receipt_state(device_identity, grant.scope(), &interface_name)
+            .map_err(|e| {
+                tracing::error!(%e, "critical receipt lifecycle lookup failed");
+                Status::unavailable("critical receipt lifecycle state unavailable")
+            })?;
+        let lifecycle = crate::observation::classify_lifecycle(
+            prior.as_deref(),
+            oper_state.as_deref(),
+            wire.is_delete,
+            false,
+        );
+        let payload_sha256 =
+            crate::observation::payload_digest(&telemetry.path, &telemetry.value, wire.is_delete);
+        let now = crate::sqlite_store::now_ns_public();
+        let record = crate::sqlite_store::NewObservationReceipt {
+            observation_id: wire.observation_id.clone(),
+            observation_class: wire.observation_class.clone(),
+            collector_id: grant.collector_id().to_string(),
+            collector_epoch: wire.collector_epoch.clone(),
+            collector_sequence: wire.collector_sequence,
+            target_address: telemetry.target.clone(),
+            device_identity: device_identity.to_string(),
+            scope: grant.scope().to_string(),
+            interface_name,
+            plan_id: wire.plan_id.clone(),
+            session_id: wire.session_id.clone(),
+            oper_state,
+            is_delete: wire.is_delete,
+            lifecycle: lifecycle.as_str().to_string(),
+            event_time_ns: wire.timestamp_ns,
+            event_time_quality: wire.event_time_quality.clone(),
+            collector_received_at_ns: wire.collector_received_at_ns,
+            core_received_at_ns: now,
+            payload_sha256,
+            value_json: telemetry.value.to_string(),
+            record_proto: wire.encode_to_vec(),
+        };
+        match store.record_observation_receipt(&record).map_err(|e| {
+            tracing::error!(%e, observation_id = %wire.observation_id, "critical receipt insert failed");
+            Status::unavailable("critical observation durable receipt failed")
+        })? {
+            crate::sqlite_store::ObservationReceiptDisposition::DurablyAccepted => {
+                Ok(CriticalAdmissionDecision::NewlyDurable)
+            }
+            crate::sqlite_store::ObservationReceiptDisposition::DuplicateAlreadyDurable => {
+                Ok(CriticalAdmissionDecision::Duplicate)
+            }
+            crate::sqlite_store::ObservationReceiptDisposition::Conflict => Ok(
+                CriticalAdmissionDecision::TerminalReject(
+                    "observation identity conflicts with different durable content".to_string(),
+                ),
+            ),
+        }
+    }
+
     fn authorize_observation(
         &self,
         grant: Option<&CollectorGrant>,
@@ -2119,6 +2375,9 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
         let mut stream = req.into_inner();
         let mut accepted = 0_u64;
         let mut rejected = 0_u64;
+        let mut duplicate_already_durable = 0_u64;
+        let mut durably_accepted = 0_u64;
+        let mut outcomes = Vec::new();
 
         while let Some(update) = stream
             .message()
@@ -2189,6 +2448,7 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
             // authority class decided here is the same one the graph
             // writer will project. Malformed payloads are permanent
             // rejections — a poison record must not retry forever.
+            let wire_update = update.clone();
             let mut telemetry = match ingest::ingest_update_to_telemetry(update) {
                 Ok(t) => t,
                 Err(e) => {
@@ -2229,6 +2489,49 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                 .map(|g| g.collector_id().to_string())
                 .unwrap_or_default();
 
+            let mut duplicate_critical_republish = false;
+            match self.admit_critical_observation(grant.as_ref(), &wire_update, &mut telemetry)? {
+                CriticalAdmissionDecision::NotCritical => {}
+                CriticalAdmissionDecision::NewlyDurable => {
+                    durably_accepted += 1;
+                    outcomes.push(pb::TelemetryIngestRecordOutcome {
+                        observation_id: wire_update.observation_id.clone(),
+                        disposition: "durably_accepted".to_string(),
+                        detail: String::new(),
+                    });
+                }
+                CriticalAdmissionDecision::Duplicate => {
+                    duplicate_critical_republish = true;
+                    duplicate_already_durable += 1;
+                    outcomes.push(pb::TelemetryIngestRecordOutcome {
+                        observation_id: wire_update.observation_id.clone(),
+                        disposition: "duplicate_already_durable".to_string(),
+                        detail: String::new(),
+                    });
+                    // A duplicate may be evidence whose first durable insert
+                    // crashed before volatile publication. Republishing is
+                    // required for receipt→projection recovery; the interface
+                    // state projection suppresses equivalent repeated state,
+                    // so this does not create a second semantic transition.
+                }
+                CriticalAdmissionDecision::TerminalReject(detail) => {
+                    self.record_terminal_observation_rejection(&wire_update, &telemetry, &detail)?;
+                    rejected += 1;
+                    outcomes.push(pb::TelemetryIngestRecordOutcome {
+                        observation_id: wire_update.observation_id.clone(),
+                        disposition: "terminal_rejection".to_string(),
+                        detail: detail.clone(),
+                    });
+                    metrics::counter!(
+                        "bonsai_telemetry_ingest_rejected_total",
+                        "reason" => "critical_terminal"
+                    )
+                    .increment(1);
+                    tracing::warn!(%collector_id, %detail, "critical telemetry observation rejected");
+                    continue;
+                }
+            }
+
             if let Some(ref d) = self.debouncer
                 && d.should_drop(&telemetry)
             {
@@ -2247,7 +2550,9 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
             // (at-least-once) instead of acknowledging a silent drop.
             match self.bus.publish(telemetry) {
                 crate::event_bus::PublishOutcome::Enqueued => {
-                    accepted += 1;
+                    if !duplicate_critical_republish {
+                        accepted += 1;
+                    }
                 }
                 crate::event_bus::PublishOutcome::Overloaded => {
                     metrics::counter!(
@@ -2262,6 +2567,11 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                     );
                     return Err(Status::unavailable(
                         "event bus router queue full; batch retained for replay",
+                    ));
+                }
+                crate::event_bus::PublishOutcome::AdmissionFailed => {
+                    return Err(Status::unavailable(
+                        "critical observation admission failed; batch retained for replay",
                     ));
                 }
             }
@@ -2283,6 +2593,9 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
             error: String::new(),
             protocol_version: PROTOCOL_VERSION_CURRENT,
             rejected,
+            duplicate_already_durable,
+            durably_accepted,
+            outcomes,
         }))
     }
 

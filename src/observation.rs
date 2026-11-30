@@ -1,0 +1,258 @@
+//! Typed operational-observation helpers for the first durable critical
+//! interface slice (OI-1/OI-2).
+//!
+//! This module deliberately does not define a second semantic fact model.
+//! It supplies the transport/receipt identity, lifecycle classification and
+//! bounded payload fingerprints needed before a gNMI interface oper-state
+//! update is normalized into typed facts or graph projections.
+
+use sha2::{Digest, Sha256};
+
+use crate::telemetry::TelemetryUpdate;
+
+/// Observation class carried on the collector/core ingest protocol for the
+/// selected durable slice. Unknown/absent classes remain legacy best-effort.
+pub const CLASS_INTERFACE_OPER_STATE: &str = "interface.oper_state";
+
+/// Current wire implementation revision for critical-observation metadata.
+/// This is metadata revision, not the Bonsai service protocol version.
+pub const CRITICAL_OBSERVATION_METADATA_REVISION: u32 = 1;
+
+/// A bounded maximum encoded protobuf observation accepted by the collector
+/// queue. Existing telemetry values are small; this limit prevents a malformed
+/// or adversarial producer from turning the durable receipt path into an
+/// unbounded allocation/write amplification mechanism.
+pub const MAX_OBSERVATION_RECORD_BYTES: usize = 1024 * 1024;
+
+/// Bounded core receipt-store limits for the first critical slice. These are
+/// deliberately conservative control-plane evidence limits, not a general
+/// telemetry-retention claim.
+pub const MAX_CRITICAL_RECEIPT_ROWS: u64 = 100_000;
+pub const MAX_CRITICAL_RECEIPT_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Durable receipt lifecycle classification. These values describe what the
+/// observation itself proves. In particular, a first observed down state is a
+/// baseline observation, not evidence that Bonsai witnessed an up→down event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservationLifecycle {
+    Baseline,
+    ObservedTransition,
+    RepeatedEquivalent,
+    ReconnectBaseline,
+    Withdrawal,
+    StaleEvidence,
+    UnknownInterval,
+}
+
+impl ObservationLifecycle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Baseline => "baseline_observation",
+            Self::ObservedTransition => "observed_transition",
+            Self::RepeatedEquivalent => "repeated_equivalent_observation",
+            Self::ReconnectBaseline => "reconnect_baseline",
+            Self::Withdrawal => "withdrawal",
+            Self::StaleEvidence => "stale_evidence",
+            Self::UnknownInterval => "unknown_interval",
+        }
+    }
+}
+
+/// True when this decoded update belongs to the narrow production-critical
+/// family selected for durable receipt: provenance-bearing gNMI interface
+/// oper-state observations, including explicit deletes at an interface path.
+///
+/// Session/plan provenance is required. Unprovenanced legacy telemetry remains
+/// on the pre-existing volatile path rather than silently claiming durability.
+pub fn is_critical_interface_oper_observation(update: &TelemetryUpdate) -> bool {
+    if update.source_protocol != "gnmi" || update.plan_id.is_empty() || update.session_id.is_empty()
+    {
+        return false;
+    }
+    interface_name(update).is_some()
+}
+
+/// Extract the structured interface identity used by the supported native and
+/// OpenConfig interface oper-state paths. Returns None for unrelated paths.
+pub fn interface_name(update: &TelemetryUpdate) -> Option<String> {
+    if !update.path.contains("interface[name=") {
+        return None;
+    }
+    let start = update.path.find("interface[name=")? + "interface[name=".len();
+    let rest = &update.path[start..];
+    let end = rest.find(']')?;
+    let name = &rest[..end];
+    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return None;
+    }
+    // Deletes are critical at the interface container. Updates are critical
+    // only when the classifier positively decoded an oper-state event.
+    if update.is_delete {
+        return Some(name.to_string());
+    }
+    match update.classify() {
+        crate::telemetry::TelemetryEvent::InterfaceOperStatus { .. } => Some(name.to_string()),
+        _ => None,
+    }
+}
+
+/// Canonical payload fingerprint used for idempotency/conflict detection.
+/// serde_json's default map representation is key-ordered, so serializing the
+/// decoded Value is deterministic for equivalent JSON content. Path and
+/// delete semantics are included so a tombstone never aliases a value update.
+pub fn payload_digest(path: &str, value: &serde_json::Value, is_delete: bool) -> String {
+    let canonical = serde_json::json!({
+        "path": path,
+        "delete": is_delete,
+        "value": value,
+    })
+    .to_string();
+    let mut h = Sha256::new();
+    h.update(canonical.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+/// Classify an oper-state observation against the prior observation accepted
+/// for the same durable subject. This is receipt evidence classification, not
+/// a graph mutation decision.
+pub fn classify_lifecycle(
+    prior_state: Option<&str>,
+    current_state: Option<&str>,
+    is_delete: bool,
+    reconnect_baseline: bool,
+) -> ObservationLifecycle {
+    if is_delete {
+        return ObservationLifecycle::Withdrawal;
+    }
+    let Some(current) = current_state.map(str::trim).filter(|s| !s.is_empty()) else {
+        return ObservationLifecycle::UnknownInterval;
+    };
+    match prior_state.map(str::trim).filter(|s| !s.is_empty()) {
+        None if reconnect_baseline => ObservationLifecycle::ReconnectBaseline,
+        None => ObservationLifecycle::Baseline,
+        Some(prior) if prior.eq_ignore_ascii_case(current) => {
+            ObservationLifecycle::RepeatedEquivalent
+        }
+        Some(_) => ObservationLifecycle::ObservedTransition,
+    }
+}
+
+/// Explicit qualification of the device event-time axis. gNMI timestamps are
+/// source-reported evidence, not automatically trusted device time.
+pub fn event_time_quality(timestamp_ns: i64) -> &'static str {
+    if timestamp_ns > 0 {
+        "source_reported_unverified"
+    } else {
+        "missing"
+    }
+}
+
+/// Validate the externally supplied immutable observation identity fields.
+/// `sequence == 0` is reserved for legacy/absent sequence semantics.
+pub fn validate_transport_identity(
+    observation_id: &str,
+    collector_epoch: &str,
+    collector_sequence: u64,
+) -> Result<(), String> {
+    if observation_id.is_empty() || observation_id.len() > 256 {
+        return Err("observation_id missing or exceeds 256 bytes".to_string());
+    }
+    if observation_id.chars().any(char::is_control) {
+        return Err("observation_id contains control characters".to_string());
+    }
+    if collector_epoch.is_empty() || collector_epoch.len() > 128 {
+        return Err("collector_epoch missing or exceeds 128 bytes".to_string());
+    }
+    if collector_epoch.chars().any(char::is_control) {
+        return Err("collector_epoch contains control characters".to_string());
+    }
+    if collector_sequence == 0 {
+        return Err("collector_sequence must be non-zero".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry::TelemetryEvent;
+
+    fn update(path: &str, value: serde_json::Value) -> TelemetryUpdate {
+        TelemetryUpdate {
+            plan_id: "plan".to_string(),
+            session_id: "session".to_string(),
+            source_protocol: "gnmi".to_string(),
+            gnmi_path: Vec::new(),
+            is_delete: false,
+            collector_id: String::new(),
+            target: "192.0.2.1:57400".to_string(),
+            vendor: "srl".to_string(),
+            hostname: "leaf".to_string(),
+            role: String::new(),
+            site: String::new(),
+            timestamp_ns: 1,
+            path: path.to_string(),
+            value,
+        }
+    }
+
+    #[test]
+    fn critical_srl_oper_state_is_selected() {
+        let u = update(
+            "srl_nokia-interfaces:interface[name=ethernet-1/1]",
+            serde_json::json!({"oper-state":"down"}),
+        );
+        assert!(matches!(
+            u.classify(),
+            TelemetryEvent::InterfaceOperStatus { .. }
+        ));
+        assert!(is_critical_interface_oper_observation(&u));
+        assert_eq!(interface_name(&u).as_deref(), Some("ethernet-1/1"));
+    }
+
+    #[test]
+    fn unprovenanced_or_unrelated_updates_are_not_selected() {
+        let mut u = update(
+            "interface[name=ethernet-1/1]",
+            serde_json::json!({"oper-state":"up"}),
+        );
+        u.session_id.clear();
+        assert!(!is_critical_interface_oper_observation(&u));
+
+        let mut stats = update(
+            "interface[name=ethernet-1/1]/statistics",
+            serde_json::json!({"in-octets":"10"}),
+        );
+        stats.session_id = "session".to_string();
+        assert!(!is_critical_interface_oper_observation(&stats));
+    }
+
+    #[test]
+    fn digest_distinguishes_delete_from_value() {
+        let value = serde_json::json!({"oper-state":"up"});
+        assert_ne!(
+            payload_digest("interface[name=x]", &value, false),
+            payload_digest("interface[name=x]", &serde_json::Value::Null, true)
+        );
+    }
+
+    #[test]
+    fn first_down_is_baseline_not_transition() {
+        assert_eq!(
+            classify_lifecycle(None, Some("down"), false, false),
+            ObservationLifecycle::Baseline
+        );
+        assert_eq!(
+            classify_lifecycle(Some("up"), Some("down"), false, false),
+            ObservationLifecycle::ObservedTransition
+        );
+        assert_eq!(
+            classify_lifecycle(Some("up"), Some("up"), false, false),
+            ObservationLifecycle::RepeatedEquivalent
+        );
+        assert_eq!(
+            classify_lifecycle(Some("up"), None, true, false),
+            ObservationLifecycle::Withdrawal
+        );
+    }
+}

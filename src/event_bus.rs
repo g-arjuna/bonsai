@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use tokio::sync::{broadcast, mpsc};
@@ -196,6 +196,17 @@ pub enum PublishOutcome {
     Enqueued,
     /// The router queue was full/closed; the update was dropped.
     Overloaded,
+    /// A selected critical observation could not enter its journal-first
+    /// durable admission boundary. It is not fanned out on the volatile path.
+    AdmissionFailed,
+}
+
+/// Optional journal-first admission boundary for a narrowly selected critical
+/// observation family. Implementations must be bounded and synchronous;
+/// Ok(true) means admitted to the critical boundary, Ok(false) means ordinary
+/// best-effort traffic.
+pub trait CriticalAdmissionHook: Send + Sync {
+    fn admit_critical(&self, update: &TelemetryUpdate) -> anyhow::Result<bool>;
 }
 
 /// The single in-process event bus. Publishers call publish(); subscribers register via
@@ -206,6 +217,7 @@ pub struct InProcessBus {
     subscribers: Arc<ArcSwap<Vec<Arc<dyn BusSubscriber>>>>,
     router_capacity: usize,
     broadcast_tx: broadcast::Sender<Arc<TelemetryUpdate>>,
+    critical_admission: Mutex<Option<Arc<dyn CriticalAdmissionHook>>>,
 }
 
 impl InProcessBus {
@@ -219,11 +231,19 @@ impl InProcessBus {
             subscribers: Arc::clone(&subscribers),
             router_capacity: capacity,
             broadcast_tx,
+            critical_admission: Mutex::new(None),
         });
 
         tokio::spawn(run_router(router_rx, subscribers));
 
         bus
+    }
+
+    /// Install the journal-first critical admission boundary. Startup-only;
+    /// exactly one boundary is supported so critical traffic cannot be split
+    /// across competing receipt implementations.
+    pub fn set_critical_admission_hook(&self, hook: Arc<dyn CriticalAdmissionHook>) {
+        *self.critical_admission.lock().unwrap() = Some(hook);
     }
 
     /// Subscribe to all published updates via a broadcast channel.
@@ -260,6 +280,14 @@ impl InProcessBus {
     /// callers MUST NOT treat [`PublishOutcome::Overloaded`] as
     /// successful delivery.
     pub fn publish(&self, update: TelemetryUpdate) -> PublishOutcome {
+        let hook = self.critical_admission.lock().unwrap().clone();
+        if let Some(hook) = hook
+            && let Err(error) = hook.admit_critical(&update)
+        {
+            warn!(%error, "critical observation admission failed");
+            metrics::counter!("bonsai_critical_observation_admission_failed_total").increment(1);
+            return PublishOutcome::AdmissionFailed;
+        }
         let arc_update = Arc::new(update);
         let _ = self.broadcast_tx.send(Arc::clone(&arc_update));
         let outcome = match self.router_tx.try_send(arc_update) {

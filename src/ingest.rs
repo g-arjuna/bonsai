@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use lru::LruCache;
 use prost::Message;
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tonic::Request;
@@ -286,6 +287,12 @@ pub fn telemetry_to_ingest_update(
             .context("failed to serialize telemetry value as MessagePack")?,
         protocol_version: crate::api::PROTOCOL_VERSION,
         interface_summary: None,
+        observation_id: String::new(),
+        observation_class: String::new(),
+        collector_epoch: String::new(),
+        collector_sequence: 0,
+        collector_received_at_ns: 0,
+        event_time_quality: String::new(),
     })
 }
 
@@ -316,6 +323,12 @@ pub fn summary_to_ingest_update(
         value_msgpack: Vec::new(),
         protocol_version: crate::api::PROTOCOL_VERSION,
         interface_summary: Some(summary),
+        observation_id: String::new(),
+        observation_class: String::new(),
+        collector_epoch: String::new(),
+        collector_sequence: 0,
+        collector_received_at_ns: 0,
+        event_time_quality: String::new(),
     })
 }
 
@@ -416,11 +429,133 @@ fn interface_summary_to_json(summary: InterfaceSummary) -> serde_json::Value {
     })
 }
 
+/// Journal-first admission boundary for the selected critical interface
+/// observation family. This reuses the existing collector disk queue; it is
+/// not a second spool. The volatile bus fanout still serves local consumers,
+/// but forwarding correctness no longer depends on that lossy handoff.
+pub struct CriticalObservationAdmission {
+    queue: Arc<CollectorQueue>,
+    collector_id: String,
+    collector_epoch: String,
+    next_sequence: AtomicU64,
+}
+
+impl CriticalObservationAdmission {
+    pub fn new(queue: Arc<CollectorQueue>, collector_id: &str) -> Self {
+        let started_ns = now_unix_ns();
+        Self {
+            queue,
+            collector_id: collector_id.to_string(),
+            collector_epoch: format!("{started_ns:020x}"),
+            next_sequence: AtomicU64::new(1),
+        }
+    }
+
+    /// Install using the exact queue instance later drained by the core
+    /// forwarder. Sharing the mutex is required: independent handles to the
+    /// same files would not provide atomic multi-write record framing.
+    pub fn install(
+        bus: &Arc<InProcessBus>,
+        queue: Arc<CollectorQueue>,
+        collector_id: &str,
+    ) -> Result<()> {
+        let admission = Self::new(queue, collector_id);
+        bus.set_critical_admission_hook(Arc::new(admission));
+        Ok(())
+    }
+
+    fn decorate(
+        &self,
+        update: &TelemetryUpdate,
+        sequence: u64,
+    ) -> Result<ProtoTelemetryIngestUpdate> {
+        let mut proto = telemetry_to_ingest_update(&self.collector_id, update)?;
+        let mut id_material = Sha256::new();
+        id_material.update(self.collector_id.as_bytes());
+        id_material.update(b"\0");
+        id_material.update(self.collector_epoch.as_bytes());
+        let principal_digest = format!("{:x}", id_material.finalize());
+        proto.observation_id = format!("co:{}:{sequence:016x}", &principal_digest[..32]);
+        proto.observation_class = crate::observation::CLASS_INTERFACE_OPER_STATE.to_string();
+        proto.collector_epoch = self.collector_epoch.clone();
+        proto.collector_sequence = sequence;
+        proto.collector_received_at_ns = now_unix_ns();
+        proto.event_time_quality =
+            crate::observation::event_time_quality(update.timestamp_ns).to_string();
+        Ok(proto)
+    }
+}
+
+impl crate::event_bus::CriticalAdmissionHook for CriticalObservationAdmission {
+    fn admit_critical(&self, update: &TelemetryUpdate) -> Result<bool> {
+        // Forwarded/core-originated updates already carry collector identity;
+        // the hook only admits device-facing observations produced locally.
+        if !update.collector_id.is_empty()
+            || !crate::observation::is_critical_interface_oper_observation(update)
+        {
+            return Ok(false);
+        }
+        let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
+        let proto = self.decorate(update, sequence)?;
+        self.queue.append_critical(proto, &self.collector_id)?;
+        metrics::counter!(
+            "bonsai_critical_observations_collector_admitted_total",
+            "collector_id" => self.collector_id.clone()
+        )
+        .increment(1);
+        Ok(true)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CriticalReplayStats {
+    pub rows_read: usize,
+    pub republished: usize,
+}
+
+/// Replay the core's durable critical-observation receipt journal in durable
+/// admission order. This is startup recovery for the narrow interface slice:
+/// the encoded record is the originally admitted evidence, never a newly
+/// synthesized observation. Replay is deliberately performed before the
+/// ingest service is opened so live observations cannot overtake recovery.
+pub fn replay_critical_observation_receipts(
+    store: &crate::sqlite_store::SqliteStore,
+    bus: &InProcessBus,
+    limit: usize,
+) -> Result<CriticalReplayStats> {
+    let rows = store.observation_receipts_for_replay(limit)?;
+    let mut stats = CriticalReplayStats {
+        rows_read: rows.len(),
+        republished: 0,
+    };
+    for row in rows {
+        let wire =
+            ProtoTelemetryIngestUpdate::decode(row.record_proto.as_slice()).with_context(|| {
+                format!("failed to decode durable receipt '{}'", row.observation_id)
+            })?;
+        let telemetry = ingest_update_to_telemetry(wire).with_context(|| {
+            format!("failed to restore durable receipt '{}'", row.observation_id)
+        })?;
+        match bus.publish(telemetry) {
+            crate::event_bus::PublishOutcome::Enqueued => stats.republished += 1,
+            crate::event_bus::PublishOutcome::Overloaded
+            | crate::event_bus::PublishOutcome::AdmissionFailed => {
+                anyhow::bail!(
+                    "critical receipt replay aborted at '{}': volatile bus unavailable",
+                    row.observation_id
+                );
+            }
+        }
+    }
+    Ok(stats)
+}
+
 pub async fn run_core_forwarder(
     bus: Arc<InProcessBus>,
     core_endpoint: String,
     collector_id: String,
     collector_config: CollectorConfig,
+    shared_queue: Arc<CollectorQueue>,
     tls_config: RuntimeTlsConfig,
     shutdown: tokio::sync::watch::Receiver<bool>,
     queue_depth_counter: Arc<AtomicU64>,
@@ -428,13 +563,7 @@ pub async fn run_core_forwarder(
     queue_max_bytes_counter: Arc<AtomicU64>,
     diag_state: Option<crate::collector::diagnostic_server::DiagnosticState>,
 ) {
-    let queue = match CollectorQueue::open(collector_config.queue.clone()) {
-        Ok(queue) => Arc::new(queue),
-        Err(error) => {
-            warn!(%collector_id, %error, "failed to open collector disk queue; forwarder disabled");
-            return;
-        }
-    };
+    let queue = shared_queue;
     let writer_collector_id = collector_id.clone();
     let writer_queue = Arc::clone(&queue);
     let writer_shutdown = shutdown.clone();
@@ -605,14 +734,87 @@ async fn drain_queue_to_core(
         }
         let accepted = response.accepted;
         let rejected = response.rejected;
+        let duplicate_already_durable = response.duplicate_already_durable;
         let batch_len = u64::try_from(batch.records.len())
             .context("collector queue batch length exceeds u64")?;
-        let accounted = accepted.checked_add(rejected);
+        let accounted = accepted
+            .checked_add(rejected)
+            .and_then(|n| n.checked_add(duplicate_already_durable));
         if accounted != Some(batch_len) {
             anyhow::bail!(
                 "core ingest accounting mismatch: accepted={accepted} \
-                 rejected={rejected} submitted={batch_len}; batch retained for replay"
+                 rejected={rejected} duplicate={duplicate_already_durable} \
+                 submitted={batch_len}; batch retained for replay"
             );
+        }
+
+        // Critical observations may retire ONLY when the core explicitly
+        // reports a durable or terminal per-record outcome. A v6-or-older
+        // core cannot express that contract; keep the batch for replay rather
+        // than advancing the collector checkpoint across volatile acceptance.
+        let critical_ids: std::collections::BTreeSet<&str> = batch
+            .records
+            .iter()
+            .filter(|record| {
+                record.update.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE
+            })
+            .map(|record| record.update.observation_id.as_str())
+            .collect();
+        if !critical_ids.is_empty() {
+            if response.protocol_version < 7 {
+                anyhow::bail!(
+                    "core protocol {} lacks critical durable receipt outcomes; batch retained",
+                    response.protocol_version
+                );
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            let mut durable_count = 0_u64;
+            let mut duplicate_count = 0_u64;
+            let mut terminal_count = 0_u64;
+            for outcome in &response.outcomes {
+                if critical_ids.contains(outcome.observation_id.as_str())
+                    && seen.insert(outcome.observation_id.as_str())
+                {
+                    match outcome.disposition.as_str() {
+                        "durably_accepted" => durable_count += 1,
+                        "duplicate_already_durable" => duplicate_count += 1,
+                        "terminal_rejection" => terminal_count += 1,
+                        other => anyhow::bail!(
+                            "core returned unknown critical outcome '{other}'; batch retained"
+                        ),
+                    }
+                }
+            }
+            if seen.len() != critical_ids.len()
+                || durable_count != response.durably_accepted
+                || duplicate_count != response.duplicate_already_durable
+            {
+                anyhow::bail!(
+                    "core critical receipt outcome mismatch: critical={} outcomes={} \
+                     durable={}/{} duplicate={}/{}; batch retained",
+                    critical_ids.len(),
+                    seen.len(),
+                    durable_count,
+                    response.durably_accepted,
+                    duplicate_count,
+                    response.duplicate_already_durable
+                );
+            }
+            metrics::counter!(
+                "bonsai_critical_observations_core_durable_total",
+                "collector_id" => collector_id.to_string()
+            )
+            .increment(durable_count);
+            metrics::counter!(
+                "bonsai_critical_observations_core_duplicate_total",
+                "collector_id" => collector_id.to_string()
+            )
+            .increment(duplicate_count);
+            metrics::counter!(
+                "bonsai_critical_observations_core_terminal_total",
+                "collector_id" => collector_id.to_string()
+            )
+            .increment(terminal_count);
         }
         let accepted = accepted as usize;
         let rejected = rejected as usize;
@@ -741,6 +943,11 @@ async fn queue_bus_updates_debounced(
                         last_forward.insert(key, now);
                     }
                 }
+                if crate::observation::is_critical_interface_oper_observation(&update) {
+                    // Journal-first admission already placed this observation
+                    // in the same collector queue before volatile fanout.
+                    continue;
+                }
                 let proto = telemetry_to_ingest_update(collector_id, &update)?;
                 queue.append(proto, collector_id)?;
             }
@@ -775,6 +982,9 @@ async fn queue_bus_updates_summary(
             received = rx.recv() => {
                 match received {
                     Some(update) => {
+                        if crate::observation::is_critical_interface_oper_observation(&update) {
+                            continue;
+                        }
                         let classified = update.classify();
                         if let TelemetryEvent::InterfaceStats { .. } = classified {
                             // M5.2B: observations carrying authoritative
@@ -859,7 +1069,7 @@ struct QueueStats {
     max_age_hours: u64,
 }
 
-struct CollectorQueue {
+pub struct CollectorQueue {
     inner: Mutex<CollectorQueueInner>,
     notify: tokio::sync::Notify,
     drain_batch_size: usize,
@@ -874,7 +1084,7 @@ struct CollectorQueueInner {
 }
 
 impl CollectorQueue {
-    fn open(config: CollectorQueueConfig) -> Result<Self> {
+    pub fn open(config: CollectorQueueConfig) -> Result<Self> {
         fs::create_dir_all(&config.path)
             .with_context(|| format!("failed to create collector queue dir '{}'", config.path))?;
         let data_path = Path::new(&config.path).join(QUEUE_DATA_FILE);
@@ -929,6 +1139,22 @@ impl CollectorQueue {
         Ok(())
     }
 
+    /// Append selected critical evidence with a fail-closed configured-byte
+    /// check. Unlike legacy best-effort records, critical observations are
+    /// never silently evicted to make room for newer evidence: exhaustion is
+    /// admission failure/backpressure.
+    fn append_critical(
+        &self,
+        update: ProtoTelemetryIngestUpdate,
+        collector_id: &str,
+    ) -> Result<()> {
+        let mut inner = self.inner.lock().expect("collector queue lock poisoned");
+        inner.append_critical(update, collector_id)?;
+        drop(inner);
+        self.notify.notify_waiters();
+        Ok(())
+    }
+
     fn next_batch(&self, collector_id: &str) -> Result<QueueBatch> {
         let mut inner = self.inner.lock().expect("collector queue lock poisoned");
         inner.enforce_limits(collector_id)?;
@@ -961,6 +1187,12 @@ impl CollectorQueueInner {
         if payload.len() > u32::MAX as usize {
             anyhow::bail!("collector queue record exceeds u32 length limit");
         }
+        if payload.len() > crate::observation::MAX_OBSERVATION_RECORD_BYTES {
+            anyhow::bail!(
+                "collector queue record exceeds {} byte bounded receipt limit",
+                crate::observation::MAX_OBSERVATION_RECORD_BYTES
+            );
+        }
 
         let mut file = OpenOptions::new()
             .append(true)
@@ -976,6 +1208,29 @@ impl CollectorQueueInner {
         file.write_all(&payload)?;
         file.sync_data()?;
         Ok(())
+    }
+
+    fn append_critical(
+        &mut self,
+        update: ProtoTelemetryIngestUpdate,
+        collector_id: &str,
+    ) -> Result<()> {
+        if self.max_bytes > 0 {
+            let encoded_len = update.encoded_len() as u64 + QUEUE_RECORD_HEADER_BYTES;
+            let current_len = fs::metadata(&self.data_path)?.len();
+            if current_len.saturating_add(encoded_len) > self.max_bytes {
+                metrics::counter!(
+                    "bonsai_critical_observation_queue_full_total",
+                    "collector_id" => collector_id.to_string()
+                )
+                .increment(1);
+                anyhow::bail!(
+                    "collector queue critical admission byte limit exhausted                      (current={current_len} record={encoded_len} max={})",
+                    self.max_bytes
+                );
+            }
+        }
+        self.append(update)
     }
 
     fn next_batch(&mut self, limit: usize, collector_id: &str) -> Result<QueueBatch> {
@@ -1004,13 +1259,17 @@ impl CollectorQueueInner {
                 Some(record) => {
                     offset = record.next_offset;
                     if self.is_expired(record.enqueued_at_ns) {
+                        // Do not advance the durable checkpoint here. The
+                        // checkpoint may cover only a contiguous prefix whose
+                        // records all have terminal dispositions. Retention
+                        // enforcement rewrites expired holes explicitly on the
+                        // next queue cycle.
                         warn!(
                             %collector_id,
                             next_offset = record.next_offset,
-                            "dropping expired collector queue record"
+                            "expired collector queue record blocks checkpoint; retention enforcement required"
                         );
-                        self.write_ack(record.next_offset)?;
-                        continue;
+                        break;
                     }
                     records.push(QueuedRecord {
                         update: record.update,
@@ -1030,6 +1289,14 @@ impl CollectorQueueInner {
         let mut dropped_expired = 0_u64;
         for record in records {
             if self.is_expired(record.enqueued_at_ns) {
+                if record.update.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE
+                {
+                    self.record_retention_gap(
+                        collector_id,
+                        &record,
+                        "expired_before_terminal_core_disposition",
+                    )?;
+                }
                 dropped_expired += 1;
             } else {
                 retained.push(record);
@@ -1039,7 +1306,26 @@ impl CollectorQueueInner {
         let mut dropped_for_size = 0_u64;
         if self.max_bytes > 0 {
             while retained_size(&retained) > self.max_bytes {
-                retained.remove(0);
+                let Some(pos) = retained.iter().position(|record| {
+                    record.update.observation_class
+                        != crate::observation::CLASS_INTERFACE_OPER_STATE
+                }) else {
+                    warn!(
+                        %collector_id,
+                        retained_bytes = retained_size(&retained),
+                        max_bytes = self.max_bytes,
+                        "collector queue over byte limit with only critical evidence retained; new critical admission is backpressured"
+                    );
+                    break;
+                };
+                let dropped = retained.remove(pos);
+                if !dropped.update.observation_class.is_empty() {
+                    metrics::counter!(
+                        "bonsai_collector_queue_critical_retention_gap_total",
+                        "collector_id" => collector_id.to_string()
+                    )
+                    .increment(1);
+                }
                 dropped_for_size += 1;
             }
         }
@@ -1054,6 +1340,39 @@ impl CollectorQueueInner {
                 "collector queue retention compacted records"
             );
         }
+        Ok(())
+    }
+
+    fn record_retention_gap(
+        &self,
+        collector_id: &str,
+        record: &RawQueuedRecord,
+        reason: &str,
+    ) -> Result<()> {
+        // Small explicit terminal-disposition ledger for critical evidence
+        // removed by local retention. This is not positive observation
+        // evidence and not another forwarding spool; it preserves an auditable
+        // gap when the retention contract expires data before Core admission.
+        let path = self.data_path.with_file_name("queue-retention-gaps.jsonl");
+        let row = serde_json::json!({
+            "kind": "collector_queue_retention_gap",
+            "collector_id": collector_id,
+            "observation_class": record.update.observation_class,
+            "observation_id": record.update.observation_id,
+            "target": record.update.target,
+            "path": record.update.path,
+            "enqueued_at_ns": record.enqueued_at_ns,
+            "next_offset": record.next_offset,
+            "reason": reason,
+            "recorded_at_ns": now_unix_ns(),
+        });
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        file.write_all(row.to_string().as_bytes())?;
+        file.write_all(
+            b"
+",
+        )?;
+        file.sync_data()?;
         Ok(())
     }
 
@@ -1104,6 +1423,7 @@ impl CollectorQueueInner {
             tmp.sync_data()?;
         }
         fs::rename(&tmp_path, &self.data_path)?;
+        sync_parent_dir(&self.data_path)?;
         self.write_ack(0)
     }
 
@@ -1126,16 +1446,37 @@ impl CollectorQueueInner {
                 self.ack_path.display()
             )
         })?;
-        Ok(raw.trim().parse().unwrap_or(0))
-    }
-
-    fn write_ack(&self, offset: u64) -> Result<()> {
-        fs::write(&self.ack_path, offset.to_string()).with_context(|| {
+        raw.trim().parse::<u64>().with_context(|| {
             format!(
-                "failed to write collector queue ack '{}'",
+                "collector queue ack '{}' is corrupt; refusing to invent a checkpoint",
                 self.ack_path.display()
             )
         })
+    }
+
+    fn write_ack(&self, offset: u64) -> Result<()> {
+        // Atomic checkpoint publication: a crash must expose either the old
+        // or new offset, never a half-written decimal string. The data-file
+        // records are already sync_data'd at append/rewrite time; syncing the
+        // directory after rename publishes the checkpoint file itself.
+        let tmp_path = self.ack_path.with_extension("ack.tmp");
+        {
+            let mut tmp = File::create(&tmp_path).with_context(|| {
+                format!(
+                    "failed to create collector queue ack checkpoint '{}'",
+                    tmp_path.display()
+                )
+            })?;
+            tmp.write_all(offset.to_string().as_bytes())?;
+            tmp.sync_all()?;
+        }
+        fs::rename(&tmp_path, &self.ack_path).with_context(|| {
+            format!(
+                "failed to publish collector queue ack '{}'",
+                self.ack_path.display()
+            )
+        })?;
+        sync_parent_dir(&self.ack_path)
     }
 
     fn is_expired(&self, enqueued_at_ns: i64) -> bool {
@@ -1154,6 +1495,13 @@ struct RawQueuedRecord {
     payload: Vec<u8>,
     update: ProtoTelemetryIngestUpdate,
     next_offset: u64,
+}
+
+fn sync_parent_dir(path: &Path) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .with_context(|| format!("failed to sync queue directory '{}'", parent.display()))
 }
 
 fn read_record(file: &mut File, offset: u64) -> Result<Option<RawQueuedRecord>> {
@@ -1178,6 +1526,13 @@ fn read_record(file: &mut File, offset: u64) -> Result<Option<RawQueuedRecord>> 
     }
 
     let payload_len = u32::from_le_bytes(len_bytes) as usize;
+    if payload_len > crate::observation::MAX_OBSERVATION_RECORD_BYTES {
+        // Never allocate attacker/corruption-controlled memory. Truncate at
+        // the framing boundary so restart recovery exposes a clean prefix
+        // instead of repeatedly failing on the same corrupt record.
+        file.set_len(offset)?;
+        return Ok(None);
+    }
     let mut payload = vec![0_u8; payload_len];
     match file.read_exact(&mut payload) {
         Ok(()) => {}
@@ -1533,6 +1888,172 @@ mod tests {
 
         assert_eq!(batch.records.len(), 1);
         assert_eq!(batch.records[0].update.timestamp_ns, fresh_b.timestamp_ns);
+    }
+
+    #[test]
+    fn expired_record_hole_does_not_advance_checkpoint_past_pending_prefix() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let mut queue = CollectorQueue::open(queue_config(tempdir.path(), 100_000, 1)).unwrap();
+        let valid_a = sample_proto("collector-a", 11);
+        let expired_b = sample_proto("collector-a", 12);
+        let valid_c = sample_proto("collector-a", 13);
+        let now = super::now_unix_ns();
+        let expired = now - 2 * 3_600_000_000_000_i64;
+        {
+            let inner = queue.inner.get_mut().unwrap();
+            inner
+                .rewrite_records(&[
+                    raw_record(valid_a.clone(), valid_a.encode_to_vec(), now),
+                    raw_record(expired_b.clone(), expired_b.encode_to_vec(), expired),
+                    raw_record(valid_c.clone(), valid_c.encode_to_vec(), now),
+                ])
+                .unwrap();
+        }
+
+        // Exercise the checkpoint scanner directly. Public next_batch first
+        // runs retention enforcement; the hole can still occur when expiry
+        // happens between enforcement and batch assembly, which is the race
+        // this regression closes.
+        let batch = {
+            let mut inner = queue.inner.lock().unwrap();
+            inner.next_batch(10, "collector-a").unwrap()
+        };
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.records[0].update.timestamp_ns, valid_a.timestamp_ns);
+        let ack = {
+            let inner = queue.inner.lock().unwrap();
+            inner.read_ack().unwrap()
+        };
+        assert_eq!(ack, 0, "expired hole must not commit past pending record A");
+    }
+
+    #[test]
+    fn corrupt_ack_checkpoint_fails_closed_instead_of_resetting_to_zero() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let queue = CollectorQueue::open(queue_config(tempdir.path(), 100_000, 1)).unwrap();
+        queue
+            .append(sample_proto("collector-a", 21), "collector-a")
+            .unwrap();
+        std::fs::write(tempdir.path().join("queue.ack"), "not-an-offset").unwrap();
+        assert!(queue.next_batch("collector-a").is_err());
+    }
+
+    #[test]
+    fn critical_append_is_backpressured_at_configured_byte_bound() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let probe = sample_proto("collector-a", 31);
+        let record_bytes = probe.encode_to_vec().len() as u64 + super::QUEUE_RECORD_HEADER_BYTES;
+        let queue = CollectorQueue::open(queue_config(tempdir.path(), record_bytes, 1)).unwrap();
+        let mut critical = probe.clone();
+        critical.observation_class = crate::observation::CLASS_INTERFACE_OPER_STATE.to_string();
+        critical.observation_id = "obs-1".to_string();
+        queue.append_critical(critical, "collector-a").unwrap();
+
+        let mut second = sample_proto("collector-a", 32);
+        second.observation_class = crate::observation::CLASS_INTERFACE_OPER_STATE.to_string();
+        second.observation_id = "obs-2".to_string();
+        let error = queue
+            .append_critical(second, "collector-a")
+            .expect_err("critical admission must fail at configured queue bound");
+        assert!(error.to_string().contains("byte limit exhausted"));
+        assert_eq!(queue.stats().unwrap().pending_records, 1);
+    }
+
+    fn critical_oper_update(state: &str) -> TelemetryUpdate {
+        TelemetryUpdate {
+            plan_id: "plan-a".to_string(),
+            session_id: "session-a".to_string(),
+            source_protocol: "gnmi".to_string(),
+            gnmi_path: Vec::new(),
+            is_delete: false,
+            collector_id: String::new(),
+            target: "192.0.2.10:57400".to_string(),
+            vendor: "nokia_srl".to_string(),
+            hostname: "leaf-a".to_string(),
+            role: String::new(),
+            site: String::new(),
+            timestamp_ns: 42,
+            path: "interface[name=ethernet-1/1]".to_string(),
+            value: json!({"oper-state": state}),
+        }
+    }
+
+    #[tokio::test]
+    async fn critical_admission_journals_observation_before_bus_fanout() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let queue = std::sync::Arc::new(
+            CollectorQueue::open(queue_config(tempdir.path(), 100_000, 1)).unwrap(),
+        );
+        let bus = crate::event_bus::InProcessBus::new(16);
+        super::CriticalObservationAdmission::install(
+            &bus,
+            std::sync::Arc::clone(&queue),
+            "collector-a",
+        )
+        .unwrap();
+
+        let outcome = bus.publish(critical_oper_update("down"));
+        assert_eq!(outcome, crate::event_bus::PublishOutcome::Enqueued);
+        let batch = queue.next_batch("collector-a").unwrap();
+        assert_eq!(batch.records.len(), 1);
+        let wire = &batch.records[0].update;
+        assert_eq!(
+            wire.observation_class,
+            crate::observation::CLASS_INTERFACE_OPER_STATE
+        );
+        assert!(!wire.observation_id.is_empty());
+        assert!(!wire.collector_epoch.is_empty());
+        assert_eq!(wire.collector_sequence, 1);
+        assert!(wire.collector_received_at_ns > 0);
+        assert_eq!(wire.event_time_quality, "source_reported_unverified");
+    }
+
+    #[tokio::test]
+    async fn critical_admission_control_workload_is_bounded_and_measurable() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let queue = std::sync::Arc::new(
+            CollectorQueue::open(queue_config(tempdir.path(), 10_000_000, 1)).unwrap(),
+        );
+        let bus = crate::event_bus::InProcessBus::new(1024);
+        super::CriticalObservationAdmission::install(
+            &bus,
+            std::sync::Arc::clone(&queue),
+            "collector-a",
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let before_rss = super::read_process_memory_bytes();
+        for i in 0..200_u64 {
+            let mut update = critical_oper_update(if i % 2 == 0 { "up" } else { "down" });
+            update.target = format!("192.0.2.{}:57400", 10 + (i % 8));
+            update.path = format!("interface[name=ethernet-1/{}]", (i % 16) + 1);
+            assert_eq!(
+                bus.publish(update),
+                crate::event_bus::PublishOutcome::Enqueued
+            );
+        }
+        let elapsed = started.elapsed();
+        let stats = queue.stats().unwrap();
+        let after_rss = super::read_process_memory_bytes();
+        assert_eq!(stats.pending_records, 200);
+        println!(
+            "critical_control_workload observations=200 elapsed_ms={} append_per_sec={:.1} queue_bytes={} rss_before={} rss_after={}",
+            elapsed.as_millis(),
+            200.0 / elapsed.as_secs_f64().max(0.000001),
+            stats.data_file_bytes,
+            before_rss,
+            after_rss
+        );
+    }
+
+    #[test]
+    fn forwarder_classification_selects_delete_at_interface_container() {
+        let mut update = critical_oper_update("down");
+        update.is_delete = true;
+        update.value = serde_json::Value::Null;
+        assert!(crate::observation::is_critical_interface_oper_observation(
+            &update
+        ));
     }
 
     #[test]
@@ -1929,6 +2450,9 @@ mod tests {
                     error: String::new(),
                     protocol_version: self.protocol_version,
                     rejected: self.rejected,
+                    duplicate_already_durable: 0,
+                    durably_accepted: 0,
+                    outcomes: Vec::new(),
                 },
             ))
         }

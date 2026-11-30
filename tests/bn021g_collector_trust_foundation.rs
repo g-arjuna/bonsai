@@ -469,6 +469,7 @@ fn telemetry_update(
         value_msgpack: rmp_serde::to_vec(&value).unwrap(),
         protocol_version: PROTOCOL_VERSION,
         interface_summary: None,
+        ..Default::default()
     }
 }
 
@@ -1095,6 +1096,7 @@ async fn provisional_payloads_cannot_gain_canonical_authority() {
         .unwrap(),
         protocol_version: PROTOCOL_VERSION,
         interface_summary: None,
+        ..Default::default()
     };
     // Relabel attempt: canonical gNMI path on a device target that is
     // NOT assigned to site-a → denied before reaching the bus.
@@ -2502,6 +2504,7 @@ fn netflow_update(
         value_msgpack: rmp_serde::to_vec(&value).unwrap(),
         protocol_version: PROTOCOL_VERSION,
         interface_summary: None,
+        ..Default::default()
     }
 }
 
@@ -2722,6 +2725,7 @@ async fn otlp_provisional_app_id_is_renamespaced() {
         .unwrap(),
         protocol_version: PROTOCOL_VERSION,
         interface_summary: None,
+        ..Default::default()
     };
     let resp = ingest_updates_full(&mut client, vec![update])
         .await

@@ -980,6 +980,26 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     let registry_path = registry_path_for_graph_path(&cfg.graph_path);
     info!(path = %registry_path.display(), "opening API registry");
     let registry = std::sync::Arc::new(ApiRegistry::open(&registry_path, cfg.target.clone())?);
+
+    // OI-1/OI-2: restore the narrow durable critical interface receipt
+    // journal after the graph-writer subscriber exists but before the ingest
+    // service is opened. Replay precedes live admission so recovered evidence
+    // cannot be overtaken by newer observations at startup.
+    if run_core && let Some(receipt_store) = registry.sqlite_store() {
+        let replay = ingest::replay_critical_observation_receipts(
+            &receipt_store,
+            &bus,
+            bonsai::observation::MAX_CRITICAL_RECEIPT_ROWS as usize,
+        )
+        .context("failed to replay durable critical observation receipts")?;
+        if replay.rows_read > 0 {
+            info!(
+                rows_read = replay.rows_read,
+                republished = replay.republished,
+                "critical operational observation receipts replayed"
+            );
+        }
+    }
     info!(path = %registry_path.display(), "API registry opened");
     info!(
         path = %cfg.credentials.path,
@@ -1482,6 +1502,21 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     };
 
     if run_collector && !run_core {
+        // OI-1/OI-2: install the journal-first critical interface admission
+        // boundary before any device-facing subscriber can publish. Failure
+        // is startup-fatal for collector mode: silently falling back to the
+        // lossy bus handoff would violate the advertised receipt contract.
+        let critical_queue = std::sync::Arc::new(
+            ingest::CollectorQueue::open(cfg.collector.queue.clone())
+                .context("failed to open collector disk queue")?,
+        );
+        ingest::CriticalObservationAdmission::install(
+            &bus,
+            std::sync::Arc::clone(&critical_queue),
+            &cfg.runtime.collector_id,
+        )
+        .context("failed to install critical observation durable admission")?;
+
         let queue_depth_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let queue_bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let queue_max_bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1519,6 +1554,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                 core_endpoint,
                 collector_id,
                 collector_config,
+                critical_queue,
                 tls_config,
                 forwarder_shutdown,
                 forwarder_counter,

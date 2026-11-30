@@ -81,6 +81,80 @@ Caveats:
   `accepted` count equals the submitted count and the strict equality
   still holds — old cores remain compatible.
 
+## OI-1/OI-2 critical interface observation receipt (protocol v7)
+
+Protocol v7 adds additive metadata for one explicitly selected critical
+observation family: provenance-bearing gNMI interface oper-state observations
+(`observation_class = "interface.oper_state"`). Records without
+`observation_class` remain ordinary best-effort telemetry and are not
+reinterpreted as durable evidence.
+
+For a critical record the collector assigns immutable transport identity
+before volatile event-bus fanout and journals the record first in the existing
+collector disk queue:
+
+- `observation_id`: stable idempotency key bound to the authenticated
+  collector identity, collector process epoch and collector-local sequence;
+- `collector_epoch` / `collector_sequence`: restart/replay identity dimensions
+  (not a claimed device-generated gNMI sequence);
+- `collector_received_at_ns`: collector receipt time, kept distinct from the
+  source timestamp;
+- `event_time_quality`: `source_reported_unverified` or `missing`; receipt
+  time is never relabelled as device event time.
+
+`TelemetryIngestResponse` remains backward compatible for legacy records:
+`accepted` remains the volatile core-publish disposition and `rejected` is
+terminal rejection. Critical records use disjoint receipt dispositions; a
+replay duplicate may still be republished for projection recovery but is
+counted as a duplicate rather than relabelled as a new acceptance. Two
+new disjoint counts apply only to critical records: `durably_accepted` means
+the immutable encoded observation was committed to the Core SQLite receipt
+journal before volatile publication, and `duplicate_already_durable` means the
+same immutable identity/content was already present. Per-record `outcomes` use
+`durably_accepted`, `duplicate_already_durable` or `terminal_rejection`. A v7
+collector must not advance its forwarding checkpoint across a critical record
+unless that record has one of these explicit outcomes. For mixed batches the
+accounting invariant is therefore:
+
+```text
+accepted + rejected + duplicate_already_durable == submitted
+```
+
+For batches containing no critical records the pre-v7 equality is unchanged
+because the duplicate count is zero.
+
+Durable acceptance is a replayable receipt boundary, not proof of graph
+projection. Core startup replays retained receipts in admission order before
+opening ingest. Duplicate replay may be republished to recover a crash between
+receipt and volatile publication; the interface-state projection suppresses an
+equivalent repeated current state instead of fabricating a second transition.
+A first observed down state is receipt-classified as a baseline observation,
+not as a witnessed up→down transition. Explicit gNMI deletes are withdrawals.
+
+Terminal critical rejections are recorded in a bounded Core rejection ledger
+before the checkpoint may retire them. The ledger is negative disposition
+evidence only; it never authorizes projection.
+
+The selected boundary is intentionally narrow. It is not universal telemetry
+durability, a second collector spool, a second event bus, a second graph
+authority, or a claim that events lost before collector receipt can be
+reconstructed. Current implementation limits are one MiB per encoded record,
+100,000 critical receipt rows and 1 GiB of critical receipt payload bytes;
+collector queue exhaustion backpressures critical admission rather than
+silently falling back to the volatile path. Critical collector-queue retention
+removal is recorded in a local `queue-retention-gaps.jsonl` terminal-gap
+ledger before compaction.
+
+## OI-3 prepared metric descriptor boundary
+
+The durable receipt contract intentionally carries observation time, receipt
+time, canonical scoped interface identity, lifecycle and source/session
+provenance as separate fields so typed counters can reuse them. OI-3 must add
+metric kind, typed value, semantic unit, direction, counter width/reset
+domain, sampling cadence and coverage explicitly; it must not infer missing
+counter values as zero or treat wall-clock ingestion time as device event
+time. Counter summarization remains outside this increment.
+
 ## Forwarding Modes
 
 The collector can be configured in one of three forwarding modes via `[collector.filter.counter_forward_mode]`:
