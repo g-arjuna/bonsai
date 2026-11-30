@@ -1,0 +1,35 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test -p bonsai --lib --offline --profile ci critical -- --test-threads=2
+    Finished `ci` profile [optimized] target(s) in 0.51s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 25 tests
+test enrichment::servicenow::tests::criticality_mapping_covers_known_codes ... ok
+test graph::tests::critical_interface_delete_projects_explicit_withdrawal ... ok
+test graph::tests::critical_interface_replay_is_idempotent_by_source_position ... ok
+test graph::tests::physical_and_subinterface_names_remain_distinct_critical_subjects ... ok
+test graph::tests::scoped_critical_interface_identities_do_not_collide_on_shared_management_address ... ok
+test graph::tests::stale_critical_interface_observation_cannot_overwrite_newer_projection ... ok
+test ingest::tests::critical_admission_assigns_monotonic_positions_across_updates ... ok
+test graph::tests::unpositioned_legacy_update_cannot_overwrite_positioned_critical_projection ... ok
+test ingest::tests::critical_admission_journals_observation_before_bus_fanout ... ok
+test ingest::tests::critical_append_is_backpressured_at_configured_byte_bound ... ok
+test ingest::tests::drain_acks_critical_batch_with_exact_v7_durable_outcome ... ok
+test ingest::tests::drain_acks_critical_duplicate_and_terminal_dispositions ... ok
+test ingest::tests::drain_retains_batch_when_outcomes_are_returned_without_critical_records ... ok
+test ingest::tests::drain_retains_critical_batch_for_legacy_core_without_outcomes ... ok
+test ingest::tests::drain_retains_critical_batch_on_duplicate_outcome_identity ... ok
+test ingest::tests::drain_retains_critical_batch_on_missing_outcome ... ok
+test ingest::tests::drain_retains_critical_batch_on_outcome_count_contradiction ... ok
+test ingest::tests::critical_admission_control_workload_is_bounded_and_measurable ... ok
+test ingest::tests::drain_retains_critical_batch_on_unknown_or_malformed_outcomes ... ok
+test ingest::tests::expired_critical_observation_is_retained_and_forwarded ... ok
+test observation::tests::critical_srl_oper_state_is_selected ... ok
+test observation::tests::structured_gnmi_interface_identity_governs_critical_extraction ... ok
+test observation::tests::unrelated_interface_child_delete_is_not_critical ... ok
+test output::servicenow_em::tests::critical_passes_any_min ... ok
+test ingest::tests::failed_critical_admission_does_not_publish_through_broadcast_tap ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 1047 filtered out; finished in 6.40s
+

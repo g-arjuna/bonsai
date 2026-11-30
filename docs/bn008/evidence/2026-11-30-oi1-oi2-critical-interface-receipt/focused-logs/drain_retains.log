@@ -1,0 +1,21 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test -p bonsai --lib --offline --profile ci drain_retains -- --test-threads=2
+    Finished `ci` profile [optimized] target(s) in 0.49s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 11 tests
+test ingest::tests::drain_retains_batch_on_accounting_mismatch ... ok
+test ingest::tests::drain_retains_batch_on_impossible_counts ... ok
+test ingest::tests::drain_retains_batch_on_protocol_version_skew ... ok
+test ingest::tests::drain_retains_batch_when_outcomes_are_returned_without_critical_records ... ok
+test ingest::tests::drain_retains_critical_batch_for_legacy_core_without_outcomes ... ok
+test ingest::tests::drain_retains_critical_batch_on_duplicate_outcome_identity ... ok
+test ingest::tests::drain_retains_critical_batch_on_missing_outcome ... ok
+test ingest::tests::drain_retains_critical_batch_on_outcome_count_contradiction ... ok
+test ingest::tests::drain_retains_critical_batch_on_unknown_or_malformed_outcomes ... ok
+test ingest::tests::drain_retains_batch_on_bus_router_overload ... ok
+test ingest::tests::drain_retains_records_on_retryable_core_failure ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 1061 filtered out; finished in 3.47s
+

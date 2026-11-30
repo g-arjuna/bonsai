@@ -1,0 +1,25 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test -p bonsai --lib --offline --profile ci replay -- --test-threads=2
+    Finished `ci` profile [optimized] target(s) in 0.36s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 15 tests
+test bgp_reconciliation::tests::exact_bmp_replay_dedupes_but_conflicting_context_remains_ambiguous ... ok
+test graph::tests::critical_interface_replay_is_idempotent_by_source_position ... ok
+test ingest::tests::collector_queue_replays_after_restart_and_ack ... ok
+test ingest::tests::drain_replays_retained_batch_after_core_recovers ... ok
+test lldp_operational::tests::exact_replay_dedupes_and_conflicting_entries_are_not_overwritten ... ok
+test lldp_operational::tests::stale_equal_and_replay_ordering_is_explicit ... ok
+test lldp_relationships::tests::replayed_consistent_interface_evidence_dedupes_and_conflicts_remain_ambiguous ... ok
+test neighbor_reconciliation::tests::exact_duplicate_domain_assignment_is_replay_not_conflict ... ok
+test neighbor_reconciliation::tests::replayed_or_context_split_rows_for_one_attachment_are_not_multiple_candidates ... ok
+test sqlite_store::tests::observation_receipt_replay_is_in_durable_admission_order ... ok
+test graph::tests::bgp_session_replay_is_idempotent_across_restart ... ok
+test subscription_sessions::tests::superseded_execution_cannot_replay_into_authority ... ok
+test sqlite_store::tests::projection_completion_controls_replay_eligibility ... ok
+test typed_facts::tests::replayed_state_confers_no_authority ... ok
+test subscription_status::tests::replayed_pending_evidence_keeps_original_receipt_time ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1057 filtered out; finished in 5.48s
+
