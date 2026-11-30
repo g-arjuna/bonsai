@@ -711,7 +711,11 @@ mod tests {
             topology_id: None,
             local_interface_address: None,
             remote_interface_address: None,
+            local_interface_id: None,
+            remote_interface_id: None,
             resolution_status: "advertised_logical_relationship".into(),
+            traffic_engineering: None,
+            segment_routing: None,
             evidence_refs: vec![format!("evidence-{id}")],
         }
     }
@@ -736,6 +740,10 @@ mod tests {
                 fragment_ids: Vec::new(),
                 evidence_refs: Vec::new(),
                 evidence_refs_omitted: 0,
+                segment_routing: None,
+                segment_routing_observations: Vec::new(),
+                segment_routing_conflicting_attributes: Vec::new(),
+                segment_routing_resolution_eligibility: None,
             })
             .collect();
         LogicalTopology {

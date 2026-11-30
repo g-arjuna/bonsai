@@ -1589,7 +1589,7 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     parsers: vec!["native_rust_json".into()],
                     scope_notes: vec![
                         "OSPFv2 neighbor and LSDB evidence normalized as protocol-specific operational state".into(),
-                        "fixture-qualified synthetic control only; this IGP feature is not release-qualified and live acquisition/topology authority remain unqualified".into(),
+                        "experimental fixed-envelope acquisition and synthetic-control normalization are implemented; live qualification and forwarding authority remain unqualified".into(),
                         "2-Way, Full and other FRR states are preserved rather than collapsed into generic health".into(),
                     ],
                     requires: vec![],
@@ -1617,9 +1617,58 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     acquisition: vec![AcquisitionContract {
                         kind: AcquisitionKind::CliObservation,
                         contracts: vec![
-                            "frr_verified_ssh_igp_snapshot_v1".into(),
+                            "frr_verified_ssh_igp_snapshot_v2".into(),
                             "frr_vtysh_show_ip_ospf_vrf_all_neighbor_detail_json".into(),
                             "frr_vtysh_show_ip_ospf_vrf_all_database_detail_json".into(),
+                        ],
+                    }],
+                    normalizer: Some(NormalizerRef {
+                        id: "frr_igp_operational_normalizer".into(),
+                        revision: IGP_PARSER_REVISION.into(),
+                        mapping_revision: None,
+                    }),
+                    promotion: PromotionState::Shadow,
+                },
+            ),
+            (
+                "ospfv3.frr_json".into(),
+                FeatureFlag {
+                    enabled: true,
+                    parsers: vec!["native_rust_json".into()],
+                    scope_notes: vec![
+                        "OSPFv3 neighbor and LSDB evidence normalized as protocol-specific operational state".into(),
+                        "experimental fixed-envelope acquisition and synthetic-control normalization are implemented; live qualification and forwarding authority remain unqualified".into(),
+                        "the pinned FRR neighbor/database output does not expose the OSPFv3 instance ID, so instance completeness and topology eligibility remain explicitly provisional rather than fabricating instance zero".into(),
+                        "link-local interface identity and interface-scoped Link-LSA identity are preserved as typed evidence".into(),
+                    ],
+                    requires: vec![],
+                    conflicts: vec![],
+                    support: SupportState::Unknown,
+                    evidence: vec![
+                        ApplicabilityEvidence {
+                            kind: "vendor_document".into(),
+                            source: "FRRouting ospf6d vtysh JSON neighbor/database implementation contract".into(),
+                            revision: Some(
+                                "frr-10.6.1 commit 71da51baee6fb2a02b24262defc46591c86e8a81"
+                                    .into(),
+                            ),
+                            scope: Some("platform=frr namespace=default feature=ospfv3.frr_json".into()),
+                            claim: SupportState::Unknown,
+                        },
+                        ApplicabilityEvidence {
+                            kind: "internal_test".into(),
+                            source: "tests/fixtures/igp synthetic control corpus".into(),
+                            revision: Some("frr_igp_operational_synthetic_control_v3".into()),
+                            scope: Some("normalization only; not genuine operational evidence".into()),
+                            claim: SupportState::Unknown,
+                        },
+                    ],
+                    acquisition: vec![AcquisitionContract {
+                        kind: AcquisitionKind::CliObservation,
+                        contracts: vec![
+                            "frr_verified_ssh_igp_snapshot_v2".into(),
+                            "frr_vtysh_show_ipv6_ospf6_neighbor_detail_json".into(),
+                            "frr_vtysh_show_ipv6_ospf6_database_detail_json".into(),
                         ],
                     }],
                     normalizer: Some(NormalizerRef {
@@ -1637,7 +1686,7 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     parsers: vec!["native_rust_json".into()],
                     scope_notes: vec![
                         "IS-IS neighbor and LSP evidence normalized as protocol-specific operational state".into(),
-                        "fixture-qualified synthetic control only; this IGP feature is not release-qualified and live acquisition/topology authority remain unqualified".into(),
+                        "experimental fixed-envelope acquisition and synthetic-control normalization are implemented; live qualification and forwarding authority remain unqualified".into(),
                         "dynamic-hostname adjacency labels are not reclassified as system identifiers".into(),
                     ],
                     requires: vec![],
@@ -1665,7 +1714,7 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     acquisition: vec![AcquisitionContract {
                         kind: AcquisitionKind::CliObservation,
                         contracts: vec![
-                            "frr_verified_ssh_igp_snapshot_v1".into(),
+                            "frr_verified_ssh_igp_snapshot_v2".into(),
                             "frr_vtysh_show_isis_vrf_all_neighbor_detail_json".into(),
                             "frr_vtysh_show_isis_vrf_all_database_detail_json".into(),
                         ],

@@ -92,6 +92,8 @@ class FakeClient:
             base_capture.VERSION_COMMAND: b'{"version":"10.6.1_git","hostName":"frr2"}',
             igp_capture.OSPF_NEIGHBOR_COMMAND: b'{"default":{"neighbors":{}}}',
             igp_capture.OSPF_LSDB_COMMAND: b'{"default":{"routerLinkStates":{"areas":{}}}}',
+            igp_capture.OSPFV3_NEIGHBOR_COMMAND: b'{"192.0.2.2%eth1":{"area":"0.0.0.0","interface":"eth1","localLinkLocalAddress":"fe80::1","linkLocalAddress":"fe80::2","neighborState":"Full"}}',
+            igp_capture.OSPFV3_LSDB_COMMAND: b'{"areaScopedLinkStateDb":[],"interfaceScopedLinkStateDb":[],"asScopedLinkStateDb":[]}',
             igp_capture.ISIS_NEIGHBOR_COMMAND: b'{"areas":[]}',
             igp_capture.ISIS_LSDB_COMMAND: b'{"areas":[]}',
         }
@@ -129,10 +131,12 @@ def test_main_executes_exact_fixed_igp_commands(monkeypatch, capsys):
         base_capture.VERSION_COMMAND,
         igp_capture.OSPF_NEIGHBOR_COMMAND,
         igp_capture.OSPF_LSDB_COMMAND,
+        igp_capture.OSPFV3_NEIGHBOR_COMMAND,
+        igp_capture.OSPFV3_LSDB_COMMAND,
         igp_capture.ISIS_NEIGHBOR_COMMAND,
         igp_capture.ISIS_LSDB_COMMAND,
     ]
-    assert envelope["acquisition_contract"] == "frr_verified_ssh_igp_snapshot_v1"
+    assert envelope["acquisition_contract"] == "frr_verified_ssh_igp_snapshot_v2"
     assert envelope["acquisition_batch"]["atomic_snapshot"] is False
     assert envelope["host_key"]["sha256"].startswith("SHA256:")
     for family in igp_capture.FAMILY_ORDER:
@@ -154,6 +158,8 @@ def test_unselected_family_is_explicitly_not_attempted(monkeypatch, capsys):
     envelope = invoke(monkeypatch, capsys, FakeClient(), families="ospf_neighbors")
     assert envelope["commands"]["ospf_neighbors"]["outcome"] == "complete"
     assert envelope["commands"]["ospf_lsdb"]["outcome"] == "not_attempted"
+    assert envelope["commands"]["ospfv3_neighbors"]["outcome"] == "not_attempted"
+    assert envelope["commands"]["ospfv3_lsdb"]["outcome"] == "not_attempted"
     assert envelope["commands"]["isis_neighbors"]["outcome"] == "not_attempted"
     assert envelope["commands"]["isis_lsdb"]["outcome"] == "not_attempted"
 

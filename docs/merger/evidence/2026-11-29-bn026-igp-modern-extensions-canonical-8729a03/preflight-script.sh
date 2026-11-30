@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -u
+cd /home/arjuna/Desktop/bonsai-igp-modern
+FROZEN_SHA="8729a03d9d89ca7740d59fde70147c6efd012250"
+BASE_SHA="36cf1628ede9e806bd010d97dba9b7e80acc64c1"
+LANE="/home/arjuna/.cache/bonsai-ci/build-lane"
+LBUG="/home/arjuna/.cache/bonsai-ci/lbug-native"
+PLAYWRIGHT_BROWSERS_PATH="/home/arjuna/.cache/bonsai-ci/ms-playwright"
+export PLAYWRIGHT_BROWSERS_PATH
+failures=0
+check() {
+  local name="$1"; shift
+  local out rc
+  out="$({ "$@"; } 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'CHECK %-42s PASS\n' "$name"
+    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/  /' | head -35
+  else
+    printf 'CHECK %-42s FAIL rc=%s\n' "$name" "$rc"
+    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/  /' | head -35
+    failures=$((failures + 1))
+  fi
+}
+
+echo "BN026 PR103 corrected canonical preflight"
+echo "started=$(date -Is)"
+echo "frozen_sha=$FROZEN_SHA"
+echo "integration_base=$BASE_SHA"
+echo "worktree=$(pwd)"
+echo "branch=$(git branch --show-current)"
+echo "canonical_command=scripts/ci/build-lane.sh --dir $LANE --lbug-native $LBUG -- env CARGO_BUILD_JOBS=2 CARGO_PROFILE=ci GATE_BASE=origin/main PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH scripts/ci/gates.sh l0 l1 l2 l3"
+echo
+
+echo "required identity/base"
+check frozen_sha_is_exact test "$(git rev-parse HEAD)" = "$FROZEN_SHA"
+check pushed_branch_sha_is_exact test "$(git rev-parse origin/feat/bn026-igp-modern-extensions)" = "$FROZEN_SHA"
+check base_is_exact test "$(git rev-parse origin/main)" = "$BASE_SHA"
+check merge_base_is_exact test "$(git merge-base origin/main HEAD)" = "$BASE_SHA"
+check branch_matches test "$(git branch --show-current)" = "feat/bn026-igp-modern-extensions"
+check tracked_tree_clean bash -c 'git diff --quiet && git diff --cached --quiet'
+echo
+
+echo "trusted lane and toolchain"
+check build_lane_wrapper_executable test -x scripts/ci/build-lane.sh
+check gates_script_executable test -x scripts/ci/gates.sh
+check shared_lane_directory_present test -d "$LANE"
+check lbug_native_manifest_present test -f "$LBUG/manifest.json"
+check lbug_native_bundle_verified bash scripts/ci/lbug-native-prepare.sh --verify "$LBUG"
+check sccache_binary_available command -v sccache
+check sccache_server_responds sccache --show-stats
+check mold_linker_available command -v mold
+check cargo_available cargo --version
+check rustc_available rustc -Vv
+echo
+
+echo "cargo configuration"
+echo "cargo_config_jobs=$(sed -n 's/^jobs = //p' .cargo/config.toml | head -1)"
+echo 'cargo_config_rustc_wrapper="sccache"'
+echo "cargo_profile=ci"
+echo "CARGO_BUILD_JOBS=2"
+check rustc_wrapper_is_sccache grep -q 'rustc-wrapper = "sccache"' .cargo/config.toml
+check mold_rustflag_configured grep -q -- '-fuse-ld=mold' .cargo/config.toml
+echo
+
+echo "single heavyweight cargo ownership"
+check lane_lock_currently_available flock -n "$LANE/.lane.lock" -c true
+echo
+
+echo "python and browser dependencies"
+check python_available python3 --version
+check virtualenv_python_present test -x .venv/bin/python
+check pytest_importable .venv/bin/python -m pytest --version
+check python_sdk_importable bash -c 'cd python && ../.venv/bin/python -c "import bonsai_sdk; print(\"bonsai_sdk import OK\")"'
+check node_available node --version
+check npm_available npm --version
+check playwright_driver_present test -x tests/ui_driver/node_modules/.bin/playwright
+check playwright_chromium_resolves bash -c 'cd tests/ui_driver && node --input-type=module -e "import { chromium } from \"@playwright/test\"; console.log(chromium.executablePath())"'
+check playwright_chromium_executable test -x "$PLAYWRIGHT_BROWSERS_PATH/chromium-1254/chrome-linux64/chrome"
+echo
+
+echo "host resources"
+df -h . "$LANE" | sed -n '1,4p'
+free -h | sed -n '1,3p'
+mem_available_kib=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
+disk_available_kib=$(df --output=avail -k . | tail -1 | tr -d ' ')
+echo "mem_available_kib=$mem_available_kib"
+echo "disk_available_kib=$disk_available_kib"
+check memory_headroom_at_least_8gib test "$mem_available_kib" -ge 8388608
+check disk_headroom_at_least_20gib test "$disk_available_kib" -ge 20971520
+echo
+
+echo "sccache_stats_before_canonical"
+sccache --show-stats || true
+echo
+echo "preflight_failures=$failures"
+if [ "$failures" -eq 0 ]; then
+  echo "preflight_result=PASS"
+else
+  echo "preflight_result=FAIL"
+fi
+exit "$failures"

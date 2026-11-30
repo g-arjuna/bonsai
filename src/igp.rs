@@ -24,13 +24,18 @@ use std::{
 };
 
 pub const IGP_PARSER_ID: &str = "frr_igp_operational_normalizer";
-pub const IGP_PARSER_REVISION: &str = "2026-11-29.review-corrected-v3";
+pub const IGP_PARSER_REVISION: &str = "2026-11-29.operational-ospfv3-te-sr-v6";
 /// Retained evidence written by the immediately preceding semantic revision
 /// remains readable as historical evidence. It is not reinterpreted as though
 /// it had been produced by the current normalizer; topology derivation treats
 /// it as a legacy/qualification restriction.
-pub const IGP_PARSER_COMPATIBLE_REVISIONS: &[&str] =
-    &[IGP_PARSER_REVISION, "2026-11-28.review-corrected-v2"];
+pub const IGP_PARSER_COMPATIBLE_REVISIONS: &[&str] = &[
+    IGP_PARSER_REVISION,
+    "2026-11-29.operational-ospfv3-te-sr-v5",
+    "2026-11-29.operational-ospfv3-v4",
+    "2026-11-29.review-corrected-v3",
+    "2026-11-28.review-corrected-v2",
+];
 pub const MAX_IGP_INPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_IGP_ENVELOPE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IGP_AGGREGATE_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -44,6 +49,18 @@ pub const MAX_IGP_DIAGNOSTICS: usize = 256;
 pub const MAX_EXTENSION_FIELDS_PER_RECORD: usize = 128;
 pub const MAX_EXTENSION_BYTES_PER_RECORD: usize = 64 * 1024;
 pub const MAX_CAPTURE_EXTENSION_BYTES: usize = 1024 * 1024;
+pub const MAX_TYPED_ADJACENCY_SIDS_PER_RELATIONSHIP: usize = 128;
+pub const MAX_TYPED_PREFIX_SIDS_PER_PREFIX: usize = 64;
+pub const MAX_TYPED_SR_ALGORITHMS_PER_NODE: usize = 64;
+pub const MAX_CAPTURE_TYPED_ADJACENCY_SIDS: usize = 20_000;
+pub const MAX_CAPTURE_TYPED_PREFIX_SIDS: usize = 50_000;
+pub const MAX_CAPTURE_TYPED_SR_ALGORITHMS: usize = 10_000;
+pub const MAX_CAPTURE_TE_PRIORITY_VALUES: usize = 100_000;
+pub const MAX_CAPTURE_TYPED_EXTENSION_BYTES: usize = 1024 * 1024;
+pub const MAX_TYPED_EVIDENCE_STRING_BYTES: usize = 256;
+pub const MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD: usize = 32;
+pub const MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS: usize = 64;
+pub const MAX_MPLS_LABEL: u64 = 1_048_575;
 pub const MAX_VRF_CONTEXTS: usize = 256;
 pub const MAX_AREA_CONTEXTS: usize = 512;
 pub const IGP_EVIDENCE_BOUNDARY: &str =
@@ -285,6 +302,285 @@ pub struct IsisAdjacencyDetails {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AliasedValueObservation {
+    pub source_key: String,
+    pub raw_representation: String,
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsed_numeric_value: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtendedAdministrativeGroupWordEvidence {
+    /// Zero-based index of the independent 32-bit extended affinity word.
+    /// Indices are semantic bit positions and must never be compacted away.
+    pub word_index: u32,
+    pub value: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_representation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtendedAdministrativeGroupConflictEvidence {
+    pub word_index: u32,
+    pub observations: Vec<AliasedValueObservation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnreservedBandwidthPriorityConflictEvidence {
+    pub priority: u8,
+    pub observations: Vec<AliasedValueObservation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IgpTrafficEngineeringEvidence {
+    /// TE attributes describe the advertised direction of the link only. They
+    /// are not measured utilization, application latency or forwarding state.
+    pub directionality: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub administrative_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub administrative_group_alias_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub administrative_group_alias_observations: Vec<AliasedValueObservation>,
+    /// Indexed independent 32-bit affinity words. Sparse source positions are
+    /// retained as sparse positions; this vector is not a compacted bitmask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extended_administrative_group_words: Vec<ExtendedAdministrativeGroupWordEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extended_administrative_group_missing_indices: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extended_administrative_group_conflicts: Vec<ExtendedAdministrativeGroupConflictEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extended_administrative_group_malformed: Vec<String>,
+    /// The pinned FRR object does not expose an authoritative population
+    /// extent. This remains absent unless a future source positively provides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_administrative_group_source_extent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_administrative_group_coverage: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_risk_link_groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_bandwidth_bytes_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_bandwidth_alias_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maximum_bandwidth_alias_observations: Vec<AliasedValueObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_reservable_bandwidth_bytes_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_reservable_bandwidth_alias_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maximum_reservable_bandwidth_alias_observations: Vec<AliasedValueObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreserved_bandwidth_bytes_per_second_by_priority: Vec<(u8, f64)>,
+    /// False means the source did not expose a complete valid priority 0..=7
+    /// population. Absence of bandwidth must never be read as zero bandwidth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreserved_bandwidth_priority_population_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_unreserved_bandwidth_priorities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_unreserved_bandwidth_priorities:
+        Vec<UnreservedBandwidthPriorityConflictEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_delay_microseconds: Option<u64>,
+    /// Tri-state anomaly evidence: absent means unknown/unavailable. An
+    /// unrecognized source state must never be encoded as false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_delay_anomalous: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_delay_microseconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_delay_microseconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_variation_microseconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_packet_loss_percentage: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_packet_loss_anomalous: Option<bool>,
+    /// Bounded key=value evidence for malformed, contradictory or unknown typed
+    /// TE input that cannot honestly occupy a validated typed field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_or_unknown_fields: Vec<String>,
+}
+
+impl IgpTrafficEngineeringEvidence {
+    fn is_empty(&self) -> bool {
+        self.metric.is_none()
+            && self.administrative_group.is_none()
+            && self.extended_administrative_group_words.is_empty()
+            && self.shared_risk_link_groups.is_empty()
+            && self.maximum_bandwidth_bytes_per_second.is_none()
+            && self.maximum_reservable_bandwidth_bytes_per_second.is_none()
+            && self
+                .unreserved_bandwidth_bytes_per_second_by_priority
+                .is_empty()
+            && self.invalid_unreserved_bandwidth_priorities.is_empty()
+            && self
+                .unreserved_bandwidth_priority_population_complete
+                .is_none()
+            && self.average_delay_microseconds.is_none()
+            && self.minimum_delay_microseconds.is_none()
+            && self.maximum_delay_microseconds.is_none()
+            && self.delay_variation_microseconds.is_none()
+            && self.link_packet_loss_percentage.is_none()
+            && self.administrative_group_alias_state.is_none()
+            && self
+                .extended_administrative_group_missing_indices
+                .is_empty()
+            && self.extended_administrative_group_conflicts.is_empty()
+            && self.extended_administrative_group_malformed.is_empty()
+            && self.maximum_bandwidth_alias_state.is_none()
+            && self.maximum_reservable_bandwidth_alias_state.is_none()
+            && self.conflicting_unreserved_bandwidth_priorities.is_empty()
+            && self.invalid_or_unknown_fields.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SrSidFlags {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_family_ipv6: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readvertised: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_php: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_null: Option<bool>,
+    /// Unknown flag keys/values remain visible instead of being silently
+    /// dropped while interpreting the known bits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_flags: Vec<String>,
+    /// Known flag keys with non-boolean or otherwise uninterpretable values.
+    /// These make representation/flag reconciliation unknown rather than absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub malformed_known_flags: Vec<String>,
+}
+
+fn default_legacy_representation_flag_consistency() -> String {
+    "legacy_revision_not_reconciled".into()
+}
+
+fn default_legacy_resolution_eligibility() -> String {
+    "not_resolution_eligible_legacy_parser_revision".into()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SrAdjacencySidEvidence {
+    pub sid: u64,
+    /// `mpls_label` means the source advertised a value/label.
+    /// `index_resolution_scope_unestablished` means it advertised an index;
+    /// no Prefix-SID/SRGB scope or resolution mechanism is implied for an
+    /// Adj-SID merely because its V flag is clear.
+    pub sid_semantics: String,
+    /// Machine-readable reconciliation of the observed value/index form with
+    /// the applicable V/L flag evidence. Resolution is a separate later step.
+    /// Legacy revisions predate this derived field and deserialize conservatively.
+    #[serde(default = "default_legacy_representation_flag_consistency")]
+    pub representation_flag_consistency: String,
+    #[serde(default = "default_legacy_resolution_eligibility")]
+    pub resolution_eligibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neighbor_system_id: Option<String>,
+    pub flags: SrSidFlags,
+    pub advertisement_scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SrPrefixSidEvidence {
+    pub value: u64,
+    pub sid_semantics: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<u8>,
+    /// Numeric algorithm evidence that did not fit the typed u8 representation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_raw: Option<u64>,
+    /// Preserved second value when one advertisement contradictorily carries
+    /// both label and index forms. Never silently choose between them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflicting_alternate_value: Option<u64>,
+    #[serde(default = "default_legacy_representation_flag_consistency")]
+    pub representation_flag_consistency: String,
+    #[serde(default = "default_legacy_resolution_eligibility")]
+    pub resolution_eligibility: String,
+    pub flags: SrSidFlags,
+    pub advertisement_scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SrBlockEvidence {
+    pub base: u64,
+    pub range: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_inclusive: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4_capable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_capable: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SrAlgorithmEvidence {
+    pub algorithm: u8,
+    pub source_label: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IgpSegmentRoutingEvidence {
+    /// Advertisement intelligence only. No configured/accepted/resolved-label,
+    /// LFIB-installation or forwarding identity is implied.
+    pub evidence_boundary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_advertised: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srgb: Option<SrBlockEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srlb: Option<SrBlockEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub algorithms: Vec<SrAlgorithmEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_msd: Option<u64>,
+    /// The pinned FRR rendering exposes one node MSD value but does not type it
+    /// as a particular MSD category; keep that limitation explicit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_msd_type: Option<String>,
+    /// The pinned FRR rendering exposes a singular block object. This is one
+    /// observed range, never proof that no additional advertised ranges exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srgb_population_coverage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srlb_population_coverage: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adjacency_sids: Vec<SrAdjacencySidEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_adjacency_sids: Vec<SrAdjacencySidEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefix_sids: Vec<SrPrefixSidEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LinkStateRelationship {
     pub remote_identity: String,
     pub identity_kind: String,
@@ -303,6 +599,10 @@ pub struct LinkStateRelationship {
     pub topology_membership: Option<TopologyMembershipState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicting_topology_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_engineering: Option<IgpTrafficEngineeringEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_routing: Option<IgpSegmentRoutingEvidence>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extensions: Map<String, Value>,
 }
@@ -344,6 +644,10 @@ pub struct LinkStatePrefix {
     pub route_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flooding_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_engineering: Option<IgpTrafficEngineeringEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_routing: Option<IgpSegmentRoutingEvidence>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extensions: Map<String, Value>,
 }
@@ -384,6 +688,8 @@ pub struct LinkStateEvidence {
     pub reachability_prefixes: Vec<LinkStatePrefix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_routing: Option<IgpSegmentRoutingEvidence>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extensions: Map<String, Value>,
     pub evidence_boundary: String,
@@ -448,6 +754,14 @@ pub struct IgpResourceAccounting {
     pub extension_fields_omitted: usize,
     pub extension_bytes_retained: usize,
     pub extension_bytes_omitted: usize,
+    #[serde(default)]
+    pub typed_extension_items_retained: usize,
+    #[serde(default)]
+    pub typed_extension_items_omitted: usize,
+    #[serde(default)]
+    pub typed_extension_bytes_retained: usize,
+    #[serde(default)]
+    pub typed_extension_bytes_omitted: usize,
     pub diagnostics_omitted: usize,
 }
 
@@ -521,6 +835,8 @@ impl<T> IgpNormalization<T> {
             || self.accounting.prefixes_omitted > 0
             || self.accounting.extension_fields_omitted > 0
             || self.accounting.extension_bytes_omitted > 0
+            || self.accounting.typed_extension_items_omitted > 0
+            || self.accounting.typed_extension_bytes_omitted > 0
             || self.accounting.diagnostics_omitted > 0;
         // Centralize the positive-empty decision at the coverage boundary.
         // Zero retained records is positive evidence only when traversal of the
@@ -673,6 +989,7 @@ fn base_lsdb(
         advertised_relationships: Vec::new(),
         reachability_prefixes: Vec::new(),
         topology_id: None,
+        segment_routing: None,
         extensions: Map::new(),
         evidence_boundary: IGP_EVIDENCE_BOUNDARY.into(),
         missing_or_invalid_fields: Vec::new(),
@@ -711,6 +1028,1130 @@ fn u64_field(value: &Value, key: &str) -> Option<u64> {
         Value::Number(n) => n.as_u64(),
         Value::String(text) => text.parse::<u64>().ok(),
         _ => None,
+    })
+}
+
+fn bounded_typed_text(text: &str) -> String {
+    if text.len() <= MAX_TYPED_EVIDENCE_STRING_BYTES {
+        return text.to_owned();
+    }
+    let mut bounded: String = text
+        .chars()
+        .take(MAX_TYPED_EVIDENCE_STRING_BYTES.saturating_sub(32))
+        .collect();
+    bounded.push_str("…[truncated]");
+    bounded
+}
+
+fn bounded_value_representation(value: &Value) -> String {
+    bounded_typed_text(&value.to_string())
+}
+
+fn push_bounded_typed_string(values: &mut Vec<String>, value: String) {
+    if values.len() < MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD {
+        values.push(bounded_typed_text(&value));
+    }
+}
+
+fn parse_u32_encoded_text(text: &str) -> Option<u32> {
+    if text.is_empty() || text.trim() != text {
+        return None;
+    }
+    if let Some(hex_digits) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        if hex_digits.is_empty() || !hex_digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        return u32::from_str_radix(hex_digits, 16).ok();
+    }
+    if !text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok()
+}
+
+fn parse_u32_word_value(value: &Value) -> Option<u32> {
+    match value {
+        Value::Number(number) => number.as_u64().and_then(|value| u32::try_from(value).ok()),
+        Value::String(text) => parse_u32_encoded_text(text),
+        _ => None,
+    }
+}
+
+fn aliased_observation(key: &str, value: &Value, valid: bool) -> AliasedValueObservation {
+    AliasedValueObservation {
+        source_key: key.to_owned(),
+        raw_representation: bounded_value_representation(value),
+        valid,
+        parsed_numeric_value: finite_nonnegative_f64(value),
+    }
+}
+
+fn finite_nonnegative_f64(value: &Value) -> Option<f64> {
+    let parsed = match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.parse::<f64>().ok(),
+        _ => None,
+    }?;
+    (parsed.is_finite() && parsed >= 0.0).then_some(parsed)
+}
+
+fn aliased_finite_nonnegative_f64(
+    item: &Value,
+    keys: &[&str],
+    diagnostics: &mut Vec<String>,
+    label: &str,
+) -> (Option<f64>, Option<String>, Vec<AliasedValueObservation>) {
+    let mut observations = Vec::new();
+    for key in keys {
+        if let Some(value) = item.get(*key) {
+            let parsed = finite_nonnegative_f64(value);
+            observations.push(aliased_observation(key, value, parsed.is_some()));
+        }
+    }
+    if observations.is_empty() {
+        return (None, None, observations);
+    }
+    let valid: Vec<f64> = observations
+        .iter()
+        .filter_map(|observation| {
+            observation
+                .valid
+                .then(|| observation.parsed_numeric_value)
+                .flatten()
+        })
+        .collect();
+    let malformed = observations.iter().any(|observation| !observation.valid);
+    let distinct_valid = valid
+        .iter()
+        .copied()
+        .try_fold(Vec::<f64>::new(), |mut values, value| {
+            if values.iter().any(|existing| *existing == value) {
+                Some(values)
+            } else if values.len() < 2 {
+                values.push(value);
+                Some(values)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| vec![f64::NAN, f64::NAN]);
+    let (value, state) = if valid.len() > 1 && distinct_valid.len() > 1 {
+        (None, "contradictory")
+    } else if malformed {
+        (None, "malformed")
+    } else if valid.len() > 1 {
+        (
+            valid.first().copied(),
+            "equivalent_duplicate_representation",
+        )
+    } else if valid.len() == 1 {
+        (valid.first().copied(), "valid_unique")
+    } else {
+        (None, "malformed")
+    };
+    if state == "malformed" {
+        push_diag(
+            diagnostics,
+            format!("isis TE {label} is negative, non-finite or malformed"),
+        );
+    } else if state == "contradictory" {
+        push_diag(
+            diagnostics,
+            format!("isis TE {label} aliases carry contradictory valid values"),
+        );
+    }
+    (value, Some(state.into()), observations)
+}
+
+fn aliased_u32_string(
+    item: &Value,
+    keys: &[&str],
+    diagnostics: &mut Vec<String>,
+    label: &str,
+) -> (Option<String>, Option<String>, Vec<AliasedValueObservation>) {
+    let mut observations = Vec::new();
+    let mut valid = Vec::<(u32, String)>::new();
+    for key in keys {
+        if let Some(value) = item.get(*key) {
+            let parsed = parse_u32_word_value(value);
+            if let Some(parsed) = parsed {
+                let rendered = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                valid.push((parsed, bounded_typed_text(&rendered)));
+            }
+            observations.push(aliased_observation(key, value, parsed.is_some()));
+        }
+    }
+    if observations.is_empty() {
+        return (None, None, observations);
+    }
+    let malformed = observations.iter().any(|observation| !observation.valid);
+    let distinct: BTreeSet<u32> = valid.iter().map(|(value, _)| *value).collect();
+    let (value, state) = if distinct.len() > 1 {
+        (None, "contradictory")
+    } else if malformed {
+        (None, "malformed")
+    } else if valid.len() > 1 {
+        (
+            valid.first().map(|(_, rendered)| rendered.clone()),
+            "equivalent_duplicate_representation",
+        )
+    } else if valid.len() == 1 {
+        (
+            valid.first().map(|(_, rendered)| rendered.clone()),
+            "valid_unique",
+        )
+    } else {
+        (None, "malformed")
+    };
+    if state == "malformed" {
+        push_diag(
+            diagnostics,
+            format!("isis TE {label} is malformed or outside the 32-bit affinity word encoding"),
+        );
+    } else if state == "contradictory" {
+        push_diag(
+            diagnostics,
+            format!("isis TE {label} aliases carry contradictory valid values"),
+        );
+    }
+    (value, Some(state.into()), observations)
+}
+
+#[derive(Default)]
+struct ExtendedAdministrativeGroupParse {
+    words: Vec<ExtendedAdministrativeGroupWordEvidence>,
+    missing_indices: Vec<u32>,
+    conflicts: Vec<ExtendedAdministrativeGroupConflictEvidence>,
+    malformed: Vec<String>,
+    coverage: Option<String>,
+}
+
+fn parse_extended_administrative_groups(
+    value: Option<&Map<String, Value>>,
+) -> ExtendedAdministrativeGroupParse {
+    let mut out = ExtendedAdministrativeGroupParse::default();
+    let Some(object) = value else {
+        return out;
+    };
+    let mut by_index: BTreeMap<u32, Vec<AliasedValueObservation>> = BTreeMap::new();
+    let mut rendered_by_index: BTreeMap<u32, Vec<(u32, String)>> = BTreeMap::new();
+    for (key, value) in object {
+        let index = if key.chars().all(|c| c.is_ascii_digit()) {
+            key.parse::<u32>().ok()
+        } else {
+            None
+        };
+        let parsed = parse_u32_word_value(value);
+        match (index, parsed) {
+            (Some(index), Some(word)) => {
+                let mut observation = aliased_observation(key, value, true);
+                observation.parsed_numeric_value = Some(f64::from(word));
+                by_index.entry(index).or_default().push(observation);
+                rendered_by_index
+                    .entry(index)
+                    .or_default()
+                    .push((word, bounded_value_representation(value)));
+            }
+            (Some(index), None) => {
+                by_index
+                    .entry(index)
+                    .or_default()
+                    .push(aliased_observation(key, value, false));
+                push_bounded_typed_string(
+                    &mut out.malformed,
+                    format!(
+                        "{key}={} invalid_32_bit_word",
+                        bounded_value_representation(value)
+                    ),
+                );
+            }
+            _ => push_bounded_typed_string(
+                &mut out.malformed,
+                format!(
+                    "{key}={} invalid_word_index",
+                    bounded_value_representation(value)
+                ),
+            ),
+        }
+    }
+    if by_index.len() > MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS {
+        push_bounded_typed_string(
+            &mut out.malformed,
+            "extended_administrative_group_population_exceeds_retention_bound".into(),
+        );
+    }
+    for (index, observations) in by_index
+        .iter()
+        .take(MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS)
+    {
+        let valid_values: BTreeSet<u32> = rendered_by_index
+            .get(index)
+            .map(|values| values.iter().map(|(value, _)| *value).collect())
+            .unwrap_or_default();
+        let has_malformed = observations.iter().any(|observation| !observation.valid);
+        if valid_values.len() > 1 || (valid_values.len() == 1 && has_malformed) {
+            out.conflicts
+                .push(ExtendedAdministrativeGroupConflictEvidence {
+                    word_index: *index,
+                    observations: observations
+                        .iter()
+                        .take(MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD)
+                        .cloned()
+                        .collect(),
+                });
+        } else if valid_values.len() == 1 {
+            let (value, raw) = rendered_by_index
+                .get(index)
+                .and_then(|values| values.first())
+                .expect("valid value exists")
+                .clone();
+            out.words.push(ExtendedAdministrativeGroupWordEvidence {
+                word_index: *index,
+                value,
+                source_representation: Some(raw),
+            });
+        } else {
+            out.conflicts
+                .push(ExtendedAdministrativeGroupConflictEvidence {
+                    word_index: *index,
+                    observations: observations
+                        .iter()
+                        .take(MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD)
+                        .cloned()
+                        .collect(),
+                });
+        }
+    }
+    if let Some(max_index) = by_index.keys().next_back().copied() {
+        let scan_end = max_index.min(4095);
+        for index in 0..=scan_end {
+            if !by_index.contains_key(&index)
+                && out.missing_indices.len() < MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS
+            {
+                out.missing_indices.push(index);
+            }
+        }
+    }
+    out.coverage = Some(
+        if !out.conflicts.is_empty() || !out.malformed.is_empty() {
+            "conflicting_or_malformed_indexed_population"
+        } else if !out.missing_indices.is_empty() {
+            "sparse_indexed_population_source_extent_unavailable"
+        } else {
+            "contiguous_indexed_population_source_extent_unavailable"
+        }
+        .into(),
+    );
+    out
+}
+
+fn bounded_u64_field(
+    item: &Value,
+    key: &str,
+    maximum: u64,
+    diagnostics: &mut Vec<String>,
+    label: &str,
+) -> Option<u64> {
+    let Some(_) = item.get(key) else {
+        return None;
+    };
+    let Some(value) = u64_field(item, key) else {
+        push_diag(
+            diagnostics,
+            format!("isis TE {label} is negative or malformed"),
+        );
+        return None;
+    };
+    if value > maximum {
+        push_diag(
+            diagnostics,
+            format!("isis TE {label} exceeds the source/protocol numeric bound"),
+        );
+        return None;
+    }
+    Some(value)
+}
+
+fn bounded_delay_microseconds(
+    value: &Value,
+    label: &str,
+    diagnostics: &mut Vec<String>,
+    invalid_fields: &mut Vec<String>,
+) -> Option<u64> {
+    let parsed = match value {
+        Value::Number(number) => number.as_u64(),
+        Value::String(text) => text.parse::<u64>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(microseconds) if microseconds <= 0x00ff_ffff => Some(microseconds),
+        _ => {
+            push_bounded_typed_string(
+                invalid_fields,
+                format!(
+                    "{label}={} invalid_24_bit_delay_microseconds",
+                    bounded_value_representation(value)
+                ),
+            );
+            push_diag(
+                diagnostics,
+                format!("isis TE {label} is malformed or exceeds the 24-bit delay encoding"),
+            );
+            None
+        }
+    }
+}
+
+fn anomaly_state(
+    object: &Map<String, Value>,
+    key: &str,
+    label: &str,
+    diagnostics: &mut Vec<String>,
+    invalid_fields: &mut Vec<String>,
+) -> Option<bool> {
+    let value = object.get(key)?;
+    match value.as_str() {
+        Some("Normal") => Some(false),
+        Some("Anomalous") => Some(true),
+        _ => {
+            push_bounded_typed_string(
+                invalid_fields,
+                format!(
+                    "{label}.{key}={} unknown_anomaly_state",
+                    bounded_value_representation(value)
+                ),
+            );
+            push_diag(
+                diagnostics,
+                format!("isis TE {label} anomaly state is unknown or malformed"),
+            );
+            None
+        }
+    }
+}
+
+fn parse_isis_traffic_engineering(
+    item: &Value,
+    diagnostics: &mut Vec<String>,
+) -> Option<IgpTrafficEngineeringEvidence> {
+    let mut te = IgpTrafficEngineeringEvidence {
+        directionality: "advertised_link_direction".into(),
+        ..Default::default()
+    };
+    // The pinned FRR TE implementation emits the TE metric sub-TLV as a
+    // 24-bit value. Do not substitute it for the ordinary IGP metric and do
+    // not accept an out-of-range rendering as a valid TE cost.
+    te.metric = bounded_u64_field(item, "teMetric", 0x00ff_ffff, diagnostics, "metric");
+    (
+        te.administrative_group,
+        te.administrative_group_alias_state,
+        te.administrative_group_alias_observations,
+    ) = aliased_u32_string(
+        item,
+        &["admGroup", "adminGroup"],
+        diagnostics,
+        "administrative group",
+    );
+    let groups = parse_extended_administrative_groups(obj(item, "extendedAdminGroup"));
+    te.extended_administrative_group_words = groups.words;
+    te.extended_administrative_group_missing_indices = groups.missing_indices;
+    te.extended_administrative_group_conflicts = groups.conflicts;
+    te.extended_administrative_group_malformed = groups.malformed;
+    te.extended_administrative_group_coverage = groups.coverage;
+    (
+        te.maximum_bandwidth_bytes_per_second,
+        te.maximum_bandwidth_alias_state,
+        te.maximum_bandwidth_alias_observations,
+    ) = aliased_finite_nonnegative_f64(
+        item,
+        &["maxBandwithBytesSec", "maxBandwidthBytesSec"],
+        diagnostics,
+        "maximum bandwidth",
+    );
+    (
+        te.maximum_reservable_bandwidth_bytes_per_second,
+        te.maximum_reservable_bandwidth_alias_state,
+        te.maximum_reservable_bandwidth_alias_observations,
+    ) = aliased_finite_nonnegative_f64(
+        item,
+        &["maxResBandwithBytesSec", "maxResBandwidthBytesSec"],
+        diagnostics,
+        "maximum reservable bandwidth",
+    );
+    for state in [
+        te.administrative_group_alias_state.as_deref(),
+        te.maximum_bandwidth_alias_state.as_deref(),
+        te.maximum_reservable_bandwidth_alias_state.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if matches!(state, "malformed" | "contradictory") {
+            push_bounded_typed_string(
+                &mut te.invalid_or_unknown_fields,
+                format!("aliased_numeric_or_group_state={state}"),
+            );
+        }
+    }
+    if let Some(unreserved) =
+        obj(item, "unrsvBandwithBytesSec").or_else(|| obj(item, "unrsvBandwidthBytesSec"))
+    {
+        let mut by_priority: BTreeMap<u8, Vec<AliasedValueObservation>> = BTreeMap::new();
+        let mut invalid = Vec::new();
+        for (priority_key, value) in unreserved {
+            let valid_priority = if priority_key.chars().all(|c| c.is_ascii_digit()) {
+                priority_key
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|priority| *priority <= 7)
+            } else {
+                None
+            };
+            let parsed = finite_nonnegative_f64(value);
+            match (valid_priority, parsed) {
+                (Some(priority), Some(_)) => {
+                    by_priority
+                        .entry(priority)
+                        .or_default()
+                        .push(aliased_observation(priority_key, value, true));
+                }
+                (Some(priority), None) => {
+                    by_priority
+                        .entry(priority)
+                        .or_default()
+                        .push(aliased_observation(priority_key, value, false));
+                    invalid.push(priority_key.clone());
+                }
+                _ => invalid.push(priority_key.clone()),
+            }
+        }
+        let mut values: Vec<(u8, f64)> = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut contradictory = false;
+        for (priority, observations) in by_priority {
+            let valid_values: Vec<f64> = observations
+                .iter()
+                .filter_map(|observation| {
+                    observation
+                        .valid
+                        .then(|| observation.parsed_numeric_value)
+                        .flatten()
+                })
+                .collect();
+            let distinct: BTreeSet<u64> =
+                valid_values.iter().map(|value| value.to_bits()).collect();
+            let malformed = observations.iter().any(|observation| !observation.valid);
+            if distinct.len() == 1 && !malformed {
+                values.push((priority, valid_values[0]));
+            } else {
+                contradictory = true;
+                conflicts.push(UnreservedBandwidthPriorityConflictEvidence {
+                    priority,
+                    observations: observations
+                        .into_iter()
+                        .take(MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD)
+                        .collect(),
+                });
+            }
+        }
+        te.unreserved_bandwidth_bytes_per_second_by_priority = values;
+        te.unreserved_bandwidth_priority_population_complete = Some(
+            invalid.is_empty()
+                && conflicts.is_empty()
+                && te.unreserved_bandwidth_bytes_per_second_by_priority.len() == 8,
+        );
+        te.invalid_unreserved_bandwidth_priorities = invalid;
+        te.conflicting_unreserved_bandwidth_priorities = conflicts;
+        if contradictory {
+            push_bounded_typed_string(
+                &mut te.invalid_or_unknown_fields,
+                "unreserved_bandwidth_priorities=contradictory_duplicate_numeric_keys".into(),
+            );
+        }
+        if te.unreserved_bandwidth_priority_population_complete == Some(false) {
+            push_diag(
+                diagnostics,
+                "isis TE unreserved bandwidth priority population is incomplete or invalid",
+            );
+        }
+    }
+    if let Some(avg_object) = obj(item, "avgDelay") {
+        if let Some(value) = avg_object.get("microSec") {
+            te.average_delay_microseconds = bounded_delay_microseconds(
+                value,
+                "avgDelay.microSec",
+                diagnostics,
+                &mut te.invalid_or_unknown_fields,
+            );
+        }
+        te.average_delay_anomalous = anomaly_state(
+            avg_object,
+            "delay",
+            "avgDelay",
+            diagnostics,
+            &mut te.invalid_or_unknown_fields,
+        );
+    }
+    if let Some(minmax_value) = obj(item, "maxMinDelay").and_then(|value| value.get("microSec")) {
+        let parsed = minmax_value.as_str().and_then(|minmax| {
+            let parts: Vec<&str> = minmax.split('/').map(str::trim).collect();
+            if parts.len() == 2 {
+                Some((parts[0], parts[1]))
+            } else {
+                None
+            }
+        });
+        if let Some((minimum, maximum)) = parsed {
+            let minimum = minimum.parse::<u64>().ok();
+            let maximum = maximum.parse::<u64>().ok();
+            match (minimum, maximum) {
+                (Some(minimum), Some(maximum))
+                    if minimum <= 0x00ff_ffff && maximum <= 0x00ff_ffff && minimum <= maximum =>
+                {
+                    te.minimum_delay_microseconds = Some(minimum);
+                    te.maximum_delay_microseconds = Some(maximum);
+                }
+                _ => {
+                    push_bounded_typed_string(
+                        &mut te.invalid_or_unknown_fields,
+                        format!(
+                            "maxMinDelay.microSec={} invalid_or_inconsistent_24_bit_delay_range",
+                            bounded_value_representation(minmax_value)
+                        ),
+                    );
+                    push_diag(
+                        diagnostics,
+                        "isis TE minimum/maximum delay is malformed, out of range or inconsistent",
+                    );
+                }
+            }
+        } else {
+            push_bounded_typed_string(
+                &mut te.invalid_or_unknown_fields,
+                format!(
+                    "maxMinDelay.microSec={} malformed_minimum_maximum_encoding",
+                    bounded_value_representation(minmax_value)
+                ),
+            );
+            push_diag(diagnostics, "isis TE minimum/maximum delay is malformed");
+        }
+    }
+    te.delay_variation_microseconds = bounded_u64_field(
+        item,
+        "delayVariationMicroSec",
+        0x00ff_ffff,
+        diagnostics,
+        "delay variation",
+    );
+    if let Some(loss) = obj(item, "linkPacketLoss") {
+        if let Some(value) = loss.get("percentage") {
+            match finite_nonnegative_f64(value) {
+                Some(percentage) if percentage <= 100.0 => {
+                    te.link_packet_loss_percentage = Some(percentage);
+                }
+                _ => {
+                    push_bounded_typed_string(
+                        &mut te.invalid_or_unknown_fields,
+                        format!(
+                            "linkPacketLoss.percentage={} invalid_percentage",
+                            bounded_value_representation(value)
+                        ),
+                    );
+                    push_diag(
+                        diagnostics,
+                        "isis TE packet loss percentage is negative, non-finite, malformed or above 100%",
+                    );
+                }
+            }
+        }
+        te.link_packet_loss_anomalous = anomaly_state(
+            loss,
+            "loss",
+            "linkPacketLoss",
+            diagnostics,
+            &mut te.invalid_or_unknown_fields,
+        );
+    }
+    (!te.is_empty()).then_some(te)
+}
+
+fn unknown_flag_strings<'a, I>(keys: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (&'a String, &'a Value)>,
+{
+    keys.into_iter()
+        .take(MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD)
+        .map(|(key, value)| {
+            bounded_typed_text(&format!("{key}={}", bounded_value_representation(value)))
+        })
+        .collect()
+}
+
+fn known_bool_flag(item: &Value, key: &str, malformed: &mut Vec<String>) -> Option<bool> {
+    match item.get(key) {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(value) => {
+            push_bounded_typed_string(
+                malformed,
+                format!(
+                    "{key}={} expected_boolean",
+                    bounded_value_representation(value)
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn sid_flags_adjacency(item: &Value) -> SrSidFlags {
+    const KNOWN: &[&str] = &["flagF", "flagB", "flagV", "flagL", "flagS", "flagP"];
+    let unknown_flags = item
+        .as_object()
+        .map(|object| {
+            unknown_flag_strings(
+                object
+                    .iter()
+                    .filter(|(key, _)| key.starts_with("flag") && !KNOWN.contains(&key.as_str())),
+            )
+        })
+        .unwrap_or_default();
+    let mut malformed_known_flags = Vec::new();
+    let flags = SrSidFlags {
+        address_family_ipv6: known_bool_flag(item, "flagF", &mut malformed_known_flags),
+        backup: known_bool_flag(item, "flagB", &mut malformed_known_flags),
+        value: known_bool_flag(item, "flagV", &mut malformed_known_flags),
+        local: known_bool_flag(item, "flagL", &mut malformed_known_flags),
+        set: known_bool_flag(item, "flagS", &mut malformed_known_flags),
+        persistent: known_bool_flag(item, "flagP", &mut malformed_known_flags),
+        unknown_flags,
+        malformed_known_flags,
+        ..Default::default()
+    };
+    flags
+}
+
+fn sid_flags_prefix(flags: Option<&Map<String, Value>>) -> SrSidFlags {
+    const KNOWN: &[&str] = &[
+        "readvertised",
+        "node",
+        "noPHP",
+        "explicitNull",
+        "value",
+        "local",
+    ];
+    let unknown_flags = flags
+        .map(|flags| {
+            unknown_flag_strings(
+                flags
+                    .iter()
+                    .filter(|(key, _)| !KNOWN.contains(&key.as_str())),
+            )
+        })
+        .unwrap_or_default();
+    let mut malformed_known_flags = Vec::new();
+    let mut boolean = |key: &str| {
+        flags.and_then(|flags| match flags.get(key) {
+            None => None,
+            Some(Value::Bool(value)) => Some(*value),
+            Some(value) => {
+                push_bounded_typed_string(
+                    &mut malformed_known_flags,
+                    format!(
+                        "{key}={} expected_boolean",
+                        bounded_value_representation(value)
+                    ),
+                );
+                None
+            }
+        })
+    };
+    SrSidFlags {
+        readvertised: boolean("readvertised"),
+        node: boolean("node"),
+        no_php: boolean("noPHP"),
+        explicit_null: boolean("explicitNull"),
+        value: boolean("value"),
+        local: boolean("local"),
+        unknown_flags,
+        malformed_known_flags,
+        ..Default::default()
+    }
+}
+
+fn valid_sid_value(value: u64, semantics: &str) -> bool {
+    match semantics {
+        "mpls_label" => value <= MAX_MPLS_LABEL,
+        // The index is not itself an installed label and is not pre-scoped to
+        // the Prefix-SID SRGB mechanism. Bound only the source numeric
+        // representation; label-block applicability is a separate resolution problem.
+        "index_resolution_scope_unestablished" => value <= 0xffff_ffff,
+        _ => true,
+    }
+}
+
+/// RFC 8667 Section 2.1.1.1 permits only V/L=0/0 (four-octet index) and
+/// V/L=1/1 (three-octet local label). The other combinations are invalid.
+/// Keep invalid advertisements as evidence but never make them resolution-eligible.
+fn reconcile_vl_flags(flags: &SrSidFlags) -> (&'static str, &'static str) {
+    if !flags.malformed_known_flags.is_empty() {
+        return (
+            "flags_uninterpretable",
+            "not_resolution_eligible_malformed_known_flags",
+        );
+    }
+    if !flags.unknown_flags.is_empty() {
+        return (
+            "flags_partially_unknown",
+            "not_resolution_eligible_unknown_flags",
+        );
+    }
+    match (flags.value, flags.local) {
+        (Some(false), Some(false)) => (
+            "consistent_index_form",
+            "eligible_for_later_resolution_advertisement_only",
+        ),
+        (Some(true), Some(true)) => (
+            "consistent_local_label_form",
+            "eligible_for_later_resolution_advertisement_only",
+        ),
+        (Some(_), Some(_)) => (
+            "protocol_invalid_v_l_combination",
+            "not_resolution_eligible_protocol_invalid_flags",
+        ),
+        _ => (
+            "flags_unavailable_or_incomplete",
+            "not_resolution_eligible_flags_unavailable_or_incomplete",
+        ),
+    }
+}
+
+fn reconcile_prefix_representation(
+    representation: &str,
+    flags: &SrSidFlags,
+    algorithm: Option<u8>,
+    algorithm_raw: Option<u64>,
+) -> (&'static str, &'static str) {
+    let (_, flag_eligibility) = reconcile_vl_flags(flags);
+    if representation == "contradictory_label_and_index" {
+        return (
+            "contradictory_label_and_index_representation",
+            "not_resolution_eligible_contradictory_representation",
+        );
+    }
+    if algorithm.is_none() || algorithm_raw.is_some() {
+        return (
+            "algorithm_unavailable_or_invalid",
+            "not_resolution_eligible_algorithm_unavailable_or_invalid",
+        );
+    }
+    if flag_eligibility != "eligible_for_later_resolution_advertisement_only" {
+        return (
+            match reconcile_vl_flags(flags).0 {
+                "flags_uninterpretable" => "flags_uninterpretable",
+                "flags_partially_unknown" => "flags_partially_unknown",
+                "protocol_invalid_v_l_combination" => "protocol_invalid_v_l_combination",
+                _ => "flags_unavailable_or_incomplete",
+            },
+            flag_eligibility,
+        );
+    }
+    let representation_matches = match (representation, flags.value, flags.local) {
+        ("mpls_label", Some(true), Some(true)) => true,
+        ("index_resolution_scope_unestablished", Some(false), Some(false)) => true,
+        _ => false,
+    };
+    if representation_matches {
+        (
+            "representation_consistent_with_flags",
+            "eligible_for_later_resolution_advertisement_only",
+        )
+    } else {
+        (
+            "representation_contradicts_flags",
+            "not_resolution_eligible_representation_flag_contradiction",
+        )
+    }
+}
+
+fn parse_adjacency_sids(
+    item: &Value,
+    key: &str,
+    topology_id: Option<String>,
+    omissions: &mut usize,
+    diagnostics: &mut Vec<String>,
+) -> Vec<SrAdjacencySidEvidence> {
+    let Some(items) = arr(item, key) else {
+        if item.get(key).is_some() {
+            *omissions = omissions.saturating_add(1);
+            push_diag(diagnostics, format!("isis {key} population is malformed"));
+        }
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut omitted_for_bound = 0usize;
+    for sid in items {
+        if out.len() >= MAX_TYPED_ADJACENCY_SIDS_PER_RELATIONSHIP {
+            omitted_for_bound += 1;
+            continue;
+        }
+        let Some(value) = u64_field(sid, "sid") else {
+            *omissions = omissions.saturating_add(1);
+            push_diag(
+                diagnostics,
+                format!("isis {key} entry lacks a valid sid value"),
+            );
+            continue;
+        };
+        let flags = sid_flags_adjacency(sid);
+        let semantics = match flags.value {
+            Some(true) => "mpls_label",
+            Some(false) => "index_resolution_scope_unestablished",
+            None => "unknown_flag_dependent",
+        };
+        let (representation_flag_consistency, resolution_eligibility) = reconcile_vl_flags(&flags);
+        if !valid_sid_value(value, semantics) {
+            *omissions = omissions.saturating_add(1);
+            push_diag(
+                diagnostics,
+                format!("isis {key} sid value exceeds the applicable numeric bound"),
+            );
+            continue;
+        }
+        out.push(SrAdjacencySidEvidence {
+            sid: value,
+            sid_semantics: semantics.into(),
+            representation_flag_consistency: representation_flag_consistency.into(),
+            resolution_eligibility: resolution_eligibility.into(),
+            weight: u64_field(sid, "weight"),
+            neighbor_system_id: s(sid, "neighborID").or_else(|| s(sid, "neighborId")),
+            flags,
+            advertisement_scope: "igp_advertisement".into(),
+            topology_id: topology_id.clone(),
+        });
+    }
+    if omitted_for_bound > 0 {
+        *omissions = omissions.saturating_add(omitted_for_bound);
+        push_diag(
+            diagnostics,
+            format!("isis {key} population exceeded the per-relationship retention bound"),
+        );
+    }
+    out
+}
+
+fn parse_link_segment_routing(
+    item: &Value,
+    topology_id: Option<String>,
+    omissions: &mut usize,
+    diagnostics: &mut Vec<String>,
+) -> Option<IgpSegmentRoutingEvidence> {
+    let adjacency_sids =
+        parse_adjacency_sids(item, "adjSid", topology_id.clone(), omissions, diagnostics);
+    let lan_adjacency_sids =
+        parse_adjacency_sids(item, "lanAdjSid", topology_id, omissions, diagnostics);
+    if adjacency_sids.is_empty() && lan_adjacency_sids.is_empty() {
+        return None;
+    }
+    Some(IgpSegmentRoutingEvidence {
+        evidence_boundary:
+            "igp_advertised_sid_only_not_configured_accepted_resolved_label_lfib_or_forwarding"
+                .into(),
+        adjacency_sids,
+        lan_adjacency_sids,
+        ..Default::default()
+    })
+}
+
+fn parse_prefix_segment_routing(
+    item: &Value,
+    topology_id: Option<String>,
+    omissions: &mut usize,
+    diagnostics: &mut Vec<String>,
+) -> Option<IgpSegmentRoutingEvidence> {
+    let Some(items) = obj(item, "subtlvs")
+        .and_then(|subtlvs| subtlvs.get("sr"))
+        .and_then(Value::as_array)
+    else {
+        return None;
+    };
+    let mut prefix_sids = Vec::new();
+    let mut omitted_for_bound = 0usize;
+    for sid in items {
+        if prefix_sids.len() >= MAX_TYPED_PREFIX_SIDS_PER_PREFIX {
+            omitted_for_bound += 1;
+            continue;
+        }
+        let label = u64_field(sid, "label");
+        let index = u64_field(sid, "index");
+        let (value, semantics, conflicting_alternate_value) = match (label, index) {
+            (Some(label), None) => (label, "mpls_label", None),
+            (None, Some(index)) => (index, "index_resolution_scope_unestablished", None),
+            (Some(label), Some(index)) => {
+                push_diag(
+                    diagnostics,
+                    "isis Prefix-SID carries contradictory label and index forms",
+                );
+                (label, "contradictory_label_and_index", Some(index))
+            }
+            (None, None) => {
+                *omissions = omissions.saturating_add(1);
+                push_diag(
+                    diagnostics,
+                    "isis Prefix-SID lacks both label and index value",
+                );
+                continue;
+            }
+        };
+        if !valid_sid_value(value, semantics) {
+            *omissions = omissions.saturating_add(1);
+            push_diag(
+                diagnostics,
+                "isis Prefix-SID value exceeds the applicable numeric bound",
+            );
+            continue;
+        }
+        let algorithm_raw = u64_field(sid, "alg");
+        let algorithm = algorithm_raw.and_then(|value| u8::try_from(value).ok());
+        let invalid_algorithm_raw = algorithm_raw.filter(|value| u8::try_from(*value).is_err());
+        let flags = sid_flags_prefix(obj(sid, "flags"));
+        let (representation_flag_consistency, resolution_eligibility) =
+            reconcile_prefix_representation(semantics, &flags, algorithm, invalid_algorithm_raw);
+        prefix_sids.push(SrPrefixSidEvidence {
+            value,
+            sid_semantics: semantics.into(),
+            algorithm,
+            algorithm_raw: invalid_algorithm_raw,
+            conflicting_alternate_value,
+            representation_flag_consistency: representation_flag_consistency.into(),
+            resolution_eligibility: resolution_eligibility.into(),
+            flags,
+            advertisement_scope: "igp_advertisement".into(),
+            topology_id: topology_id.clone(),
+        });
+    }
+    if omitted_for_bound > 0 {
+        *omissions = omissions.saturating_add(omitted_for_bound);
+        push_diag(
+            diagnostics,
+            "isis Prefix-SID population exceeded the per-prefix retention bound",
+        );
+    }
+    if prefix_sids.is_empty() {
+        return None;
+    }
+    Some(IgpSegmentRoutingEvidence {
+        evidence_boundary:
+            "igp_advertised_sid_only_not_configured_accepted_resolved_label_lfib_or_forwarding"
+                .into(),
+        prefix_sids,
+        ..Default::default()
+    })
+}
+
+fn parse_sr_block(
+    record: &Value,
+    key: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<SrBlockEvidence> {
+    let block = obj(record, key)?;
+    let base = block.get("globalBlockBase").and_then(Value::as_u64);
+    let range = block.get("globalBlockRange").and_then(Value::as_u64);
+    let (Some(base), Some(range)) = (base, range) else {
+        push_diag(diagnostics, format!("isis {key} range is malformed"));
+        return None;
+    };
+    let end_inclusive = base
+        .checked_add(range)
+        .and_then(|end_exclusive| end_exclusive.checked_sub(1));
+    if range == 0
+        || end_inclusive.is_none()
+        || end_inclusive.is_some_and(|end| end > MAX_MPLS_LABEL)
+    {
+        push_diag(
+            diagnostics,
+            format!("isis {key} range overflows or exceeds the MPLS label space"),
+        );
+        return None;
+    }
+    Some(SrBlockEvidence {
+        base,
+        range,
+        end_inclusive,
+        ipv4_capable: block.get("ipv4").and_then(Value::as_bool),
+        ipv6_capable: block.get("ipv6").and_then(Value::as_bool),
+    })
+}
+
+fn parse_node_segment_routing(
+    record: &Value,
+    omissions: &mut usize,
+    diagnostics: &mut Vec<String>,
+) -> Option<IgpSegmentRoutingEvidence> {
+    let srgb = parse_sr_block(record, "segmentRoutingGb", diagnostics);
+    let mut srlb = parse_sr_block(record, "segmentRoutingLb", diagnostics);
+    if let Some(block) = srlb.as_mut() {
+        // FRR reuses the generic block rendering for the local block. The
+        // address-family capability bits are not implied for SRLB semantics.
+        block.ipv4_capable = None;
+        block.ipv6_capable = None;
+    }
+    let algorithms = obj(record, "segmentRoutingAlgorithm")
+        .map(|algorithms| {
+            let mut omitted = 0usize;
+            let mut values: Vec<SrAlgorithmEvidence> = Vec::new();
+            for (algorithm, label) in algorithms {
+                if values.len() >= MAX_TYPED_SR_ALGORITHMS_PER_NODE {
+                    omitted += 1;
+                    continue;
+                }
+                let parsed_algorithm = algorithm.parse::<u8>().ok();
+                match (parsed_algorithm, label.as_str()) {
+                    (Some(algorithm), Some(label)) => values.push(SrAlgorithmEvidence {
+                        algorithm,
+                        source_label: label.to_owned(),
+                    }),
+                    _ => {
+                        omitted += 1;
+                    }
+                }
+            }
+            if omitted > 0 {
+                *omissions = omissions.saturating_add(omitted);
+                push_diag(
+                    diagnostics,
+                    "isis SR algorithm population exceeded the per-node retention bound",
+                );
+            }
+            values.sort_by_key(|algorithm| algorithm.algorithm);
+            values.dedup_by_key(|algorithm| algorithm.algorithm);
+            values
+        })
+        .unwrap_or_default();
+    let node_msd = u64_field(record, "msd");
+    if srgb.is_none() && srlb.is_none() && algorithms.is_empty() && node_msd.is_none() {
+        return None;
+    }
+    Some(IgpSegmentRoutingEvidence {
+        evidence_boundary:
+            "igp_advertised_sr_capability_only_not_configured_accepted_resolved_label_lfib_or_forwarding"
+                .into(),
+        capability_advertised: Some(true),
+        srgb_population_coverage: srgb
+            .as_ref()
+            .map(|_| "single_rendered_range_additional_ranges_unknown".into()),
+        srlb_population_coverage: srlb
+            .as_ref()
+            .map(|_| "single_rendered_range_additional_ranges_unknown".into()),
+        srgb,
+        srlb,
+        algorithms,
+        node_msd,
+        node_msd_type: node_msd.map(|_| "source_untyped_maximum_sid_depth".into()),
+        ..Default::default()
     })
 }
 
@@ -836,6 +2277,25 @@ fn string_or_number_field(value: &Value, key: &str) -> Option<String> {
         Value::Number(number) => number.as_u64().map(|value| value.to_string()),
         _ => None,
     }
+}
+
+/// Canonical 32-bit OSPFv3 Interface ID. FRR may render the same numeric ID
+/// either as a JSON number/decimal string or as a dotted 32-bit representation;
+/// topology identity uses the decimal canonical form while the raw rendering is
+/// retained separately as source evidence.
+pub(crate) fn canonical_ospfv3_interface_id(value: &str) -> Option<String> {
+    if value.chars().all(|c| c.is_ascii_digit()) {
+        return value.parse::<u32>().ok().map(|value| value.to_string());
+    }
+    value
+        .parse::<Ipv4Addr>()
+        .ok()
+        .map(|address| u32::from(address).to_string())
+}
+
+fn canonical_ospfv3_interface_field(value: &Value, key: &str) -> Option<(String, String)> {
+    let raw = string_or_number_field(value, key)?;
+    canonical_ospfv3_interface_id(&raw).map(|canonical| (raw, canonical))
 }
 
 fn reconcile_protocol_instance(
@@ -1142,6 +2602,64 @@ fn enforce_extension_map_budget(
     }
 }
 
+fn serialized_typed_len<T: serde::Serialize>(value: &T) -> usize {
+    serde_json::to_string(value).map_or(0, |text| text.len())
+}
+
+fn truncate_typed_vec<T: serde::Serialize>(
+    values: &mut Vec<T>,
+    remaining_items: &mut usize,
+    remaining_bytes: &mut usize,
+    accounting: &mut IgpResourceAccounting,
+) {
+    let len = values.len();
+    if len > *remaining_items {
+        for value in &values[*remaining_items..] {
+            accounting.typed_extension_bytes_omitted = accounting
+                .typed_extension_bytes_omitted
+                .saturating_add(serialized_typed_len(value));
+        }
+        let omitted = len - *remaining_items;
+        values.truncate(*remaining_items);
+        accounting.typed_extension_items_omitted += omitted;
+    }
+    let mut retained_len = 0usize;
+    let mut retained_bytes = 0usize;
+    for value in values.iter() {
+        let bytes = serialized_typed_len(value);
+        if retained_bytes.saturating_add(bytes) > *remaining_bytes {
+            break;
+        }
+        retained_bytes = retained_bytes.saturating_add(bytes);
+        retained_len += 1;
+    }
+    if retained_len < values.len() {
+        for value in &values[retained_len..] {
+            accounting.typed_extension_bytes_omitted = accounting
+                .typed_extension_bytes_omitted
+                .saturating_add(serialized_typed_len(value));
+        }
+        accounting.typed_extension_items_omitted += values.len() - retained_len;
+        values.truncate(retained_len);
+    }
+    let retained = values.len();
+    *remaining_items = (*remaining_items).saturating_sub(retained);
+    *remaining_bytes = (*remaining_bytes).saturating_sub(retained_bytes);
+    accounting.typed_extension_items_retained += retained;
+    accounting.typed_extension_bytes_retained = accounting
+        .typed_extension_bytes_retained
+        .saturating_add(retained_bytes);
+}
+
+fn truncate_typed_vec_to_byte_budget<T: serde::Serialize>(
+    values: &mut Vec<T>,
+    remaining_bytes: &mut usize,
+    accounting: &mut IgpResourceAccounting,
+) {
+    let mut item_allowance = usize::MAX;
+    truncate_typed_vec(values, &mut item_allowance, remaining_bytes, accounting);
+}
+
 fn enforce_capture_content_budgets(
     entries: &mut [LinkStateEvidence],
     accounting: &mut IgpResourceAccounting,
@@ -1149,6 +2667,11 @@ fn enforce_capture_content_budgets(
     let mut relationships_remaining = MAX_IGP_RELATIONSHIPS;
     let mut prefixes_remaining = MAX_IGP_PREFIXES;
     let mut capture_extension_bytes = 0usize;
+    let mut adjacency_sids_remaining = MAX_CAPTURE_TYPED_ADJACENCY_SIDS;
+    let mut prefix_sids_remaining = MAX_CAPTURE_TYPED_PREFIX_SIDS;
+    let mut sr_algorithms_remaining = MAX_CAPTURE_TYPED_SR_ALGORITHMS;
+    let mut te_priority_values_remaining = MAX_CAPTURE_TE_PRIORITY_VALUES;
+    let mut typed_extension_bytes_remaining = MAX_CAPTURE_TYPED_EXTENSION_BYTES;
     for entry in entries {
         let rel_len = entry.advertised_relationships.len();
         if rel_len > relationships_remaining {
@@ -1169,6 +2692,15 @@ fn enforce_capture_content_budgets(
         prefixes_remaining = prefixes_remaining.saturating_sub(entry.reachability_prefixes.len());
         accounting.prefixes_retained += entry.reachability_prefixes.len();
 
+        if let Some(segment_routing) = entry.segment_routing.as_mut() {
+            truncate_typed_vec(
+                &mut segment_routing.algorithms,
+                &mut sr_algorithms_remaining,
+                &mut typed_extension_bytes_remaining,
+                accounting,
+            );
+        }
+
         // Nested relationship/prefix extensions share the same per-record and
         // capture-wide budget as top-level opaque evidence. Maps are serialized
         // in canonical key order, so truncation does not depend on input order.
@@ -1184,6 +2716,89 @@ fn enforce_capture_content_budgets(
             accounting,
         );
         for relationship in &mut entry.advertised_relationships {
+            if let Some(traffic_engineering) = relationship.traffic_engineering.as_mut() {
+                truncate_typed_vec(
+                    &mut traffic_engineering.unreserved_bandwidth_bytes_per_second_by_priority,
+                    &mut te_priority_values_remaining,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.maximum_bandwidth_alias_observations,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.maximum_reservable_bandwidth_alias_observations,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.administrative_group_alias_observations,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.extended_administrative_group_words,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.extended_administrative_group_missing_indices,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.extended_administrative_group_conflicts,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.extended_administrative_group_malformed,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.invalid_unreserved_bandwidth_priorities,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.conflicting_unreserved_bandwidth_priorities,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec_to_byte_budget(
+                    &mut traffic_engineering.invalid_or_unknown_fields,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                if traffic_engineering
+                    .unreserved_bandwidth_priority_population_complete
+                    .is_some()
+                    && traffic_engineering
+                        .unreserved_bandwidth_bytes_per_second_by_priority
+                        .len()
+                        < 8
+                {
+                    traffic_engineering.unreserved_bandwidth_priority_population_complete =
+                        Some(false);
+                }
+            }
+            if let Some(segment_routing) = relationship.segment_routing.as_mut() {
+                truncate_typed_vec(
+                    &mut segment_routing.adjacency_sids,
+                    &mut adjacency_sids_remaining,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+                truncate_typed_vec(
+                    &mut segment_routing.lan_adjacency_sids,
+                    &mut adjacency_sids_remaining,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+            }
             let original = std::mem::take(&mut relationship.extensions);
             enforce_extension_map_budget(
                 original,
@@ -1195,6 +2810,14 @@ fn enforce_capture_content_budgets(
             );
         }
         for prefix in &mut entry.reachability_prefixes {
+            if let Some(segment_routing) = prefix.segment_routing.as_mut() {
+                truncate_typed_vec(
+                    &mut segment_routing.prefix_sids,
+                    &mut prefix_sids_remaining,
+                    &mut typed_extension_bytes_remaining,
+                    accounting,
+                );
+            }
             let original = std::mem::take(&mut prefix.extensions);
             enforce_extension_map_budget(
                 original,
@@ -2016,6 +3639,8 @@ fn parse_one_ospf_router_link(
                     topology_id_numeric: None,
                     topology_membership: None,
                     conflicting_topology_ids: Vec::new(),
+                    traffic_engineering: None,
+                    segment_routing: None,
                     reachability_kind: None,
                     referenced_lsa_type: None,
                     referenced_link_state_id: None,
@@ -2084,6 +3709,8 @@ fn parse_one_ospf_router_link(
         topology_id_numeric: None,
         topology_membership: None,
         conflicting_topology_ids: Vec::new(),
+        traffic_engineering: None,
+        segment_routing: None,
         extensions,
     });
 }
@@ -2216,6 +3843,8 @@ fn parse_ospf_lsa(
                         topology_id_numeric: None,
                         topology_membership: None,
                         conflicting_topology_ids: Vec::new(),
+                        traffic_engineering: None,
+                        segment_routing: None,
                         extensions: Map::new(),
                     });
                 }
@@ -2234,6 +3863,8 @@ fn parse_ospf_lsa(
                 topology_id_numeric: None,
                 topology_membership: None,
                 conflicting_topology_ids: Vec::new(),
+                traffic_engineering: None,
+                segment_routing: None,
                 reachability_kind: None,
                 referenced_lsa_type: None,
                 referenced_link_state_id: None,
@@ -2538,6 +4169,8 @@ fn parse_ospfv3_reachability_prefix(
         topology_id_numeric: None,
         topology_membership: None,
         conflicting_topology_ids: Vec::new(),
+        traffic_engineering: None,
+        segment_routing: None,
         external: Some(external),
         address_family: Some("ipv6-unicast".into()),
         reachability_kind: Some(reachability_kind.into()),
@@ -2638,6 +4271,13 @@ fn parse_ospfv3_lsa(
     entry
         .missing_or_invalid_fields
         .push("ospfv3_instance_id_not_exposed_by_source".into());
+    if lsa_type == "network" && canonical_ospfv3_interface_id(&entry.lsa_lsp_identity).is_none() {
+        push_diag(
+            diagnostics,
+            "ospfv3 Network-LSA linkStateId is not a valid 32-bit Interface ID",
+        );
+        return None;
+    }
 
     match lsa_type.as_str() {
         "router" => {
@@ -2648,7 +4288,42 @@ fn parse_ospfv3_lsa(
                         continue;
                     };
                     let neighbor_router = s(item, "neighborRouterId");
-                    let neighbor_interface = s(item, "neighborInterfaceId");
+                    let local_interface = canonical_ospfv3_interface_field(item, "interfaceId");
+                    let neighbor_interface =
+                        canonical_ospfv3_interface_field(item, "neighborInterfaceId");
+                    for (key, canonical) in [
+                        ("interfaceId", local_interface.as_ref()),
+                        ("neighborInterfaceId", neighbor_interface.as_ref()),
+                    ] {
+                        if item.get(key).is_some() && canonical.is_none() {
+                            push_diag(
+                                diagnostics,
+                                format!("ospfv3 {key} is not a valid 32-bit Interface ID"),
+                            );
+                            continue;
+                        }
+                    }
+                    if item.get("interfaceId").is_some() && local_interface.is_none()
+                        || item.get("neighborInterfaceId").is_some() && neighbor_interface.is_none()
+                    {
+                        continue;
+                    }
+                    if matches!(
+                        raw_link_type.as_str(),
+                        "Point-To-Point" | "Virtual-Link" | "Transit-Network"
+                    ) && neighbor_router
+                        .as_deref()
+                        .is_some_and(|router| !valid_dotted_quads(router))
+                    {
+                        push_diag(
+                            diagnostics,
+                            "ospfv3 neighborRouterId is not a valid dotted router ID",
+                        );
+                        continue;
+                    }
+                    let neighbor_interface_id = neighbor_interface
+                        .as_ref()
+                        .map(|(_, canonical)| canonical.clone());
                     let (relationship_type, remote, identity_kind) = match raw_link_type.as_str() {
                         "Point-To-Point" => (
                             "point_to_point",
@@ -2660,7 +4335,7 @@ fn parse_ospfv3_lsa(
                         }
                         "Transit-Network" => (
                             "transit_network",
-                            match (neighbor_router.clone(), neighbor_interface.clone()) {
+                            match (neighbor_router.clone(), neighbor_interface_id.clone()) {
                                 (Some(router), Some(interface)) => {
                                     Some(format!("{router}/{interface}"))
                                 }
@@ -2704,11 +4379,13 @@ fn parse_ospfv3_lsa(
                         })
                         .unwrap_or_default();
                     extensions.insert("rawType".into(), Value::String(raw_link_type.clone()));
-                    if let Some(interface) = s(item, "interfaceId") {
-                        extensions.insert("localInterfaceId".into(), Value::String(interface));
+                    if let Some((raw, canonical)) = local_interface {
+                        extensions.insert("rawLocalInterfaceId".into(), Value::String(raw));
+                        extensions.insert("localInterfaceId".into(), Value::String(canonical));
                     }
-                    if let Some(interface) = neighbor_interface {
-                        extensions.insert("neighborInterfaceId".into(), Value::String(interface));
+                    if let Some((raw, canonical)) = neighbor_interface {
+                        extensions.insert("rawNeighborInterfaceId".into(), Value::String(raw));
+                        extensions.insert("neighborInterfaceId".into(), Value::String(canonical));
                     }
                     entry.advertised_relationships.push(LinkStateRelationship {
                         remote_identity: remote,
@@ -2721,6 +4398,8 @@ fn parse_ospfv3_lsa(
                         topology_id_numeric: None,
                         topology_membership: None,
                         conflicting_topology_ids: Vec::new(),
+                        traffic_engineering: None,
+                        segment_routing: None,
                         extensions,
                     });
                 }
@@ -2733,6 +4412,13 @@ fn parse_ospfv3_lsa(
                         push_diag(diagnostics, "ospfv3 attachedRouter member is not a string");
                         continue;
                     };
+                    if !valid_dotted_quads(remote) {
+                        push_diag(
+                            diagnostics,
+                            "ospfv3 attachedRouter member is not a valid dotted router ID",
+                        );
+                        continue;
+                    }
                     entry.advertised_relationships.push(LinkStateRelationship {
                         remote_identity: remote.to_owned(),
                         identity_kind: "ospfv3_router_id".into(),
@@ -2744,6 +4430,8 @@ fn parse_ospfv3_lsa(
                         topology_id_numeric: None,
                         topology_membership: None,
                         conflicting_topology_ids: Vec::new(),
+                        traffic_engineering: None,
+                        segment_routing: None,
                         extensions: Map::new(),
                     });
                 }
@@ -2765,11 +4453,43 @@ fn parse_ospfv3_lsa(
                         // every prefix by construction.
                         prefix.referenced_lsa_type = string_or_number_field(record, "reference")
                             .or_else(|| s(record, "referencedLsaType"));
-                        prefix.referenced_link_state_id =
-                            string_or_number_field(record, "referenceId")
-                                .or_else(|| s(record, "referencedLinkStateId"));
-                        prefix.referenced_advertising_router = s(record, "referenceAdv")
+                        let raw_reference_id = string_or_number_field(record, "referenceId")
+                            .or_else(|| s(record, "referencedLinkStateId"));
+                        prefix.referenced_link_state_id = raw_reference_id
+                            .as_deref()
+                            .and_then(canonical_ospfv3_interface_id);
+                        if raw_reference_id.is_some() && prefix.referenced_link_state_id.is_none() {
+                            if let Some(raw) = raw_reference_id.clone() {
+                                prefix.extensions.insert(
+                                    "invalidReferencedLinkStateId".into(),
+                                    Value::String(bounded_typed_text(&raw)),
+                                );
+                            }
+                            push_diag(
+                                diagnostics,
+                                "ospfv3 Intra-Area-Prefix reference has an invalid 32-bit Link State ID",
+                            );
+                        }
+                        let raw_reference_adv = s(record, "referenceAdv")
                             .or_else(|| s(record, "referencedAdvertisingRouter"));
+                        if raw_reference_adv
+                            .as_deref()
+                            .is_some_and(|router| !valid_dotted_quads(router))
+                        {
+                            if let Some(raw) = raw_reference_adv.clone() {
+                                prefix.extensions.insert(
+                                    "invalidReferencedAdvertisingRouter".into(),
+                                    Value::String(bounded_typed_text(&raw)),
+                                );
+                            }
+                            push_diag(
+                                diagnostics,
+                                "ospfv3 Intra-Area-Prefix reference has an invalid advertising router ID",
+                            );
+                            prefix.referenced_advertising_router = None;
+                        } else {
+                            prefix.referenced_advertising_router = raw_reference_adv;
+                        }
                         entry.reachability_prefixes.push(prefix);
                     }
                 }
@@ -2804,6 +4524,8 @@ fn parse_ospfv3_lsa(
                     topology_id_numeric: None,
                     topology_membership: None,
                     conflicting_topology_ids: Vec::new(),
+                    traffic_engineering: None,
+                    segment_routing: None,
                     extensions: Map::new(),
                 });
             } else {
@@ -2964,6 +4686,38 @@ fn value_map(value: &Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
+fn remove_typed_isis_relationship_extension_keys(extensions: &mut Map<String, Value>) {
+    for key in [
+        "teMetric",
+        "admGroup",
+        "adminGroup",
+        "extendedAdminGroup",
+        "maxBandwithBytesSec",
+        "maxBandwidthBytesSec",
+        "maxResBandwithBytesSec",
+        "maxResBandwidthBytesSec",
+        "unrsvBandwithBytesSec",
+        "unrsvBandwidthBytesSec",
+        "avgDelay",
+        "maxMinDelay",
+        "delayVariationMicroSec",
+        "linkPacketLoss",
+        "adjSid",
+        "lanAdjSid",
+    ] {
+        extensions.remove(key);
+    }
+}
+
+fn remove_typed_isis_prefix_extension_keys(extensions: &mut Map<String, Value>) {
+    if let Some(subtlvs) = extensions.get_mut("subtlvs").and_then(Value::as_object_mut) {
+        subtlvs.remove("sr");
+        if subtlvs.is_empty() {
+            extensions.remove("subtlvs");
+        }
+    }
+}
+
 fn parse_isis_lsp(
     context: &IgpCaptureContext,
     shared_provenance: &Arc<IgpSourceProvenance>,
@@ -2971,6 +4725,7 @@ fn parse_isis_lsp(
     level: Option<u8>,
     record: &Value,
     diagnostics: &mut Vec<String>,
+    accounting: &mut IgpResourceAccounting,
 ) -> Option<LinkStateEvidence> {
     let lsp_object = obj(record, "lsp")?;
     let identity = lsp_object.get("id").and_then(Value::as_str)?.to_owned();
@@ -3052,6 +4807,11 @@ fn parse_isis_lsp(
         .into(),
     );
     entry.flooding_scope = entry.level.map(|level| format!("isis_level_{level}"));
+    entry.segment_routing = parse_node_segment_routing(
+        record,
+        &mut accounting.extension_fields_omitted,
+        diagnostics,
+    );
 
     // FRR does not render the numeric topology identifier inside individual
     // reachability items. `mtId` is a display token ("Extended", "MT", "" or
@@ -3190,6 +4950,7 @@ fn parse_isis_lsp(
         extensions.remove(identity_key);
         extensions.remove(metric_key);
         extensions.remove("mtId");
+        remove_typed_isis_relationship_extension_keys(&mut extensions);
         let dimensions = topology_dimensions(item);
         if let Some(raw) = dimensions.raw_token {
             extensions.insert("rawMtId".into(), Value::String(raw));
@@ -3212,6 +4973,14 @@ fn parse_isis_lsp(
                 "isis relationship topology membership is contradictory",
             );
         }
+        let topology_id = dimensions.topology_id.clone();
+        let traffic_engineering = parse_isis_traffic_engineering(item, diagnostics);
+        let segment_routing = parse_link_segment_routing(
+            item,
+            topology_id,
+            &mut accounting.extension_fields_omitted,
+            diagnostics,
+        );
         entry.advertised_relationships.push(LinkStateRelationship {
             remote_identity: remote,
             identity_kind: "isis_pseudonode_or_system_identifier".into(),
@@ -3224,6 +4993,8 @@ fn parse_isis_lsp(
             topology_id_numeric: dimensions.topology_id_numeric,
             topology_membership: Some(dimensions.membership),
             conflicting_topology_ids: dimensions.conflicting_ids,
+            traffic_engineering,
+            segment_routing,
             extensions,
         });
     };
@@ -3242,6 +5013,7 @@ fn parse_isis_lsp(
         extensions.remove(prefix_key);
         extensions.remove(metric_key);
         extensions.remove("mtId");
+        remove_typed_isis_prefix_extension_keys(&mut extensions);
         if valid_canonical_prefix_for_family(&prefix, family) {
             let dimensions = topology_dimensions(item);
             if let Some(raw) = dimensions.raw_token {
@@ -3265,6 +5037,13 @@ fn parse_isis_lsp(
                     "isis prefix topology membership is contradictory",
                 );
             }
+            let topology_id = dimensions.topology_id.clone();
+            let segment_routing = parse_prefix_segment_routing(
+                item,
+                topology_id,
+                &mut accounting.extension_fields_omitted,
+                diagnostics,
+            );
             entry.reachability_prefixes.push(LinkStatePrefix {
                 prefix,
                 metric: u64_field(item, metric_key),
@@ -3272,6 +5051,8 @@ fn parse_isis_lsp(
                 topology_id_numeric: dimensions.topology_id_numeric,
                 topology_membership: Some(dimensions.membership),
                 conflicting_topology_ids: dimensions.conflicting_ids,
+                traffic_engineering: None,
+                segment_routing,
                 reachability_kind: Some("isis_reachability".into()),
                 referenced_lsa_type: None,
                 referenced_link_state_id: None,
@@ -3321,6 +5102,10 @@ fn parse_isis_lsp(
         "extIpReach",
         "ipv6Reach",
         "oldIpReachStyle",
+        "segmentRoutingGb",
+        "segmentRoutingLb",
+        "segmentRoutingAlgorithm",
+        "msd",
     ];
     entry.extensions = copy_extension_fields(record.as_object()?, &consumed);
     if let Some(te_router_id) = s(record, "teRouterId") {
@@ -3415,6 +5200,7 @@ pub fn parse_frr_isis_lsdb(
                     level,
                     record,
                     &mut out.diagnostics,
+                    &mut out.accounting,
                 ) {
                     Some(entry) => out.entries.push(entry),
                     None => {
@@ -3436,14 +5222,39 @@ pub fn parse_frr_isis_lsdb(
     Ok(out)
 }
 
-pub const FRR_IGP_CAPTURE_CONTRACT: &str = "frr_verified_ssh_igp_snapshot_v1";
+/// Original four-family acquisition contract. Retained v1 evidence remains
+/// readable under exactly that command plan; absent OSPFv3 families mean only
+/// that the older contract did not collect them.
+pub const FRR_IGP_CAPTURE_CONTRACT_V1: &str = "frr_verified_ssh_igp_snapshot_v1";
+/// Current six-family acquisition contract adding independent OSPFv3 neighbor
+/// and LSDB command slots.
+pub const FRR_IGP_CAPTURE_CONTRACT_V2: &str = "frr_verified_ssh_igp_snapshot_v2";
+pub const FRR_IGP_CAPTURE_CONTRACT: &str = FRR_IGP_CAPTURE_CONTRACT_V2;
 const IGP_ENVELOPE_MAX_COMMAND_BYTES: usize = 8 * 1024 * 1024;
-const IGP_FAMILY_ORDER: [(&str, &str); 4] = [
+pub(crate) const IGP_FAMILY_ORDER_V1: [(&str, &str); 4] = [
     ("ospf_neighbors", FRR_OSPF_NEIGHBOR_COMMAND),
     ("ospf_lsdb", FRR_OSPF_LSDB_COMMAND),
     ("isis_neighbors", FRR_ISIS_NEIGHBOR_COMMAND),
     ("isis_lsdb", FRR_ISIS_LSDB_COMMAND),
 ];
+pub(crate) const IGP_FAMILY_ORDER: [(&str, &str); 6] = [
+    ("ospf_neighbors", FRR_OSPF_NEIGHBOR_COMMAND),
+    ("ospf_lsdb", FRR_OSPF_LSDB_COMMAND),
+    ("ospfv3_neighbors", FRR_OSPFV3_NEIGHBOR_COMMAND),
+    ("ospfv3_lsdb", FRR_OSPFV3_LSDB_COMMAND),
+    ("isis_neighbors", FRR_ISIS_NEIGHBOR_COMMAND),
+    ("isis_lsdb", FRR_ISIS_LSDB_COMMAND),
+];
+
+fn igp_family_order_for_contract(
+    contract: &str,
+) -> Result<&'static [(&'static str, &'static str)]> {
+    match contract {
+        FRR_IGP_CAPTURE_CONTRACT_V1 => Ok(&IGP_FAMILY_ORDER_V1),
+        FRR_IGP_CAPTURE_CONTRACT_V2 => Ok(&IGP_FAMILY_ORDER),
+        _ => bail!("igp envelope acquisition contract mismatch"),
+    }
+}
 const IGP_VERSION_COMMAND_KEY: &str = "version";
 const IGP_VERSION_COMMAND: &str = "vtysh -c 'show version json'";
 
@@ -3562,6 +5373,16 @@ fn validate_igp_envelope(
         .ok_or_else(|| anyhow::anyhow!("igp envelope lacks acquisition batch evidence"))?;
     let batch: RawAcquisitionBatchEnvelope = serde_json::from_value(batch_value)
         .context("igp acquisition batch evidence is malformed")?;
+    let contract = envelope
+        .get("acquisition_contract")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("igp envelope lacks acquisition contract identity"))?;
+    let family_order = igp_family_order_for_contract(contract)?;
+    if admission.mode == IgpCaptureAdmissionMode::LiveAcquisition
+        && contract != FRR_IGP_CAPTURE_CONTRACT_V2
+    {
+        bail!("live IGP acquisition requires the current six-family capture contract");
+    }
     let (batch_started, batch_completed) = validate_timing_pair(
         "igp acquisition batch",
         Some(batch.started_at.as_str()),
@@ -3592,11 +5413,6 @@ fn validate_igp_envelope(
         if envelope.get("transport").and_then(Value::as_str) != Some("verified_ssh_read_only_cli") {
             bail!("igp envelope transport does not match the approved verified-SSH contract");
         }
-        if envelope.get("acquisition_contract").and_then(Value::as_str)
-            != Some(FRR_IGP_CAPTURE_CONTRACT)
-        {
-            bail!("igp envelope acquisition contract mismatch");
-        }
         let host_key = envelope
             .get("host_key")
             .cloned()
@@ -3612,7 +5428,7 @@ fn validate_igp_envelope(
         }
     }
     let expected_keys: std::collections::BTreeSet<&str> = std::iter::once(IGP_VERSION_COMMAND_KEY)
-        .chain(IGP_FAMILY_ORDER.iter().map(|(family, _)| *family))
+        .chain(family_order.iter().map(|(family, _)| *family))
         .collect();
     let actual_keys: std::collections::BTreeSet<&str> =
         commands.keys().map(String::as_str).collect();
@@ -3632,12 +5448,20 @@ fn validate_igp_envelope(
             .iter()
             .map(String::as_str)
             .collect();
-        let supported: BTreeSet<&str> =
+        let supported: BTreeSet<&str> = family_order.iter().map(|(family, _)| *family).collect();
+        let universally_supported: BTreeSet<&str> =
             IGP_FAMILY_ORDER.iter().map(|(family, _)| *family).collect();
-        if !trusted_approved.is_subset(&supported) {
+        if !trusted_approved.is_subset(&universally_supported) {
             bail!("trusted IGP acquisition plan contains an unsupported family");
         }
-        if reported_approved != trusted_approved {
+        // A v1 artifact was captured before OSPFv3 slots existed. The current
+        // default trusted plan may name the full modern family set, but only
+        // the intersection with the artifact's versioned contract can apply to
+        // that historical evidence. This is contract filtering, not silent
+        // reinterpretation of missing OSPFv3 families as collected or failed.
+        let contract_approved: BTreeSet<&str> =
+            trusted_approved.intersection(&supported).copied().collect();
+        if reported_approved != contract_approved {
             bail!("igp envelope approved-family plan does not match trusted acquisition admission");
         }
         for family in supported {
@@ -3645,7 +5469,7 @@ fn validate_igp_envelope(
                 .get(family)
                 .map(|c| c.outcome.as_str())
                 .unwrap_or("missing");
-            if !trusted_approved.contains(family) && outcome != "not_attempted" {
+            if !contract_approved.contains(family) && outcome != "not_attempted" {
                 bail!("igp envelope executed family {family} outside the trusted acquisition plan");
             }
         }
@@ -3660,7 +5484,7 @@ fn validate_igp_envelope(
     }
     let mut previous_completed: Option<(&str, i64)> = None;
     for key in std::iter::once(IGP_VERSION_COMMAND_KEY)
-        .chain(IGP_FAMILY_ORDER.iter().map(|(family, _)| *family))
+        .chain(family_order.iter().map(|(family, _)| *family))
     {
         let Some(command) = commands.get(key) else {
             continue;
@@ -3684,7 +5508,7 @@ fn validate_igp_envelope(
         let expected = if key == IGP_VERSION_COMMAND_KEY {
             IGP_VERSION_COMMAND
         } else {
-            IGP_FAMILY_ORDER
+            family_order
                 .iter()
                 .find(|(family, _)| family == key)
                 .map(|(_, command)| *command)
@@ -3763,7 +5587,7 @@ enum ParsedIgpFamily {
     LinkState(IgpNormalization<LinkStateEvidence>),
 }
 
-/// Normalize the fixed four-command `frr_igp_capture.py` envelope under an
+/// Normalize the versioned fixed-command `frr_igp_capture.py` envelope under an
 /// explicit admission mode. Synthetic controls receive structural validation
 /// only; live/replay evidence must satisfy the fixed source, command, host-key,
 /// digest, timing and release-identity contract.
@@ -3788,7 +5612,12 @@ pub fn parse_frr_igp_capture_envelope_admitted(
         families: Vec::new(),
         diagnostics: Vec::new(),
     };
-    for (family, command) in IGP_FAMILY_ORDER {
+    let contract = envelope
+        .get("acquisition_contract")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("igp envelope lacks acquisition contract identity"))?;
+    let family_order = igp_family_order_for_contract(contract)?;
+    for (family, command) in family_order.iter().copied() {
         let metadata = commands
             .get(family)
             .cloned()
@@ -3830,6 +5659,12 @@ pub fn parse_frr_igp_capture_envelope_admitted(
                 parse_frr_ospf_neighbors(&context, &output).map(ParsedIgpFamily::Adjacency)
             }
             "ospf_lsdb" => parse_frr_ospf_lsdb(&context, &output).map(ParsedIgpFamily::LinkState),
+            "ospfv3_neighbors" => {
+                parse_frr_ospfv3_neighbors(&context, &output).map(ParsedIgpFamily::Adjacency)
+            }
+            "ospfv3_lsdb" => {
+                parse_frr_ospfv3_lsdb(&context, &output).map(ParsedIgpFamily::LinkState)
+            }
             "isis_neighbors" => {
                 parse_frr_isis_neighbors(&context, &output).map(ParsedIgpFamily::Adjacency)
             }
@@ -3962,7 +5797,7 @@ mod tests {
 
     #[test]
     fn isis_lsdb_preserves_level_sequence_metric_prefix_and_extensions() {
-        let input = r#"{"areas":[{"area":{"name":"core"},"levels":[{"id":2,"lsps":[{"lsp":{"id":"0000.0000.0002.00-00","ownLSP":true},"pduLen":120,"seqNumber":"0x00000004","chksum":"0xaaaa","holdtime":1100,"attPOl":"0/0/0","extReach":[{"mtId":"Extended","id":"0000.0000.0001.00","metric":10,"adjSid":[{"sid":24001,"weight":0}]}],"extIpReach":[{"mtId":"Extended","ipReach":"192.0.2.2/32","ipReachMetric":10,"subtlvs":{"sr":[{"index":2,"alg":0}]}}]}]}]}]}"#;
+        let input = r#"{"areas":[{"area":{"name":"core"},"levels":[{"id":2,"lsps":[{"lsp":{"id":"0000.0000.0002.00-00","ownLSP":true},"pduLen":120,"seqNumber":"0x00000004","chksum":"0xaaaa","holdtime":1100,"attPOl":"0/0/0","segmentRoutingGb":{"ipv4":true,"ipv6":true,"globalBlockBase":100,"globalBlockRange":900},"segmentRoutingLb":{"globalBlockBase":900,"globalBlockRange":100},"segmentRoutingAlgorithm":{"0":"SPF","1":"Strict SPF"},"msd":12,"extReach":[{"mtId":"Extended","id":"0000.0000.0001.00","metric":10,"teMetric":20,"admGroup":"0x4","maxBandwithBytesSec":"125000000","maxResBandwithBytesSec":"100000000","unrsvBandwithBytesSec":{"0":"100000000","1":"90000000"},"avgDelay":{"delay":"Normal","microSec":25},"maxMinDelay":{"delay":"Normal","microSec":"20 / 40"},"delayVariationMicroSec":7,"linkPacketLoss":{"loss":"Normal","percentage":"0.001"},"adjSid":[{"sid":24001,"weight":0,"flagF":false,"flagB":false,"flagV":true,"flagL":true,"flagS":false,"flagP":false}]}],"extIpReach":[{"mtId":"Extended","ipReach":"192.0.2.2/32","ipReachMetric":10,"subtlvs":{"sr":[{"index":2,"alg":0,"flags":{"node":true,"noPHP":false,"explicitNull":false,"value":false,"local":false,"readvertised":false}}]}}]}]}]}]}"#;
         let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), input).unwrap();
         assert_eq!(parsed.entries.len(), 1);
         let entry = &parsed.entries[0];
@@ -3971,9 +5806,10 @@ mod tests {
         assert_eq!(entry.remaining_lifetime_seconds, Some(1100));
         assert_eq!(entry.advertised_relationships[0].metric, Some(10));
         assert!(
-            entry.advertised_relationships[0]
+            !entry.advertised_relationships[0]
                 .extensions
-                .contains_key("adjSid")
+                .contains_key("adjSid"),
+            "typed Adj-SID evidence must not be duplicated as raw extension JSON"
         );
         assert_eq!(entry.reachability_prefixes[0].prefix, "192.0.2.2/32");
         assert_eq!(entry.reachability_prefixes[0].external, None);
@@ -3982,9 +5818,365 @@ mod tests {
         assert_eq!(entry.pseudonode_id.as_deref(), Some("00"));
         assert_eq!(entry.fragment_id.as_deref(), Some("00"));
         assert!(
-            entry.reachability_prefixes[0]
+            !entry.reachability_prefixes[0]
+                .extensions
+                .contains_key("subtlvs"),
+            "typed Prefix-SID evidence must not be duplicated inside raw subtlvs"
+        );
+        let node_sr = entry.segment_routing.as_ref().expect("node SR capability");
+        assert_eq!(
+            node_sr.srgb.as_ref().map(|block| (block.base, block.range)),
+            Some((100, 900))
+        );
+        assert_eq!(
+            node_sr.srlb.as_ref().map(|block| (block.base, block.range)),
+            Some((900, 100))
+        );
+        assert_eq!(node_sr.node_msd, Some(12));
+        assert_eq!(node_sr.algorithms.len(), 2);
+        let relationship = &entry.advertised_relationships[0];
+        let te = relationship
+            .traffic_engineering
+            .as_ref()
+            .expect("typed TE evidence");
+        assert_eq!(te.metric, Some(20));
+        assert_eq!(te.administrative_group.as_deref(), Some("0x4"));
+        assert_eq!(te.maximum_bandwidth_bytes_per_second, Some(125000000.0));
+        assert_eq!(
+            te.unreserved_bandwidth_bytes_per_second_by_priority,
+            vec![(0, 100000000.0), (1, 90000000.0)]
+        );
+        assert_eq!(
+            te.unreserved_bandwidth_priority_population_complete,
+            Some(false),
+            "two observed priorities are evidence, not a complete eight-priority population"
+        );
+        assert_eq!(te.average_delay_microseconds, Some(25));
+        assert_eq!(te.minimum_delay_microseconds, Some(20));
+        assert_eq!(te.maximum_delay_microseconds, Some(40));
+        assert_eq!(te.delay_variation_microseconds, Some(7));
+        assert_eq!(te.link_packet_loss_percentage, Some(0.001));
+        let link_sr = relationship
+            .segment_routing
+            .as_ref()
+            .expect("typed adjacency SID");
+        assert_eq!(link_sr.adjacency_sids.len(), 1);
+        assert_eq!(link_sr.adjacency_sids[0].sid, 24001);
+        assert_eq!(link_sr.adjacency_sids[0].sid_semantics, "mpls_label");
+        let prefix_sr = entry.reachability_prefixes[0]
+            .segment_routing
+            .as_ref()
+            .expect("typed prefix SID");
+        assert_eq!(prefix_sr.prefix_sids.len(), 1);
+        assert_eq!(prefix_sr.prefix_sids[0].value, 2);
+        assert_eq!(
+            prefix_sr.prefix_sids[0].sid_semantics,
+            "index_resolution_scope_unestablished"
+        );
+        assert_eq!(prefix_sr.prefix_sids[0].algorithm, Some(0));
+    }
+
+    #[test]
+    fn isis_typed_te_and_sr_invalid_semantics_are_explicit_and_bounded() {
+        let input = serde_json::json!({
+            "areas": [{
+                "area": {"name":"core"},
+                "levels": [{
+                    "id": 2,
+                    "lsps": [{
+                        "lsp": {"id":"0000.0000.0002.00-00"},
+                        "seqNumber":"0x1",
+                        "chksum":"0xaaaa",
+                        "holdtime":1000,
+                        "segmentRoutingGb":{"ipv4":true,"globalBlockBase":1000000,"globalBlockRange":100000},
+                        "segmentRoutingAlgorithm":{"0":"SPF","300":"unknown-algorithm"},
+                        "msd":8,
+                        "extReach":[{
+                            "mtId":"Extended",
+                            "id":"0000.0000.0001.00",
+                            "metric":10,
+                            "teMetric":16777216,
+                            "maxBandwithBytesSec":"-1",
+                            "unrsvBandwithBytesSec":{"0":"100000000","7":"90000000","8":"-1"},
+                            "linkPacketLoss":{"loss":"Normal","percentage":"101"},
+                            "adjSid":[{"sid":24001,"weight":0,"flagF":false,"flagB":false,"flagL":false,"flagS":false,"flagP":false,"flagX":true}]
+                        }],
+                        "extIpReach":[{
+                            "mtId":"Extended",
+                            "ipReach":"192.0.2.2/32",
+                            "ipReachMetric":10,
+                            "subtlvs":{"sr":[{"label":24010,"index":10,"alg":300,"flags":{"node":true,"unknownPrefixFlag":true}}]}
+                        }]
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        let entry = &parsed.entries[0];
+        let node_sr = entry.segment_routing.as_ref().expect("node MSD evidence");
+        assert!(
+            node_sr.srgb.is_none(),
+            "overflowing SRGB must not be validated"
+        );
+        assert_eq!(
+            node_sr.node_msd_type.as_deref(),
+            Some("source_untyped_maximum_sid_depth")
+        );
+        let relationship = &entry.advertised_relationships[0];
+        let te = relationship
+            .traffic_engineering
+            .as_ref()
+            .expect("typed TE evidence");
+        assert_eq!(te.metric, None);
+        assert_eq!(te.maximum_bandwidth_bytes_per_second, None);
+        assert_eq!(te.link_packet_loss_percentage, None);
+        assert_eq!(
+            te.unreserved_bandwidth_priority_population_complete,
+            Some(false)
+        );
+        assert_eq!(te.invalid_unreserved_bandwidth_priorities, vec!["8"]);
+        assert_eq!(
+            te.unreserved_bandwidth_bytes_per_second_by_priority.len(),
+            2
+        );
+        let adj = &relationship
+            .segment_routing
+            .as_ref()
+            .expect("adjacency SID")
+            .adjacency_sids[0];
+        assert_eq!(adj.sid_semantics, "unknown_flag_dependent");
+        assert!(
+            adj.flags
+                .unknown_flags
+                .iter()
+                .any(|flag| flag.starts_with("flagX="))
+        );
+        assert!(!relationship.extensions.contains_key("adjSid"));
+        let prefix_sid = &entry.reachability_prefixes[0]
+            .segment_routing
+            .as_ref()
+            .expect("prefix SID")
+            .prefix_sids[0];
+        assert_eq!(prefix_sid.sid_semantics, "contradictory_label_and_index");
+        assert_eq!(prefix_sid.value, 24010);
+        assert_eq!(prefix_sid.conflicting_alternate_value, Some(10));
+        assert_eq!(prefix_sid.algorithm, None);
+        assert_eq!(prefix_sid.algorithm_raw, Some(300));
+        assert!(
+            prefix_sid
+                .flags
+                .unknown_flags
+                .iter()
+                .any(|flag| flag.starts_with("unknownPrefixFlag="))
+        );
+        assert!(
+            !entry.reachability_prefixes[0]
                 .extensions
                 .contains_key("subtlvs")
+        );
+        for expected in [
+            "exceeds the source/protocol numeric bound",
+            "negative, non-finite or malformed",
+            "priority population is incomplete or invalid",
+            "overflows or exceeds the MPLS label space",
+            "contradictory label and index",
+        ] {
+            assert!(
+                parsed
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.contains(expected)),
+                "missing diagnostic {expected}: {:?}",
+                parsed.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn isis_te_alias_index_duplicate_and_anomaly_evidence_is_explicit() {
+        let input = serde_json::json!({
+            "areas": [{
+                "area": {"name":"core"},
+                "levels": [{
+                    "id": 2,
+                    "lsps": [{
+                        "lsp": {"id":"0000.0000.0002.00-00"},
+                        "seqNumber":"0x1",
+                        "chksum":"0xaaaa",
+                        "holdtime":1000,
+                        "extReach":[{
+                            "id":"0000.0000.0001.00",
+                            "metric":10,
+                            "admGroup":"0x1",
+                            "adminGroup":"0x2",
+                            "extendedAdminGroup":{"0":"0x1","2":"0x4","02":"0x8","bad":"0x1"},
+                            "maxBandwithBytesSec":"100",
+                            "maxBandwidthBytesSec":100.0,
+                            "maxResBandwithBytesSec":"10",
+                            "maxResBandwidthBytesSec":"20",
+                            "unrsvBandwithBytesSec":{"0":"100","00":100,"1":"10","01":"20","2":"30"},
+                            "avgDelay":{"delay":"Unrecognized","microSec":25},
+                            "adjSid":[
+                                {"sid":10,"flagV":false,"flagL":false},
+                                {"sid":11,"flagV":true,"flagL":false},
+                                {"sid":12,"flagV":"yes","flagL":false}
+                            ]
+                        },{
+                            "id":"0000.0000.0003.00",
+                            "metric":10,
+                            "admGroup":"0x1",
+                            "adminGroup":"malformed",
+                            "maxBandwithBytesSec":"100",
+                            "maxBandwidthBytesSec":"malformed"
+                        }]
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+        let te = parsed.entries[0].advertised_relationships[0]
+            .traffic_engineering
+            .as_ref()
+            .expect("typed TE evidence");
+        assert_eq!(te.administrative_group, None);
+        assert_eq!(
+            te.administrative_group_alias_state.as_deref(),
+            Some("contradictory")
+        );
+        assert_eq!(te.administrative_group_alias_observations.len(), 2);
+        assert_eq!(te.maximum_bandwidth_bytes_per_second, Some(100.0));
+        assert_eq!(
+            te.maximum_bandwidth_alias_state.as_deref(),
+            Some("equivalent_duplicate_representation")
+        );
+        assert_eq!(te.maximum_reservable_bandwidth_bytes_per_second, None);
+        assert_eq!(
+            te.maximum_reservable_bandwidth_alias_state.as_deref(),
+            Some("contradictory")
+        );
+        assert_eq!(te.extended_administrative_group_words.len(), 1);
+        assert_eq!(te.extended_administrative_group_words[0].word_index, 0);
+        assert_eq!(te.extended_administrative_group_words[0].value, 1);
+        assert!(
+            te.extended_administrative_group_missing_indices
+                .contains(&1),
+            "sparse word indices must not be compacted: {:?}",
+            te.extended_administrative_group_missing_indices
+        );
+        assert_eq!(te.extended_administrative_group_conflicts.len(), 1);
+        assert_eq!(te.extended_administrative_group_conflicts[0].word_index, 2);
+        assert!(
+            te.extended_administrative_group_malformed
+                .iter()
+                .any(|item| item.starts_with("bad="))
+        );
+        assert_eq!(
+            te.unreserved_bandwidth_bytes_per_second_by_priority,
+            vec![(0, 100.0), (2, 30.0)]
+        );
+        assert_eq!(te.conflicting_unreserved_bandwidth_priorities.len(), 1);
+        assert_eq!(
+            te.conflicting_unreserved_bandwidth_priorities[0].priority,
+            1
+        );
+        assert_eq!(
+            te.unreserved_bandwidth_priority_population_complete,
+            Some(false)
+        );
+        assert_eq!(te.average_delay_microseconds, Some(25));
+        assert_eq!(
+            te.average_delay_anomalous, None,
+            "unrecognized anomaly state is unknown evidence, never false"
+        );
+        assert!(
+            te.invalid_or_unknown_fields
+                .iter()
+                .any(|field| field.contains("unknown_anomaly_state"))
+        );
+
+        let mixed_alias_te = parsed.entries[0].advertised_relationships[1]
+            .traffic_engineering
+            .as_ref()
+            .expect("mixed malformed/valid alias evidence");
+        assert_eq!(mixed_alias_te.administrative_group, None);
+        assert_eq!(
+            mixed_alias_te.administrative_group_alias_state.as_deref(),
+            Some("malformed"),
+            "a malformed alias must not be hidden by a valid alias"
+        );
+        assert_eq!(mixed_alias_te.maximum_bandwidth_bytes_per_second, None);
+        assert_eq!(
+            mixed_alias_te.maximum_bandwidth_alias_state.as_deref(),
+            Some("malformed")
+        );
+
+        let sids = &parsed.entries[0].advertised_relationships[0]
+            .segment_routing
+            .as_ref()
+            .expect("typed adjacency SID evidence")
+            .adjacency_sids;
+        assert_eq!(sids.len(), 3);
+        assert_eq!(
+            sids[0].sid_semantics,
+            "index_resolution_scope_unestablished"
+        );
+        assert_eq!(
+            sids[0].representation_flag_consistency,
+            "consistent_index_form"
+        );
+        assert_eq!(
+            sids[1].representation_flag_consistency,
+            "protocol_invalid_v_l_combination"
+        );
+        assert_eq!(
+            sids[1].resolution_eligibility,
+            "not_resolution_eligible_protocol_invalid_flags"
+        );
+        assert_eq!(
+            sids[2].representation_flag_consistency,
+            "flags_uninterpretable"
+        );
+        assert!(
+            sids[2]
+                .flags
+                .malformed_known_flags
+                .iter()
+                .any(|flag| flag.starts_with("flagV="))
+        );
+    }
+
+    #[test]
+    fn typed_extension_omissions_invalidate_complete_population_accounting() {
+        let mut normalization = IgpNormalization::<LinkStateEvidence>::new("{}");
+        normalization.positive_empty_population = true;
+        normalization.accounting.typed_extension_items_omitted = 1;
+        normalization.accounting.typed_extension_bytes_omitted = 8;
+        normalization.finalize_population_accounting(false);
+        assert_eq!(
+            normalization.population_coverage,
+            ScopedPopulationCoverage::Unknown,
+            "typed evidence omission with no retained denominator cannot be complete or positive-empty"
+        );
+        assert!(!normalization.positive_empty_population);
+    }
+
+    #[test]
+    fn ospfv3_network_lsa_rejects_invalid_interface_id_identity() {
+        let input = r#"{"areaScopedLinkStateDb":[{"areaId":"0.0.0.0","lsa":[{"age":1,"type":"Network","linkStateId":"not-an-interface-id","advertisingRouter":"192.0.2.2","lsSequenceNumber":1,"checksum":2,"length":60,"attachedRouter":["192.0.2.1"]}]}],"interfaceScopedLinkStateDb":[],"asScopedLinkStateDb":[]}"#;
+        let parsed = parse_frr_ospfv3_lsdb(&context(FRR_OSPFV3_LSDB_COMMAND), input).unwrap();
+        assert!(parsed.entries.is_empty());
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.contains("Network-LSA linkStateId"))
+        );
+        assert_ne!(
+            parsed.population_coverage,
+            ScopedPopulationCoverage::Complete
         );
     }
 
@@ -4151,11 +6343,11 @@ mod tests {
                 .extensions
                 .get("localInterfaceId")
                 .and_then(Value::as_str),
-            Some("0.0.0.5")
+            Some("5")
         );
         assert_eq!(
             router.advertised_relationships[1].remote_identity,
-            "192.0.2.3/0.0.0.8"
+            "192.0.2.3/8"
         );
         assert!(
             router
@@ -4269,7 +6461,15 @@ mod tests {
     }
 
     fn synthetic_envelope(commands: Vec<(String, Value)>) -> String {
-        let commands = commands.into_iter().collect::<Map<String, Value>>();
+        let mut commands = commands.into_iter().collect::<Map<String, Value>>();
+        for (key, command, started, completed) in [
+            ("ospfv3_neighbors", FRR_OSPFV3_NEIGHBOR_COMMAND, 501, 601),
+            ("ospfv3_lsdb", FRR_OSPFV3_LSDB_COMMAND, 601, 701),
+        ] {
+            commands
+                .entry(key.to_string())
+                .or_insert_with(|| command_json(key, command, "failed", None, started, completed));
+        }
         serde_json::json!({
             "host":"fixture-device",
             "port":22,
@@ -4279,12 +6479,12 @@ mod tests {
             "acquisition_batch":{
                 "started_at":chrono::DateTime::from_timestamp_nanos(100).to_rfc3339(),
                 "started_at_ns":100,
-                "completed_at":chrono::DateTime::from_timestamp_nanos(900).to_rfc3339(),
-                "completed_at_ns":900,
+                "completed_at":chrono::DateTime::from_timestamp_nanos(1000).to_rfc3339(),
+                "completed_at_ns":1000,
                 "deadline_seconds":40,
                 "command_deadline_seconds":15,
                 "atomic_snapshot":false,
-                "approved_families":["ospf_neighbors","ospf_lsdb","isis_neighbors","isis_lsdb"]
+                "approved_families":["ospf_neighbors","ospf_lsdb","ospfv3_neighbors","ospfv3_lsdb","isis_neighbors","isis_lsdb"]
             },
             "commands":commands,
             "release_raw":"FRRouting 10.1"
@@ -4325,8 +6525,8 @@ mod tests {
                     FRR_ISIS_NEIGHBOR_COMMAND,
                     "complete",
                     Some(r#"{"areas":[{"area":"core","circuits":[]}]}"#),
-                    301,
-                    401,
+                    701,
+                    801,
                 ),
             ),
             (
@@ -4336,8 +6536,8 @@ mod tests {
                     FRR_ISIS_LSDB_COMMAND,
                     "not_attempted",
                     None,
-                    401,
-                    401,
+                    801,
+                    801,
                 ),
             ),
         ]);
@@ -4367,6 +6567,212 @@ mod tests {
         bad["output_sha256"] = Value::String("bad".into());
         let bad_envelope = synthetic_envelope(vec![("ospf_neighbors".into(), bad)]);
         assert!(parse_frr_igp_capture_envelope(&context("envelope"), &bad_envelope).is_err());
+    }
+
+    #[test]
+    fn legacy_four_family_envelope_remains_readable_under_v1_contract() {
+        let version_output = r#"{"version":"FRRouting 10.1","hostName":"fixture-device"}"#;
+        let empty = r#"{"default":{"neighbors":{}}}"#;
+        let commands = vec![
+            (
+                "version".into(),
+                command_json(
+                    "version",
+                    IGP_VERSION_COMMAND,
+                    "complete",
+                    Some(version_output),
+                    100,
+                    110,
+                ),
+            ),
+            (
+                "ospf_neighbors".into(),
+                command_json(
+                    "ospf_neighbors",
+                    FRR_OSPF_NEIGHBOR_COMMAND,
+                    "complete",
+                    Some(empty),
+                    110,
+                    201,
+                ),
+            ),
+            (
+                "ospf_lsdb".into(),
+                command_json(
+                    "ospf_lsdb",
+                    FRR_OSPF_LSDB_COMMAND,
+                    "unsupported",
+                    None,
+                    201,
+                    301,
+                ),
+            ),
+            (
+                "isis_neighbors".into(),
+                command_json(
+                    "isis_neighbors",
+                    FRR_ISIS_NEIGHBOR_COMMAND,
+                    "failed",
+                    None,
+                    301,
+                    401,
+                ),
+            ),
+            (
+                "isis_lsdb".into(),
+                command_json(
+                    "isis_lsdb",
+                    FRR_ISIS_LSDB_COMMAND,
+                    "not_attempted",
+                    None,
+                    401,
+                    401,
+                ),
+            ),
+        ];
+        let mut envelope: Value = serde_json::from_str(&synthetic_envelope(commands)).unwrap();
+        envelope["acquisition_contract"] = Value::String(FRR_IGP_CAPTURE_CONTRACT_V1.into());
+        envelope["acquisition_batch"]["approved_families"] =
+            serde_json::json!(["ospf_neighbors", "ospf_lsdb", "isis_neighbors", "isis_lsdb"]);
+        let commands = envelope["commands"].as_object_mut().unwrap();
+        commands.remove("ospfv3_neighbors");
+        commands.remove("ospfv3_lsdb");
+        let text = envelope.to_string();
+        let digest = sha256_hex(text.as_bytes());
+        let parsed = parse_frr_igp_capture_envelope_admitted(
+            &context("envelope"),
+            &text,
+            &IgpCaptureAdmission::historical_replay("fixture-device", 22, digest),
+        )
+        .unwrap();
+        assert_eq!(parsed.families.len(), 4);
+        assert!(
+            parsed
+                .families
+                .iter()
+                .all(|family| !family.family.starts_with("ospfv3_")),
+            "missing v1 OSPFv3 families must remain uncollected, not failed or empty"
+        );
+
+        envelope["acquisition_contract"] = Value::String(FRR_IGP_CAPTURE_CONTRACT_V2.into());
+        assert!(
+            parse_frr_igp_capture_envelope_admitted(
+                &context("envelope"),
+                &envelope.to_string(),
+                &IgpCaptureAdmission::historical_replay(
+                    "fixture-device",
+                    22,
+                    sha256_hex(envelope.to_string().as_bytes()),
+                ),
+            )
+            .is_err(),
+            "a four-family artifact must not be silently reinterpreted as the six-family contract"
+        );
+    }
+
+    #[test]
+    fn admitted_envelope_normalizes_fixed_ospfv3_families() {
+        let version_output = r#"{"version":"FRRouting 10.1","hostName":"fixture-device"}"#;
+        let empty = r#"{"default":{"neighbors":{}}}"#;
+        let ospfv3_neighbor = r#"{"192.0.2.2%eth1":{"area":"0.0.0.0","interface":"eth1","interfaceIndex":5,"neighborInterfaceIndex":6,"localLinkLocalAddress":"fe80::1","linkLocalAddress":"fe80::2","neighborState":"Full"}}"#;
+        let ospfv3_lsdb = r#"{"areaScopedLinkStateDb":[{"areaId":"0.0.0.0","lsa":[{"age":1,"type":"Router","linkStateId":"1","advertisingRouter":"192.0.2.1","lsSequenceNumber":1,"checksum":1,"length":80,"lsaDescription":[{"type":"Point-To-Point","metric":10,"interfaceId":5,"neighborInterfaceId":6,"neighborRouterId":"192.0.2.2"}]}]}],"interfaceScopedLinkStateDb":[],"asScopedLinkStateDb":[]}"#;
+        let commands = vec![
+            (
+                "version".into(),
+                command_json(
+                    "version",
+                    IGP_VERSION_COMMAND,
+                    "complete",
+                    Some(version_output),
+                    100,
+                    110,
+                ),
+            ),
+            (
+                "ospf_neighbors".into(),
+                command_json(
+                    "ospf_neighbors",
+                    FRR_OSPF_NEIGHBOR_COMMAND,
+                    "complete",
+                    Some(empty),
+                    110,
+                    201,
+                ),
+            ),
+            (
+                "ospf_lsdb".into(),
+                command_json("ospf_lsdb", FRR_OSPF_LSDB_COMMAND, "failed", None, 201, 301),
+            ),
+            (
+                "ospfv3_neighbors".into(),
+                command_json(
+                    "ospfv3_neighbors",
+                    FRR_OSPFV3_NEIGHBOR_COMMAND,
+                    "complete",
+                    Some(ospfv3_neighbor),
+                    301,
+                    401,
+                ),
+            ),
+            (
+                "ospfv3_lsdb".into(),
+                command_json(
+                    "ospfv3_lsdb",
+                    FRR_OSPFV3_LSDB_COMMAND,
+                    "complete",
+                    Some(ospfv3_lsdb),
+                    401,
+                    501,
+                ),
+            ),
+            (
+                "isis_neighbors".into(),
+                command_json(
+                    "isis_neighbors",
+                    FRR_ISIS_NEIGHBOR_COMMAND,
+                    "failed",
+                    None,
+                    501,
+                    601,
+                ),
+            ),
+            (
+                "isis_lsdb".into(),
+                command_json("isis_lsdb", FRR_ISIS_LSDB_COMMAND, "failed", None, 601, 701),
+            ),
+        ];
+        let envelope = synthetic_envelope(commands);
+        let parsed = parse_frr_igp_capture_envelope_admitted(
+            &context("envelope"),
+            &envelope,
+            &IgpCaptureAdmission::live("fixture-device", 22),
+        )
+        .unwrap();
+        assert_eq!(parsed.families.len(), 6);
+        assert!(
+            parsed
+                .adjacencies
+                .iter()
+                .any(|entry| entry.protocol == IgpProtocol::Ospfv3)
+        );
+        assert!(
+            parsed
+                .link_state_entries
+                .iter()
+                .any(|entry| entry.protocol == IgpProtocol::Ospfv3)
+        );
+        assert!(
+            parsed
+                .families
+                .iter()
+                .any(|family| family.family == "ospfv3_neighbors" && family.entries == 1)
+        );
+        assert!(
+            parsed
+                .families
+                .iter()
+                .any(|family| family.family == "ospfv3_lsdb" && family.entries == 1)
+        );
     }
 
     #[test]
@@ -4407,13 +6813,13 @@ mod tests {
                     FRR_ISIS_NEIGHBOR_COMMAND,
                     "failed",
                     None,
-                    301,
-                    401,
+                    701,
+                    801,
                 ),
             ),
             (
                 "isis_lsdb".into(),
-                command_json("isis_lsdb", FRR_ISIS_LSDB_COMMAND, "failed", None, 401, 501),
+                command_json("isis_lsdb", FRR_ISIS_LSDB_COMMAND, "failed", None, 801, 901),
             ),
         ];
         let envelope = synthetic_envelope(commands);

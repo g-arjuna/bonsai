@@ -1,6 +1,6 @@
 {
   "schema": "bonsai.bn026.igp-protocol-extension-coverage.v1",
-  "revision": "2026-11-29.per-feature.ospfv3-isis-mt-spf",
+  "revision": "2026-11-29.per-feature.ospfv3-isis-te-sr-typed",
   "owner_backlog": "BN-026",
   "authority": "capability tracking only; no entry grants acquisition, normalization, analytics or live qualification",
   "dimensions": [
@@ -83,11 +83,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "upstream FRR show ipv6 ospf6 database detail json shape confirmed for area/interface/AS-scoped LSDB evidence; acquisition is not yet wired into the operational collector",
-          "normalization_support": "initial default-VRF detailed neighbor and LSDB normalization implemented for link-local adjacency evidence plus Router/Network/Link/Intra-Prefix/Inter-Prefix/Inter-Router/AS-External synthetic-control evidence",
-          "semantic_interpretation": "flooding scope, router interface IDs, network attachments, neighbor link-local identity and IPv6 reachability separation interpreted; OSPFv3 instance ID remains unavailable and explicit",
-          "analytical_support": "no OSPFv3 logical topology or SPF claim in this increment; scoped derivation deferred",
-          "operational_qualification": "unqualified synthetic-control normalization only; no operational acquisition admission"
+          "raw_evidence_availability": "fixed verified-SSH v2 envelope includes default-VRF show ipv6 ospf6 neighbor/database detail json command slots; upstream JSON shape confirmed from pinned FRR source, with no genuine populated operational capture yet",
+          "normalization_support": "default-VRF detailed neighbor and LSDB normalization implemented for link-local adjacency evidence plus Router/Network/Link/Intra-Prefix/Inter-Prefix/Inter-Router/AS-External synthetic-control evidence",
+          "semantic_interpretation": "flooding scope, router interface IDs, DR+interface-ID transit identity, network attachments, neighbor link-local identity and IPv6 reachability separation interpreted; OSPFv3 Instance ID remains unavailable and explicit rather than zero",
+          "analytical_support": "interface-ID-aware provisional logical topology implemented; missing Instance ID prevents definitive current topology or shortest-path conclusions; cross-area SPF remains unclaimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -112,7 +112,7 @@
         "BN-026-05",
         "BN-026-16"
       ],
-      "notes": "Initial normalization increment only. The fixed command is default-VRF scoped because upstream all-VRF JSON does not provide one unambiguous instance boundary; topology acquisition and derivation remain follow-on work."
+      "notes": "Fixed command is default-VRF IPv6 scoped. Four-family v1 envelopes remain readable under the v1 contract; absent OSPFv3 families there mean uncollected, not failed or empty."
     },
     {
       "domain": "ospf",
@@ -801,11 +801,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR admGroup rendering typed where exposed",
+          "normalization_support": "administrative group bitmask string preserved with link direction and provenance",
+          "semantic_interpretation": "directed link attribute semantics interpreted separately from ordinary IGP metric; missing values remain missing rather than zero or measured utilization",
+          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -831,7 +831,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "Vendor affinity names are not treated as global affinity identifiers; extended administrative groups remain separately qualified."
     },
     {
       "domain": "traffic_engineering",
@@ -847,10 +847,10 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "normalization_support": "extendedAdminGroup object normalized only when rendered by the pinned shape",
+          "semantic_interpretation": "numeric object keys are preserved as source-ordered word evidence; bit semantics beyond source width remain unknown",
+          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -876,7 +876,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "Source width and vendor affinity-name mapping are not established; not complete extended-affinity support."
     },
     {
       "domain": "traffic_engineering",
@@ -892,9 +892,9 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
+          "normalization_support": "not_implemented",
+          "semantic_interpretation": "not_implemented",
+          "analytical_support": "not_implemented",
           "operational_qualification": "unqualified"
         },
         "sr_linux": {
@@ -921,7 +921,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "SRLG decoding is pending and must not be implied by TE metric/bandwidth support."
     },
     {
       "domain": "traffic_engineering",
@@ -936,11 +936,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR teMetric rendering typed where exposed",
+          "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
+          "semantic_interpretation": "independent 24-bit TE cost validated separately from ordinary IGP metric; out-of-range/malformed values are omitted with diagnostics",
+          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -966,7 +966,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "No substitution of TE metric for IGP metric."
     },
     {
       "domain": "traffic_engineering",
@@ -981,11 +981,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR maximum/reservable/unreserved bandwidth rendering typed where exposed",
+          "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
+          "semantic_interpretation": "bytes/second floats preserved; unreserved values remain indexed by explicit reservation priority 0..=7 and incomplete/invalid populations are explicit",
+          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1011,7 +1011,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "No summing of priority values and no interpretation as measured utilization."
     },
     {
       "domain": "traffic_engineering",
@@ -1026,11 +1026,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR average/min/max/delay-variation rendering typed where exposed",
+          "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
+          "semantic_interpretation": "microsecond delay metrics preserved independently with malformed values omitted; anomalous state retained when exposed",
+          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1056,7 +1056,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "Advertised directional delay is not application-observed latency."
     },
     {
       "domain": "traffic_engineering",
@@ -1071,11 +1071,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR packet-loss rendering typed where exposed",
+          "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
+          "semantic_interpretation": "percentage evidence validated as finite 0..100 with anomalous state retained; malformed values omitted",
+          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1101,7 +1101,7 @@
         "BN-026-05",
         "BN-026-11"
       ],
-      "notes": "Extension fields may be preserved when rendered but are not semantic TE evidence."
+      "notes": "No zero-loss inference from missing loss evidence."
     },
     {
       "domain": "sr_mpls",
@@ -1116,11 +1116,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR segmentRoutingGb rendering typed where exposed",
+          "normalization_support": "single advertised SRGB block normalized with checked base/range/end arithmetic",
+          "semantic_interpretation": "label-space applicability bits preserved; overflow/out-of-label-space ranges rejected with diagnostics",
+          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1145,7 +1145,8 @@
         "BN-026-07",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "The pinned FRR rendering exposes one block object; no multi-range SRGB inference is made."
     },
     {
       "domain": "sr_mpls",
@@ -1160,11 +1161,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR segmentRoutingLb rendering typed where exposed",
+          "normalization_support": "single advertised SRLB block normalized with checked base/range/end arithmetic",
+          "semantic_interpretation": "SRLB kept semantically distinct from SRGB and not used for Prefix-SID index resolution",
+          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1189,7 +1190,8 @@
         "BN-026-07",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "No substitution of SRLB for SRGB."
     },
     {
       "domain": "sr_mpls",
@@ -1204,11 +1206,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR Prefix-SID sub-TLV rendering typed where exposed",
+          "normalization_support": "prefix SID label/index, algorithm and flags normalized with bounded retention",
+          "semantic_interpretation": "explicit label, SRGB index and contradictory dual-form advertisements distinguished; unknown flags/algorithm numeric evidence retained",
+          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1233,7 +1235,8 @@
         "BN-026-07",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "An index remains valid advertisement evidence without installed-label resolution."
     },
     {
       "domain": "sr_mpls",
@@ -1248,11 +1251,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR Adj-SID rendering typed where exposed",
+          "normalization_support": "directed adjacency SID label/index, weight, neighbor identity and flags normalized with bounded retention",
+          "semantic_interpretation": "V-flag-dependent label/index semantics distinguished; absent V evidence remains unknown rather than assuming index",
+          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1277,7 +1280,8 @@
         "BN-026-07",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "Adj-SID is not interchangeable with Prefix-SID; protection does not fabricate backup eligibility."
     },
     {
       "domain": "sr_mpls",
@@ -1292,11 +1296,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR lanAdjSid rendering typed where exposed",
+          "normalization_support": "LAN adjacency SID population normalized into a separate typed vector when present",
+          "semantic_interpretation": "LAN neighbor identity is preserved when present; absence of point-to-point/LAN disambiguation remains explicit",
+          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1321,7 +1325,8 @@
         "BN-026-07",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "LAN Adj-SID interpretation remains an initial follow-on capability; no backup-path eligibility claim."
     },
     {
       "domain": "sr_mpls",
@@ -1336,11 +1341,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "FRR algorithm, MSD and SID flag rendering typed where exposed",
+          "normalization_support": "algorithm labels, untyped node MSD and known/unknown SID flags normalized with bounds",
+          "semantic_interpretation": "advertised algorithms remain distinct from configured/effective/selected algorithms and Flex-Algo definitions; MSD type limitation explicit",
+          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1365,7 +1370,8 @@
         "BN-026-07",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "Advertisement of an algorithm does not establish use by a prefix, path or forwarding entry."
     },
     {
       "domain": "srv6",
