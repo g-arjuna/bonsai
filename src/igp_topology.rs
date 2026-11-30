@@ -119,6 +119,12 @@ pub struct LogicalNodeSegmentRoutingObservation {
     pub evidence_ref: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fragment_id: Option<String>,
+    /// Only the current parser revision can authorize the additive positive
+    /// population-coverage semantics. Compatible historical evidence remains
+    /// usable as direct fragment evidence, but its coverage metadata is treated
+    /// as unknown rather than silently promoted into current semantics.
+    #[serde(default)]
+    pub population_coverage_semantics_current: bool,
     pub segment_routing: IgpSegmentRoutingEvidence,
 }
 
@@ -450,16 +456,28 @@ fn compose_node_segment_routing(
             &incoming.node_msd_type,
             &mut conflicts,
         );
+        let no_srgb_coverage: Option<String> = None;
+        let no_srlb_coverage: Option<String> = None;
+        let incoming_srgb_coverage = if observation.population_coverage_semantics_current {
+            &incoming.srgb_population_coverage
+        } else {
+            &no_srgb_coverage
+        };
+        let incoming_srlb_coverage = if observation.population_coverage_semantics_current {
+            &incoming.srlb_population_coverage
+        } else {
+            &no_srlb_coverage
+        };
         merge_optional_sr_value(
             "srgb_population_coverage",
             &mut composed.srgb_population_coverage,
-            &incoming.srgb_population_coverage,
+            incoming_srgb_coverage,
             &mut conflicts,
         );
         merge_optional_sr_value(
             "srlb_population_coverage",
             &mut composed.srlb_population_coverage,
-            &incoming.srlb_population_coverage,
+            incoming_srlb_coverage,
             &mut conflicts,
         );
         for algorithm in &incoming.algorithms {
@@ -471,7 +489,12 @@ fn compose_node_segment_routing(
                 Some(_) => algorithm_conflict = true,
             }
         }
-        match incoming.algorithm_population_coverage.as_deref() {
+        let incoming_algorithm_coverage = if observation.population_coverage_semantics_current {
+            incoming.algorithm_population_coverage.as_deref()
+        } else {
+            None
+        };
+        match incoming_algorithm_coverage {
             Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE) => {
                 complete_algorithm_populations.push(
                     incoming
@@ -542,6 +565,7 @@ fn attach_node_segment_routing(
     segment_routing: &Option<IgpSegmentRoutingEvidence>,
     evidence_ref: &str,
     fragment_id: Option<&str>,
+    population_coverage_semantics_current: bool,
 ) {
     let Some(segment_routing) = segment_routing else {
         return;
@@ -560,6 +584,7 @@ fn attach_node_segment_routing(
             .push(LogicalNodeSegmentRoutingObservation {
                 evidence_ref: evidence_ref.to_string(),
                 fragment_id: fragment_id.map(str::to_owned),
+                population_coverage_semantics_current,
                 segment_routing: segment_routing.clone(),
             });
     }
@@ -999,6 +1024,7 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                     &entry.segment_routing,
                     &reference,
                     None,
+                    entry.provenance.parser_revision == crate::igp::IGP_PARSER_REVISION,
                 );
                 let source_id = if entry.lsa_type.as_deref() == Some("network") {
                     let network_key = vertex_id(
@@ -1171,6 +1197,7 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                     &entry.segment_routing,
                     &reference,
                     None,
+                    entry.provenance.parser_revision == crate::igp::IGP_PARSER_REVISION,
                 );
                 let network_identity = if entry.lsa_type.as_deref() == Some("network") {
                     Some(ospfv3_transit_network_identity(
@@ -1365,6 +1392,7 @@ pub fn derive_logical_topology(input: LogicalTopologyInput<'_>) -> LogicalTopolo
                     &entry.segment_routing,
                     &reference,
                     entry.fragment_id.as_deref(),
+                    entry.provenance.parser_revision == crate::igp::IGP_PARSER_REVISION,
                 );
                 for relationship in &entry.advertised_relationships {
                     let relationship_topology = topology_value(
@@ -2220,6 +2248,79 @@ mod tests {
                 .and_then(|sr| sr.algorithm_population_coverage.as_deref()),
             Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL)
         );
+    }
+
+    #[test]
+    fn regression_legacy_parser_revision_sr_coverage_is_not_promoted_to_current_semantics() {
+        let input = serde_json::json!({
+            "areas": [{
+                "area": {"name":"core"},
+                "levels": [{
+                    "id": 2,
+                    "lsps": [{
+                        "lsp":{"id":"0000.0000.0002.00-00"},
+                        "seqNumber":"0x1",
+                        "chksum":"0xaaaa",
+                        "holdtime":1000,
+                        "segmentRoutingGb":{"ipv4":true,"globalBlockBase":16000,"globalBlockRange":1000},
+                        "segmentRoutingAlgorithm":{"0":"SPF"}
+                    }]
+                }]
+            }]
+        })
+        .to_string();
+        let mut isis_context = crate::igp::IgpCaptureContext::new(
+            crate::igp::FRR_ISIS_LSDB_COMMAND,
+            "synthetic_integration_control",
+        );
+        isis_context.canonical_device = Some("fixture-device".into());
+        let mut parsed = parse_frr_isis_lsdb(&isis_context, &input).unwrap();
+        std::sync::Arc::make_mut(&mut parsed.entries[0].provenance).parser_revision =
+            "2026-11-29.operational-ospfv3-te-sr-v6".into();
+        let scope = LogicalTopologyScope {
+            protocol: IgpProtocol::Isis,
+            network_namespace: "default".into(),
+            network_instance: None,
+            protocol_instance: Some("core".into()),
+            area: None,
+            level: Some(2),
+            topology_id: None,
+        };
+        let mut input = topology_input(&parsed.entries, scope);
+        input.legacy_parser_revision_entries = 1;
+        let topology = derive_logical_topology(input);
+        let vertex = topology
+            .vertices
+            .iter()
+            .find(|vertex| {
+                vertex.kind == LogicalVertexKind::IsisSystem && vertex.identity == "0000.0000.0002"
+            })
+            .expect("IS-IS system vertex");
+        let observation = vertex
+            .segment_routing_observations
+            .first()
+            .expect("legacy SR observation");
+        assert!(!observation.population_coverage_semantics_current);
+        assert_eq!(
+            observation
+                .segment_routing
+                .algorithm_population_coverage
+                .as_deref(),
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE),
+            "the original historical fragment evidence remains visible"
+        );
+        let composed = vertex.segment_routing.as_ref().expect("composed node SR");
+        assert_eq!(composed.algorithms.len(), 1);
+        assert_ne!(
+            composed.algorithm_population_coverage.as_deref(),
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE),
+            "legacy v6 coverage must not become current positive-completeness authority"
+        );
+        assert_eq!(
+            composed.srgb_population_coverage, None,
+            "legacy range ordering remains unknown rather than current positive ordering evidence"
+        );
+        assert_eq!(topology.legacy_parser_revision_entries, 1);
     }
 
     fn simple_ospf_entries() -> Vec<LinkStateEvidence> {

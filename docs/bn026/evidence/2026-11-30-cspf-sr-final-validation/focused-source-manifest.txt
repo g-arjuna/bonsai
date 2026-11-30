@@ -1,0 +1,21 @@
+recorded_after_focused_library_and_python_before_commit=2026-11-30T07:59:06+05:30
+operational_integration_status_at_capture=running
+11e9703874b50f75b9a8112d8a4ef6abfe3d3af38c9064aceca97b36fba4ed44  src/enrichment/igp.rs
+c815dbdfad1ccd56079138b3243f3d62a5fc5c06cddb27f0739b4731cae55fe2  src/igp.rs
+89e247d968674ae47f52d27239bd5a53febbeaaa1a1650e148a261a88beae489  src/igp_sr_resolution.rs
+c0de418a6136d0340cbc58ced38000bd8570f28f2d5b80ea35ad77921dadc9df  src/igp_topology.rs
+46f67aae1f94693270420b67f4836ed3ba9da72679b99a82bc04410ebf42329b  src/http_server/igp.rs
+33e749424107e91b6cbdf4970d237ccb5abb1926f120d477eb116566284cc474  tests/bn027_igp_operational.rs
+5717920b7c58464083ac81e70280d20ce485e1a7349f0ab6a1bb52bbf71a40e2  tests/fixtures/igp/MANIFEST.md
+5a802e3068ca3d1ca8735151cf77d26b71eb7bdb7d05bba589f5ac3db4f6d10d  docs/bn026/igp-protocol-extension-coverage.v1.json
+git_head_before_commit=ba7c45324dc7624945da8cb533157ebfa4c2d741
+git_worktree_diff_names_at_capture:
+docs/bn026/evidence/2026-11-29-cspf-sr-final-closure/README.md
+docs/bn026/igp-protocol-extension-coverage.v1.json
+docs/build-times/runs.csv
+src/enrichment/igp.rs
+src/igp.rs
+src/igp_sr_resolution.rs
+src/igp_topology.rs
+tests/bn027_igp_operational.rs
+tests/fixtures/igp/MANIFEST.md

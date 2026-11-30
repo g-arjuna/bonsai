@@ -24,13 +24,14 @@ use std::{
 };
 
 pub const IGP_PARSER_ID: &str = "frr_igp_operational_normalizer";
-pub const IGP_PARSER_REVISION: &str = "2026-11-29.operational-ospfv3-te-sr-v6";
+pub const IGP_PARSER_REVISION: &str = "2026-11-30.operational-ospfv3-te-sr-v7";
 /// Retained evidence written by the immediately preceding semantic revision
 /// remains readable as historical evidence. It is not reinterpreted as though
 /// it had been produced by the current normalizer; topology derivation treats
 /// it as a legacy/qualification restriction.
 pub const IGP_PARSER_COMPATIBLE_REVISIONS: &[&str] = &[
     IGP_PARSER_REVISION,
+    "2026-11-29.operational-ospfv3-te-sr-v6",
     "2026-11-29.operational-ospfv3-te-sr-v5",
     "2026-11-29.operational-ospfv3-v4",
     "2026-11-29.review-corrected-v3",
@@ -79,6 +80,132 @@ pub const SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE: &str =
     "first_advertised_range_positively_established";
 pub const SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN: &str =
     "first_valid_range_retained_prior_malformed_or_additional_ranges_unknown";
+
+/// Exact interpretation of the additive string-valued SR algorithm coverage
+/// metadata. Unknown, missing, malformed and unrecognized states deliberately
+/// share no positive semantic authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SrAlgorithmPopulationCoverageInterpretation {
+    PositiveComplete,
+    PositivePartial,
+    NoValidEntriesRetained,
+    EmptyRenderedAbsenceUnproven,
+    Malformed,
+    RendererOmittedUnknown,
+    PositivelyAbsent,
+    UnknownOrUnrecognized,
+}
+
+impl SrAlgorithmPopulationCoverageInterpretation {
+    pub fn recognized(self) -> bool {
+        self != Self::UnknownOrUnrecognized
+    }
+
+    pub fn positive_absence(self) -> bool {
+        self == Self::PositivelyAbsent
+    }
+
+    pub fn positive_complete(self) -> bool {
+        self == Self::PositiveComplete
+    }
+
+    /// Whether this recognized state is consistent only with an empty retained
+    /// algorithm vector. Positive absence is included here; it is a positive
+    /// statement about the protocol advertisement, not about hidden renderer
+    /// output.
+    pub fn requires_empty_population(self) -> bool {
+        matches!(
+            self,
+            Self::NoValidEntriesRetained
+                | Self::EmptyRenderedAbsenceUnproven
+                | Self::Malformed
+                | Self::RendererOmittedUnknown
+                | Self::PositivelyAbsent
+        )
+    }
+
+    /// Whether this recognized state requires at least one valid retained
+    /// algorithm. Completeness over an empty vector is contradictory rather
+    /// than evidence of algorithm-zero defaulting.
+    pub fn requires_nonempty_population(self) -> bool {
+        matches!(self, Self::PositiveComplete | Self::PositivePartial)
+    }
+}
+
+pub fn interpret_sr_algorithm_population_coverage(
+    coverage: Option<&str>,
+) -> SrAlgorithmPopulationCoverageInterpretation {
+    match coverage {
+        Some(SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE) => {
+            SrAlgorithmPopulationCoverageInterpretation::PositiveComplete
+        }
+        Some(SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL) => {
+            SrAlgorithmPopulationCoverageInterpretation::PositivePartial
+        }
+        Some(SR_ALGORITHM_POPULATION_NO_VALID_ENTRIES) => {
+            SrAlgorithmPopulationCoverageInterpretation::NoValidEntriesRetained
+        }
+        Some(SR_ALGORITHM_POPULATION_EMPTY_RENDERED) => {
+            SrAlgorithmPopulationCoverageInterpretation::EmptyRenderedAbsenceUnproven
+        }
+        Some(SR_ALGORITHM_POPULATION_MALFORMED) => {
+            SrAlgorithmPopulationCoverageInterpretation::Malformed
+        }
+        Some(SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN) => {
+            SrAlgorithmPopulationCoverageInterpretation::RendererOmittedUnknown
+        }
+        Some(SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT) => {
+            SrAlgorithmPopulationCoverageInterpretation::PositivelyAbsent
+        }
+        Some(_) | None => SrAlgorithmPopulationCoverageInterpretation::UnknownOrUnrecognized,
+    }
+}
+
+/// Exact interpretation of retained SRGB/SRLB range-population coverage. The
+/// current pinned FRR source can positively establish first-range ordering in
+/// controlled evidence, but it does not establish that the retained range is
+/// the complete advertised range population.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SrBlockPopulationCoverageInterpretation {
+    FirstAdvertisedRangePositiveOrderingOnly,
+    SingleRetainedOrderingUnknown,
+    UnknownOrUnrecognized,
+}
+
+impl SrBlockPopulationCoverageInterpretation {
+    pub fn recognized(self) -> bool {
+        self != Self::UnknownOrUnrecognized
+    }
+
+    pub fn first_advertised_range_positively_established(self) -> bool {
+        self == Self::FirstAdvertisedRangePositiveOrderingOnly
+    }
+
+    /// No currently admitted source contract positively establishes complete
+    /// SRGB/SRLB range population coverage. First-range ordering is ordering
+    /// evidence only; it is not proof that no additional ranges exist.
+    pub fn population_completeness_positively_established(self) -> bool {
+        false
+    }
+
+    pub fn additional_ranges_unknown(self) -> bool {
+        !self.population_completeness_positively_established()
+    }
+}
+
+pub fn interpret_sr_block_population_coverage(
+    coverage: Option<&str>,
+) -> SrBlockPopulationCoverageInterpretation {
+    match coverage {
+        Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE) => {
+            SrBlockPopulationCoverageInterpretation::FirstAdvertisedRangePositiveOrderingOnly
+        }
+        Some(SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN) => {
+            SrBlockPopulationCoverageInterpretation::SingleRetainedOrderingUnknown
+        }
+        Some(_) | None => SrBlockPopulationCoverageInterpretation::UnknownOrUnrecognized,
+    }
+}
 pub const MAX_VRF_CONTEXTS: usize = 256;
 pub const MAX_AREA_CONTEXTS: usize = 512;
 pub const IGP_EVIDENCE_BOUNDARY: &str =
@@ -5840,6 +5967,10 @@ mod tests {
         );
         let input = isis_lsdb_with_node_sr_fields(fields);
         let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+        assert_eq!(
+            parsed.entries[0].provenance.parser_revision, IGP_PARSER_REVISION,
+            "newly normalized evidence carries the current parser revision"
+        );
         let sr = parsed.entries[0]
             .segment_routing
             .as_ref()

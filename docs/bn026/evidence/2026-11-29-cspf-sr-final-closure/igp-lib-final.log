@@ -1,0 +1,132 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib --offline --profile ci igp -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-igp-modern)
+    Finished `ci` profile [optimized] target(s) in 5m 33s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 118 tests
+test enrichment::igp::tests::legacy_unscoped_sr_index_evidence_is_conservatively_readable ... ok
+test http_server::igp::igp_analysis_admission_tests::regression_igp_analysis_admission_rejects_after_bounded_slots_are_held ... ok
+test igp::tests::duplicate_json_keys_are_rejected_before_normalization ... ok
+test enrichment::igp::tests::igp_feature_admission_is_not_inherited_from_interface_artifact_alone ... ok
+test igp::tests::empty_shapes_distinguish_positive_empty_from_inactive_protocol_scope ... ok
+test igp::tests::invalid_lsa_records_are_not_positive_empty_population ... ok
+test igp::tests::exact_duplicate_and_conflicting_advertisements_are_explicit ... ok
+test igp::tests::genuine_frr_summary_shape_preserves_hex_sequence_and_route_prefix ... ok
+test igp::tests::admitted_envelope_normalizes_fixed_ospfv3_families ... ok
+test igp::tests::capture_envelope_preserves_command_times_and_rejects_digest_mismatch ... ok
+test igp::tests::frr_source_shape_control_preserves_typed_links_and_canonical_prefixes ... ok
+test igp::tests::extension_budget_omissions_propagate_to_coverage ... ok
+test igp::tests::isis_neighbor_identity_is_not_reclassified_as_system_id ... ok
+test igp::tests::isis_prefix_validation_enforces_declared_address_family_and_canonical_form ... ok
+test igp::tests::malformed_and_deep_json_are_rejected_without_panic ... ok
+test igp::tests::isis_lsdb_preserves_level_sequence_metric_prefix_and_extensions ... ok
+test igp::tests::normalization_scaling_measurements ... ignored, measurement-only regression; run explicitly for performance evidence
+test igp::tests::isis_typed_te_and_sr_invalid_semantics_are_explicit_and_bounded ... ok
+test igp::tests::malformed_populations_are_not_positive_empty ... ok
+test igp::tests::isis_multi_topology_name_conflicts_and_numeric_bounds_remain_unresolved ... ok
+test igp::tests::ospf_lsdb_preserves_advertised_links_and_boundary ... ok
+test igp::tests::isis_te_alias_index_duplicate_and_anomaly_evidence_is_explicit ... ok
+test igp::tests::ospf_neighbors_preserve_two_way_and_full_states ... ok
+test igp::tests::ospfv3_link_lsas_on_distinct_interfaces_have_distinct_lsdb_identities ... ok
+test igp::tests::legacy_four_family_envelope_remains_readable_under_v1_contract ... ok
+test igp::tests::ospfv3_lsdb_rejects_noncanonical_ipv6_reachability_without_positive_empty ... ok
+test igp::tests::ospfv3_neighbor_interface_key_contradiction_is_not_positive_evidence ... ok
+test igp::tests::ospfv3_network_lsa_rejects_invalid_interface_id_identity ... ok
+test igp::tests::ospfv3_lsdb_preserves_ipv6_scopes_interface_ids_and_reachability_separation ... ok
+test igp::tests::ospfv3_neighbors_preserve_link_local_identity_without_inventing_instance_id ... ok
+test igp::tests::ospfv3_neighbor_rejects_malformed_non_link_local_and_overlapping_addresses ... ok
+test igp::tests::regression_isis_sr_algorithm_renderer_omission_and_malformed_population_are_not_positive_absence ... ok
+test igp::tests::typed_extension_omissions_invalidate_complete_population_accounting ... ok
+test igp::tests::timers_prefixes_and_advertisement_lifecycle_keep_narrow_semantics ... ok
+test igp_cspf::tests::average_delay_is_a_metric_and_a_bounded_constraint ... ok
+test igp_cspf::tests::bandwidth_uses_the_exact_priority_without_summation_and_explains_exclusion ... ok
+test igp::tests::vrf_and_isis_instance_identity_remain_distinct ... ok
+test igp::tests::regression_isis_sr_block_allocation_validity_is_distinct_from_label_field_encoding ... ok
+test igp_cspf::tests::conflicting_affinity_evidence_is_unknown_not_positive_clearance ... ok
+test igp::tests::synthetic_fixture_files_parse_with_explicit_control_provenance ... ok
+test igp_cspf::tests::invalid_constraints_are_rejected_without_computation ... ok
+test igp::tests::live_envelope_admission_requires_source_command_and_version_identity ... ok
+test igp_cspf::tests::measurement_cspf_dense_scaling_and_exhausted_preprocessing ... ignored, resource measurement; run explicitly in the trusted build lane
+test igp_cspf::tests::explicit_te_metric_selection_changes_the_logical_path ... ok
+test igp_cspf::tests::first_extended_affinity_word_overlaps_base_bits_and_conflicts_are_unknown ... ok
+test igp_cspf::tests::malformed_base_affinity_aliases_and_unknown_delay_anomaly_are_not_success ... ok
+test igp_cspf::tests::missing_selected_metric_is_unknown_and_never_zero_cost ... ok
+test igp_cspf::tests::missing_or_conflicting_bandwidth_evidence_excludes_or_abstains ... ok
+test igp_cspf::tests::regression_cspf_preprocessing_bounds_are_explicit_before_spf ... ok
+test igp_cspf::tests::regression_cspf_path_optimality_uses_nested_spf_input_qualification ... ok
+test igp_cspf::tests::regression_cspf_path_optimality_preserves_partial_and_resource_exhausted_spf_states ... ok
+test igp_cspf::tests::regression_invalid_endpoint_precedes_unknown_evidence_abstention ... ok
+test igp_cspf::tests::regression_input_permutation_is_deterministic ... ok
+test igp_cspf::tests::regression_negative_duplicate_zero_and_exact_priority_bandwidth_are_distinct ... ok
+test igp_cspf::tests::regression_per_link_delay_threshold_is_not_cumulative_path_budget ... ok
+test igp_cspf::tests::regression_unknown_evidence_does_not_obscure_nested_spf_resource_exhaustion ... ok
+test igp_cspf::tests::regression_valid_extended_affinity_alias_cannot_hide_malformed_or_duplicate_word_evidence ... ok
+test igp_cspf::tests::sparse_extended_affinity_word_indices_are_interpreted_at_their_original_positions ... ok
+test igp_cspf::tests::regression_unknown_evidence_does_not_obscure_unreachable_destination_status ... ok
+test igp_cspf::tests::spf_resource_limits_are_reused_by_constrained_computation ... ok
+test igp_spf::tests::accumulated_cost_overflow_is_explicitly_excluded ... ok
+test igp_spf::tests::duplicate_vertex_or_edge_identity_is_rejected_as_malformed_input ... ok
+test igp_spf::tests::diamond_topology_preserves_both_equal_cost_alternatives ... ok
+test igp_spf::tests::exact_return_limit_is_not_confused_with_population_truncation ... ok
+test igp_spf::tests::incomplete_topology_cannot_establish_definitive_absence ... ok
+test igp_spf::tests::missing_metric_is_not_substituted_and_does_not_prove_unreachability ... ok
+test igp_spf::tests::parallel_links_remain_distinct_equal_cost_alternatives ... ok
+test igp_spf::tests::path_enumeration_bound_is_explicit_and_deterministic ... ok
+test igp_spf::tests::relaxation_bound_makes_discovered_distance_and_ecmp_population_provisional ... ok
+test igp_spf::tests::repeated_evidence_references_are_not_counted_as_repeat_omissions ... ok
+test igp_spf::tests::unresolved_or_missing_endpoint_edges_do_not_participate_in_definitive_spf ... ok
+test igp_spf::tests::unresolved_source_or_destination_is_preserved ... ok
+test igp_spf::tests::zero_cost_cycles_terminate_without_revisiting_vertices ... ok
+test igp_sr_resolution::tests::conflicting_or_missing_node_sr_evidence_never_produces_a_guess ... ok
+test igp_sr_resolution::tests::algorithm_and_range_are_enforced_conservatively ... ok
+test igp_sr_resolution::tests::consistent_prefix_sid_index_resolves_as_advertiser_srgb_base_plus_index ... ok
+test igp_sr_resolution::tests::distinct_index_values_for_one_prefix_are_conflicting_but_consistent_anycast_is_not ... ok
+test igp_sr_resolution::tests::duplicate_vertices_and_partial_topology_input_are_fail_closed_or_explicit ... ok
+test igp_sr_resolution::tests::measurement_sr_resolution_normal_and_adversarial_scaling ... ignored, resource measurement; run explicitly in the trusted build lane
+test igp_sr_resolution::tests::explicit_labels_are_reported_without_srgb_index_arithmetic ... ok
+test igp_sr_resolution::tests::negative_resolution_eligibility_and_bounds_are_explicit ... ok
+test igp_sr_resolution::tests::regression_algorithm_zero_requires_positive_observation_or_positive_advertisement_absence ... ok
+test igp_sr_resolution::tests::regression_conflict_completeness_is_limited_by_partial_topology_input ... ok
+test igp_sr_resolution::tests::regression_conflict_provenance_identifies_competing_bounded_evidence ... ok
+test igp_sr_resolution::tests::regression_duplicate_evidence_reference_at_bound_is_not_an_omission ... ok
+test igp_sr_resolution::tests::regression_identical_candidate_sort_keys_remain_order_independent_across_eligibility_evidence ... ok
+test igp_sr_resolution::tests::regression_ineligible_competing_sid_evidence_is_insufficient_not_positive_conflict_or_noise_free ... ok
+test igp_sr_resolution::tests::regression_invalid_explicit_label_and_inconsistent_representation_fail_closed ... ok
+test igp_sr_resolution::tests::regression_ineligible_evidence_is_distinct_from_all_evidence_resolved ... ok
+test igp_sr_resolution::tests::regression_positive_algorithm_population_omitting_zero_does_not_default_to_zero ... ok
+test igp_sr_resolution::tests::regression_positively_established_first_srgb_range_supports_definitive_index_resolution ... ok
+test igp_sr_resolution::tests::regression_preprocessing_candidate_bound_prevents_partial_conflict_free_resolution ... ok
+test igp_sr_resolution::tests::regression_resolution_record_preserves_typed_scope_identity ... ok
+test igp_sr_resolution::tests::regression_conflict_detail_omissions_are_exact_unique_and_canonical_under_permutation ... ok
+spf-chain-size=100 elapsed_ms=0 relaxations=99
+test igp_sr_resolution::tests::regression_resolution_evidence_omissions_are_exact_unique_and_order_independent ... ok
+test igp_sr_resolution::tests::regression_srgb_address_family_applicability_is_explicit ... ok
+test igp_spf::tests::dense_unsuccessful_branches_consume_global_enumeration_work ... ok
+test igp_sr_resolution::tests::regression_upstream_vertex_evidence_omissions_are_not_claimed_as_exact_unique_totals ... ok
+test igp_sr_resolution::tests::regression_srgb_range_identity_and_label_allocation_are_validated_independently ... ok
+test igp_topology::tests::all_conflicting_advertisements_cannot_establish_current_topology ... ok
+test igp_topology::tests::advertisement_lifetime_is_evaluated_at_analysis_time ... ok
+test igp_topology::tests::legacy_compatible_parser_revision_restricts_current_topology_completeness ... ok
+test igp_topology::tests::logical_topology_scaling_measurements ... ignored, measurement-only topology scaling evidence; run explicitly
+test igp_topology::tests::isis_pseudonodes_levels_fragments_and_expired_lsp_are_distinct ... ok
+test igp_topology::tests::logical_edge_identity_is_stable_across_metric_change_but_unresolved_parallel_evidence_is_not_collapsed ... ok
+test igp_topology::tests::isis_node_sr_fragments_compose_only_compatible_evidence ... ok
+test igp_cspf::tests::explanations_are_bounded_exactly ... ok
+test igp_topology::tests::ospf_transit_network_is_a_vertex_not_pairwise_physical_links ... ok
+test igp_topology::tests::ospfv3_unresolved_prefix_reference_cannot_bypass_vertex_bound ... ok
+test igp_topology::tests::ospfv3_transit_topology_preserves_interface_ids_and_parallel_links ... ok
+test igp_topology::tests::scoped_vertex_identity_differs_across_independent_scopes ... ok
+test igp_topology::tests::partial_input_contract_prevents_definitive_complete_topology ... ok
+test igp_topology::tests::ospfv3_intra_prefix_references_resolve_without_fabricating_attachment ... ok
+test igp_topology::tests::unknown_isis_topology_membership_restricts_spf_analytical_completeness ... ok
+test igp_topology::tests::regression_node_sr_algorithm_fragments_distinguish_unknown_partial_and_conflicting_populations ... ok
+spf-chain-size=1000 elapsed_ms=8 relaxations=999
+test igp_topology::tests::vertex_edge_prefix_and_evidence_reference_bounds_are_explicit ... ok
+spf-chain-size=10000 elapsed_ms=55 relaxations=9999
+test igp_spf::tests::spf_representative_chain_workloads_are_bounded_and_deterministic ... ok
+test igp_topology::tests::logical_topology_large_input_terminates_at_explicit_resource_bounds ... ok
+
+test result: ok. 114 passed; 0 failed; 4 ignored; 0 measured; 903 filtered out; finished in 0.68s
+

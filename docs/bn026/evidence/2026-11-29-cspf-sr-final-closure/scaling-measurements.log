@@ -1,0 +1,40 @@
+
+running 2 tests
+test igp_cspf::tests::measurement_cspf_dense_scaling_and_exhausted_preprocessing ... cspf_dense_edges=100 vertices=11 elapsed_ms=0 status=equal_cost_logical_paths_derived_enumeration_complete evaluated=100 nested_relaxations=20
+cspf_dense_edges=1000 vertices=33 elapsed_ms=4 status=equal_cost_logical_paths_derived_enumeration_complete evaluated=1000 nested_relaxations=64
+cspf_dense_edges=10000 vertices=101 elapsed_ms=59 status=equal_cost_logical_paths_derived_enumeration_complete evaluated=10000 nested_relaxations=200
+cspf_dense_edges=50000 vertices=225 elapsed_ms=375 status=equal_cost_logical_paths_derived_enumeration_complete evaluated=50000 nested_relaxations=448
+cspf_dense_edges=10000 exhausted_elapsed_ms=8 status=cspf_preprocessing_resource_bound_exhausted evaluated=1000 not_evaluated=9000
+ok
+test igp_sr_resolution::tests::measurement_sr_resolution_normal_and_adversarial_scaling ... sr_normal_candidates=100 elapsed_ms=0 status=sr_label_resolution_complete_with_conditional_evidence resolved=0 evaluated=100
+sr_normal_candidates=1000 elapsed_ms=2 status=sr_label_resolution_complete_with_conditional_evidence resolved=0 evaluated=1000
+sr_normal_candidates=10000 elapsed_ms=33 status=sr_label_resolution_partial_resource_bound resolved=0 evaluated=10000
+sr_adversarial_same_key_candidates=1000 elapsed_ms=4 status=sr_label_resolution_complete_with_unresolved_evidence conflicts=1000 results_returned=1000 results_omitted=0
+sr_adversarial_same_key_candidates=10000 elapsed_ms=47 status=sr_label_resolution_partial_resource_bound conflicts=10000 results_returned=4096 results_omitted=5904
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1019 filtered out; finished in 0.78s
+
+	Command being timed: "/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c measurement_ --ignored --nocapture --test-threads=1"
+	User time (seconds): 0.64
+	System time (seconds): 0.13
+	Percent of CPU this job got: 99%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:00.78
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 194816
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 58200
+	Voluntary context switches: 3
+	Involuntary context switches: 129
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 8
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -5,8 +5,8 @@
 //! forwarding-plane proof.
 
 use crate::igp::{
-    MAX_MPLS_LABEL, MIN_UNRESERVED_MPLS_LABEL, SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE,
-    SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT, SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE,
+    MAX_MPLS_LABEL, MIN_UNRESERVED_MPLS_LABEL, interpret_sr_algorithm_population_coverage,
+    interpret_sr_block_population_coverage,
 };
 use crate::igp_topology::{LogicalTopology, LogicalTopologyPrefix, LogicalTopologyVertex};
 use serde::{Deserialize, Serialize};
@@ -435,9 +435,22 @@ fn resolve_prefix_sid(
         .iter()
         .any(|candidate| candidate.algorithm == algorithm);
     let coverage = node_sr.algorithm_population_coverage.as_deref();
-    let positive_absence = coverage == Some(SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT);
-    let complete_positive_population = coverage == Some(SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE)
-        && !node_sr.algorithms.is_empty();
+    let coverage_interpretation = interpret_sr_algorithm_population_coverage(coverage);
+    let population_nonempty = !node_sr.algorithms.is_empty();
+    if (coverage_interpretation.requires_empty_population() && population_nonempty)
+        || (coverage_interpretation.requires_nonempty_population() && !population_nonempty)
+    {
+        result.resolution_status = "unresolved".into();
+        result.reason_code = "algorithm_population_coverage_contradictory".into();
+        result.detail = format!(
+            "algorithm population coverage {} contradicts the retained algorithm population; applicability is unproven",
+            coverage.unwrap_or("unavailable")
+        );
+        return result;
+    }
+    let positive_absence = coverage_interpretation.positive_absence();
+    let complete_positive_population =
+        coverage_interpretation.positive_complete() && population_nonempty;
     let algorithm_supported = algorithm_positively_observed || (algorithm == 0 && positive_absence);
     if !algorithm_supported {
         result.resolution_status = "unresolved".into();
@@ -548,10 +561,9 @@ fn resolve_prefix_sid(
         return result;
     }
     if expected > end_inclusive {
-        let additional_ranges_unknown = node_sr
-            .srgb_population_coverage
-            .as_deref()
-            .is_some_and(|coverage| coverage.contains("additional_ranges_unknown"));
+        let coverage = node_sr.srgb_population_coverage.as_deref();
+        let coverage_interpretation = interpret_sr_block_population_coverage(coverage);
+        let additional_ranges_unknown = coverage_interpretation.additional_ranges_unknown();
         result.resolution_status = "unresolved".into();
         result.reason_code = if additional_ranges_unknown {
             "srgb_index_outside_retained_range_additional_ranges_unknown"
@@ -560,8 +572,18 @@ fn resolve_prefix_sid(
         }
         .into();
         result.detail = if additional_ranges_unknown {
+            let coverage_detail = match coverage {
+                Some(crate::igp::SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE) => {
+                    "positive first-range ordering does not prove that the retained range is the complete advertised SRGB population"
+                }
+                Some(crate::igp::SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN) => {
+                    "prior malformed or additional unrendered ranges may exist"
+                }
+                Some(_) => "the retained SRGB range-population coverage state is unrecognized",
+                None => "legacy evidence carries no SRGB range-population coverage",
+            };
             format!(
-                "index {} arithmetic produces {expected}, outside the retained SRGB end {end_inclusive}; additional unrendered ranges may exist, so this is unresolved rather than definitive global out-of-range evidence",
+                "index {} arithmetic produces {expected}, outside the retained SRGB end {end_inclusive}; {coverage_detail}, so this is unresolved rather than definitive global out-of-range evidence",
                 sid.value
             )
         } else {
@@ -572,8 +594,9 @@ fn resolve_prefix_sid(
         };
         return result;
     }
-    let first_range_positively_established = node_sr.srgb_population_coverage.as_deref()
-        == Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE);
+    let first_range_positively_established =
+        interpret_sr_block_population_coverage(node_sr.srgb_population_coverage.as_deref())
+            .first_advertised_range_positively_established();
     if !first_range_positively_established {
         result.conditional_expected_label = Some(expected);
         result.conditional_expected_label_scope =
@@ -1242,6 +1265,7 @@ mod tests {
     fn algorithm_and_range_are_enforced_conservatively() {
         let mut sr = node_sr();
         sr.algorithms.clear();
+        sr.algorithm_population_coverage = None;
         let topology = make_topology(
             make_vertex("node", Some(sr.clone())),
             vec![prefix(prefix_sid(
@@ -1279,6 +1303,55 @@ mod tests {
             "srgb_index_outside_retained_range_additional_ranges_unknown"
         );
         assert_eq!(result.resolutions[0].expected_label, None);
+    }
+
+    #[test]
+    fn regression_contradictory_algorithm_coverage_never_grants_positive_applicability() {
+        let mut sr = node_sr();
+        sr.algorithm_population_coverage = Some(SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT.into());
+        let topology = make_topology(
+            make_vertex("node", Some(sr)),
+            vec![prefix(prefix_sid(
+                2,
+                "index_resolution_scope_unestablished",
+            ))],
+        );
+        let result = resolve(&topology);
+        assert_eq!(result.unresolved, 1);
+        assert_eq!(
+            result.resolutions[0].reason_code,
+            "algorithm_population_coverage_contradictory"
+        );
+        assert_eq!(result.resolutions[0].expected_label, None);
+        assert_eq!(result.resolutions[0].conditional_expected_label, None);
+    }
+
+    #[test]
+    fn regression_unknown_or_positive_first_range_coverage_does_not_prove_complete_range_population()
+     {
+        for coverage in [
+            None,
+            Some("unrecognized_future_or_legacy_coverage".into()),
+            Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE.into()),
+        ] {
+            let mut sr = node_sr();
+            sr.srgb_population_coverage = coverage;
+            let topology = make_topology(
+                make_vertex("node", Some(sr)),
+                vec![prefix(prefix_sid(
+                    1_000,
+                    "index_resolution_scope_unestablished",
+                ))],
+            );
+            let result = resolve(&topology);
+            assert_eq!(
+                result.resolutions[0].reason_code,
+                "srgb_index_outside_retained_range_additional_ranges_unknown",
+                "coverage must not establish complete SRGB population: {:?}",
+                result.resolutions[0]
+            );
+            assert_eq!(result.resolutions[0].expected_label, None);
+        }
     }
 
     #[test]

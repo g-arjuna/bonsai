@@ -1,6 +1,6 @@
 {
   "schema": "bonsai.bn026.igp-protocol-extension-coverage.v1",
-  "revision": "2026-11-29.per-feature.ospfv3-isis-te-sr-typed",
+  "revision": "2026-11-30.per-feature.ospfv3-isis-te-sr-v7-compat",
   "owner_backlog": "BN-026",
   "authority": "capability tracking only; no entry grants acquisition, normalization, analytics or live qualification",
   "dimensions": [
@@ -1210,7 +1210,7 @@
           "raw_evidence_availability": "FRR Prefix-SID sub-TLV rendering typed where exposed",
           "normalization_support": "prefix SID label/index, algorithm and flags normalized with bounded retention",
           "semantic_interpretation": "explicit label, SRGB index and contradictory dual-form advertisements distinguished; unknown flags/algorithm numeric evidence retained",
-          "analytical_support": "explicit advertised labels are reported strictly as raw advertisement representations; consistent global indices produce positive advertiser-local expected MPLS labels only when typed algorithm applicability and first-advertised SRGB ordering are positively established, otherwise conditional arithmetic or explicit unresolved states are returned; conflicts retain canonical bounded competing provenance and no configured/installed/LFIB state is implied",
+          "analytical_support": "explicit advertised labels are reported strictly as raw advertisement representations; consistent global indices produce positive advertiser-local expected MPLS labels only when current-revision typed algorithm applicability and first-advertised SRGB ordering are positively established, otherwise conditional arithmetic or explicit unresolved states are returned; first-range ordering alone is not complete range-population proof; conflicts retain canonical bounded competing provenance and no configured/installed/LFIB state is implied",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified",
           "notes": "Consistent equal indices across advertisers are anycast-compatible evidence but do not prove intentional anycast configuration. Different advertiser SRGB bases may legitimately produce different expected local labels."
         },
@@ -1344,7 +1344,7 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "FRR algorithm, MSD and SID flag rendering typed where exposed",
-          "normalization_support": "algorithm labels, additive algorithm-population coverage, untyped node MSD and known/unknown SID flags normalized with bounds",
+          "normalization_support": "algorithm labels, current-revision additive algorithm-population coverage, untyped node MSD and known/unknown SID flags normalized with bounds; legacy compatible revisions retain no positive coverage authority",
           "semantic_interpretation": "advertised algorithms remain distinct from configured/effective/selected algorithms and Flex-Algo definitions; MSD type limitation explicit",
           "analytical_support": "SR label resolution applies RFC 8667 algorithm eligibility conservatively: positively observed algorithms are honored, algorithm 0 defaults only on positively established advertisement absence, positively complete nonzero-only populations exclude algorithm 0, and renderer-omitted/malformed/partial populations leave applicability unproven",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified",

@@ -742,6 +742,83 @@ async fn same_batch_and_envelope_digest_with_different_normalization_is_conflict
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn legacy_v6_evidence_remains_historical_and_cross_revision_same_position_replay_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    assert!(
+        complete
+            .adjacencies
+            .iter()
+            .all(|entry| entry.provenance.parser_revision == bonsai::igp::IGP_PARSER_REVISION)
+            && complete
+                .link_state_entries
+                .iter()
+                .all(|entry| entry.provenance.parser_revision == bonsai::igp::IGP_PARSER_REVISION),
+        "newly normalized evidence carries the current parser revision"
+    );
+
+    let mut legacy_normalization = complete.clone();
+    for entry in &mut legacy_normalization.adjacencies {
+        Arc::make_mut(&mut entry.provenance).parser_revision =
+            "2026-11-29.operational-ospfv3-te-sr-v6".into();
+    }
+    for entry in &mut legacy_normalization.link_state_entries {
+        Arc::make_mut(&mut entry.provenance).parser_revision =
+            "2026-11-29.operational-ospfv3-te-sr-v6".into();
+    }
+    let legacy = observation(2_000_000, &legacy_normalization);
+    let current = observation(2_000_000, &complete);
+    assert_eq!(legacy.batch_identity, current.batch_identity);
+    assert_eq!(legacy.envelope_sha256, current.envelope_sha256);
+    assert_ne!(
+        legacy.normalization_sha256, current.normalization_sha256,
+        "materially different normalizer revisions must not have equivalent semantic fingerprints"
+    );
+
+    {
+        let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+        persist_observation(&store, &legacy).await.unwrap();
+        // Exact same-revision replay remains idempotent.
+        persist_observation(&store, &legacy).await.unwrap();
+        let error = persist_observation(&store, &current).await.unwrap_err();
+        assert!(
+            error.to_string().contains("equal-position"),
+            "same-position cross-revision normalization must conflict rather than overwrite or false-replay: {error}"
+        );
+    }
+    {
+        let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+        let target = test_target();
+        let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+        let retained = read_observation(&store, &identity).await.unwrap();
+        assert!(
+            retained.families.values().all(|family| {
+                family
+                    .adjacencies
+                    .iter()
+                    .chain(family.latest_partial_adjacencies.iter())
+                    .all(|entry| {
+                        entry.provenance.parser_revision == "2026-11-29.operational-ospfv3-te-sr-v6"
+                    })
+                    && family
+                        .link_state_entries
+                        .iter()
+                        .chain(family.latest_partial_link_state_entries.iter())
+                        .all(|entry| {
+                            entry.provenance.parser_revision
+                                == "2026-11-29.operational-ospfv3-te-sr-v6"
+                        })
+            }),
+            "historical v6 evidence must remain readable without being reclassified as current"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn contradictory_nested_evidence_is_rejected_at_persistence_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
