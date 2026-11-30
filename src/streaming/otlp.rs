@@ -437,6 +437,8 @@ async fn traces_handler(
                     timestamp_ns: span_ns,
                     path: "streaming/otlp/span".to_string(),
                     value,
+
+                    critical_observation: None,
                 });
                 outcome.published += 1;
             }
@@ -796,6 +798,8 @@ async fn metrics_handler(
                         timestamp_ns: point_ns,
                         path: "streaming/otlp/metrics".to_string(),
                         value,
+
+                        critical_observation: None,
                     });
                     outcome.published += 1;
                 }

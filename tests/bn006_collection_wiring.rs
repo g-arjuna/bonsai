@@ -145,6 +145,8 @@ async fn native_tool_reads_persisted_evidence_with_scope_and_truthful_freshness(
             site: "lab".into(),
             path: "streaming/bmp/peer-up".into(),
             value: serde_json::to_value(&bmp_event).unwrap(),
+
+            critical_observation: None,
         })
         .await
         .unwrap();

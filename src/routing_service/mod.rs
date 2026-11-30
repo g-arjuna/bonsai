@@ -3507,6 +3507,8 @@ async fn apply_routing_events_to_graph(
                         site: String::new(),
                         path: "streaming/bmp/peer-up".to_string(),
                         value: serde_json::to_value(&bmp_ev).unwrap_or_default(),
+
+                        critical_observation: None,
                     })
                     .await;
                 let _ = local_asn;
@@ -3580,6 +3582,8 @@ async fn apply_routing_events_to_graph(
                         site: String::new(),
                         path: "streaming/bmp/peer-down".to_string(),
                         value: serde_json::to_value(&bmp_ev).unwrap_or_default(),
+
+                        critical_observation: None,
                     })
                     .await;
             }

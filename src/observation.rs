@@ -29,6 +29,9 @@ pub const MAX_OBSERVATION_RECORD_BYTES: usize = 1024 * 1024;
 /// telemetry-retention claim.
 pub const MAX_CRITICAL_RECEIPT_ROWS: u64 = 100_000;
 pub const MAX_CRITICAL_RECEIPT_BYTES: u64 = 1024 * 1024 * 1024;
+/// Independent bound for terminal negative-disposition copies. Positive
+/// receipt evidence remains governed by MAX_CRITICAL_RECEIPT_BYTES.
+pub const MAX_CRITICAL_REJECTION_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Durable receipt lifecycle classification. These values describe what the
 /// observation itself proves. In particular, a first observed down state is a
@@ -85,10 +88,20 @@ pub fn interface_name(update: &TelemetryUpdate) -> Option<String> {
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
         return None;
     }
-    // Deletes are critical at the interface container. Updates are critical
-    // only when the classifier positively decoded an oper-state event.
+    // Deletes are critical only at the interface container or at the exact
+    // supported oper-state leaf. A delete of an unrelated child/statistics
+    // leaf must not be admitted as oper-state evidence merely because the
+    // interface key appears in its path.
     if update.is_delete {
-        return Some(name.to_string());
+        let tail = &rest[end + 1..];
+        if tail.is_empty()
+            || tail == "/oper-state"
+            || tail == "/oper-status"
+            || tail == "/state/oper-status"
+        {
+            return Some(name.to_string());
+        }
+        return None;
     }
     match update.classify() {
         crate::telemetry::TelemetryEvent::InterfaceOperStatus { .. } => Some(name.to_string()),
@@ -160,11 +173,15 @@ pub fn validate_transport_identity(
     if observation_id.chars().any(char::is_control) {
         return Err("observation_id contains control characters".to_string());
     }
-    if collector_epoch.is_empty() || collector_epoch.len() > 128 {
-        return Err("collector_epoch missing or exceeds 128 bytes".to_string());
-    }
-    if collector_epoch.chars().any(char::is_control) {
-        return Err("collector_epoch contains control characters".to_string());
+    // Collector epochs are fixed-width lowercase hexadecimal process-start
+    // timestamps. The fixed width is semantic: lexicographic comparisons are
+    // also time ordering comparisons for fencing stale replay/evidence.
+    if collector_epoch.len() != 20
+        || !collector_epoch
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("collector_epoch must be fixed-width lowercase hex".to_string());
     }
     if collector_sequence == 0 {
         return Err("collector_sequence must be non-zero".to_string());
@@ -193,6 +210,8 @@ mod tests {
             timestamp_ns: 1,
             path: path.to_string(),
             value,
+
+            critical_observation: None,
         }
     }
 
@@ -225,6 +244,18 @@ mod tests {
         );
         stats.session_id = "session".to_string();
         assert!(!is_critical_interface_oper_observation(&stats));
+    }
+
+    #[test]
+    fn unrelated_interface_child_delete_is_not_critical() {
+        let mut u = update(
+            "interface[name=ethernet-1/1]/statistics",
+            serde_json::Value::Null,
+        );
+        u.is_delete = true;
+        assert!(!is_critical_interface_oper_observation(&u));
+        u.path = "interface[name=ethernet-1/1]/oper-state".to_string();
+        assert!(is_critical_interface_oper_observation(&u));
     }
 
     #[test]

@@ -724,6 +724,8 @@ fn snmp_trap_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: format!("signals/snmp/{event_type}"),
         value,
+
+        critical_observation: None,
     }
 }
 
@@ -777,6 +779,8 @@ fn snmp_fact_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: format!("signals/snmp_fact/{fact_type}"),
         value: fact,
+
+        critical_observation: None,
     }
 }
 

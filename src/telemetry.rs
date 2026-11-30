@@ -1,5 +1,20 @@
 use serde_json::Value as JsonValue;
 
+/// Transport/receipt metadata for the narrowly selected critical
+/// operational-observation family. This metadata is not a semantic fact and
+/// does not replace `TypedFact::fact_id`; it preserves the immutable
+/// collector-assigned observation position across durable receipt, replay and
+/// projection so replayed evidence can be fenced idempotently.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CriticalObservationMetadata {
+    pub observation_id: String,
+    pub observation_class: String,
+    pub collector_epoch: String,
+    pub collector_sequence: u64,
+    pub collector_received_at_ns: i64,
+    pub event_time_quality: String,
+}
+
 /// A single decoded gNMI update forwarded from any subscriber task.
 #[derive(Debug, Clone)]
 pub struct TelemetryUpdate {
@@ -48,6 +63,10 @@ pub struct TelemetryUpdate {
     /// must equal the current session's owning collector for the
     /// observation to satisfy subscription coverage.
     pub collector_id: String,
+    /// Present only for the selected critical durable-receipt observation
+    /// family. Legacy/best-effort telemetry leaves this absent and follows
+    /// the pre-existing volatile projection semantics.
+    pub critical_observation: Option<CriticalObservationMetadata>,
 }
 
 /// Classified form of a TelemetryUpdate after path parsing.
@@ -1024,6 +1043,8 @@ mod tests {
             gnmi_path: vec![],
             is_delete: false,
             collector_id: String::new(),
+
+            critical_observation: None,
         };
         let TelemetryEvent::LldpNeighbor { state_value, .. } = update.classify() else {
             panic!("XR native detail must classify as LLDP neighbor");

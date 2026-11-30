@@ -657,6 +657,7 @@ pub async fn run_snmp_receiver(
                             timestamp_ns: event.timestamp_ns,
                             path: format!("signals/snmp/{}", event.event_type),
                             value,
+                            critical_observation: None,
                         });
 
                         // OID fact extraction — publish a second TelemetryUpdate on
@@ -683,6 +684,7 @@ pub async fn run_snmp_receiver(
                                 timestamp_ns: event.timestamp_ns,
                                 path: fact_path,
                                 value: fact_value,
+                                critical_observation: None,
                             });
                         }
                     }

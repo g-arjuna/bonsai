@@ -1047,6 +1047,8 @@ async fn stale_session_observation_never_projects_coverage() {
         timestamp_ns: 1,
         path: "interfaces/interface[name=Ethernet1/1]/state/counters/in-octets".to_string(),
         value: serde_json::json!({"in-octets": 42}),
+
+        critical_observation: None,
     };
     publish_bus.publish(stale_update);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1074,6 +1076,8 @@ async fn stale_session_observation_never_projects_coverage() {
         timestamp_ns: 2,
         path: "interfaces/interface[name=Ethernet1/1]/state/counters/in-octets".to_string(),
         value: serde_json::json!({"in-octets": 43}),
+
+        critical_observation: None,
     };
     publish_bus.publish(current.clone());
     // A same-session observation on an unrelated keyed instance must not
@@ -1221,6 +1225,8 @@ async fn delete_evidence_and_sample_freshness_invalidate_coverage() {
             } else {
                 serde_json::json!({"in-octets": ts})
             },
+
+            critical_observation: None,
         }
     }
 
@@ -1394,6 +1400,9 @@ fn gnmi_obs(
         timestamp_ns: 1,
         path: path.to_string(),
         value: serde_json::json!({"leaf": 1}),
+
+        critical_observation: None,
+        critical_observation: None,
     }
 }
 

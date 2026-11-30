@@ -125,11 +125,17 @@ because the duplicate count is zero.
 
 Durable acceptance is a replayable receipt boundary, not proof of graph
 projection. Core startup replays retained receipts in admission order before
-opening ingest. Duplicate replay may be republished to recover a crash between
-receipt and volatile publication; the interface-state projection suppresses an
-equivalent repeated current state instead of fabricating a second transition.
-A first observed down state is receipt-classified as a baseline observation,
-not as a witnessed up→down transition. Explicit gNMI deletes are withdrawals.
+opening ingest. Replay reapplies the current assignment/canonical-inventory
+boundary: retained evidence whose collector assignment or canonical identity
+has been revoked remains durable but is not republished as authoritative
+telemetry. Duplicate replay may be republished to recover a crash between
+receipt and volatile publication; projection carries the immutable collector
+epoch/sequence position and fences duplicate or stale source positions instead
+of fabricating a second transition. Once critical positioned evidence exists
+for a subject, unpositioned legacy telemetry cannot overwrite that positioned
+state. A first observed down state is receipt-classified as a baseline
+observation, not as a witnessed up→down transition. A new subscription session
+begins with a reconnect baseline. Explicit gNMI deletes are withdrawals.
 
 Terminal critical rejections are recorded in a bounded Core rejection ledger
 before the checkpoint may retire them. The ledger is negative disposition
@@ -139,8 +145,9 @@ The selected boundary is intentionally narrow. It is not universal telemetry
 durability, a second collector spool, a second event bus, a second graph
 authority, or a claim that events lost before collector receipt can be
 reconstructed. Current implementation limits are one MiB per encoded record,
-100,000 critical receipt rows and 1 GiB of critical receipt payload bytes;
-collector queue exhaustion backpressures critical admission rather than
+100,000 critical receipt rows, 1 GiB of positive critical receipt payload
+bytes and 256 MiB of bounded terminal-rejection copies; collector queue
+exhaustion backpressures critical admission rather than
 silently falling back to the volatile path. Critical collector-queue retention
 removal is recorded in a local `queue-retention-gaps.jsonl` terminal-gap
 ledger before compaction.

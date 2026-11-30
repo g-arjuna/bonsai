@@ -409,14 +409,6 @@ impl<S: BonsaiStore> BonsaiService<S> {
         }
     }
 
-    /// G1+H1 observation-authorization boundary. For an authenticated
-    /// collector the DECODED observation is classified with the same
-    /// `TelemetryUpdate::classify` the graph writer uses, and the
-    /// resulting authority class decides the projection: canonical
-    /// classes require an assigned-device target with inventory-rewritten
-    /// metadata; provisional classes require a `*src/` source key
-    /// namespaced to the authenticated collector. Path prefixes never
-    /// establish authority. Dev-compat plaintext keeps legacy behavior.
     /// Persist a terminal critical disposition before reporting it to the
     /// collector. If even this small negative ledger cannot be written, the
     /// stream fails retryably rather than converting the record into a silent
@@ -434,12 +426,25 @@ impl<S: BonsaiStore> BonsaiService<S> {
             tracing::error!(%e, "critical rejection ledger accounting failed");
             Status::unavailable("critical rejection ledger accounting unavailable")
         })?;
-        if rejections >= crate::observation::MAX_CRITICAL_RECEIPT_ROWS {
+        let rejection_bytes = store.observation_rejection_storage_bytes().map_err(|e| {
+            tracing::error!(%e, "critical rejection byte accounting failed");
+            Status::unavailable("critical rejection ledger accounting unavailable")
+        })?;
+        if rejections >= crate::observation::MAX_CRITICAL_RECEIPT_ROWS
+            || rejection_bytes >= crate::observation::MAX_CRITICAL_REJECTION_BYTES
+        {
             return Err(Status::unavailable(
                 "critical observation rejection ledger is at its bound; batch retained",
             ));
         }
-        let encoded = wire.encode_to_vec();
+        let mut encoded = wire.encode_to_vec();
+        // Negative dispositions are accounting/evidence-gap records, not a
+        // replay spool. Cap the retained malformed payload copy; the original
+        // collector-side record remains available for operator inspection.
+        const MAX_REJECTION_COPY_BYTES: usize = 64 * 1024;
+        if encoded.len() > MAX_REJECTION_COPY_BYTES {
+            encoded.truncate(MAX_REJECTION_COPY_BYTES);
+        }
         let key = if wire.observation_id.is_empty() {
             let mut h = Sha256::new();
             h.update(&encoded);
@@ -469,7 +474,7 @@ impl<S: BonsaiStore> BonsaiService<S> {
     /// Durable admission of the selected critical interface observation
     /// family. The store insert happens before any volatile core bus
     /// publication. Ok(NewlyDurable) means the caller must still publish;
-    /// Duplicate is not republished; TerminalReject is protocol-visible and
+    /// Duplicate may be republished for projection recovery; TerminalReject is protocol-visible and
     /// must not overwrite existing durable evidence.
     fn admit_critical_observation(
         &self,
@@ -484,6 +489,12 @@ impl<S: BonsaiStore> BonsaiService<S> {
             return Ok(CriticalAdmissionDecision::TerminalReject(format!(
                 "unsupported critical observation class '{}'",
                 wire.observation_class
+            )));
+        }
+        if wire.encoded_len() > crate::observation::MAX_OBSERVATION_RECORD_BYTES {
+            return Ok(CriticalAdmissionDecision::TerminalReject(format!(
+                "critical observation exceeds {} byte bounded receipt limit",
+                crate::observation::MAX_OBSERVATION_RECORD_BYTES
             )));
         }
         let Some(grant) = grant else {
@@ -571,6 +582,52 @@ impl<S: BonsaiStore> BonsaiService<S> {
             .registry
             .sqlite_store()
             .ok_or_else(|| Status::unavailable("critical observation receipt store unavailable"))?;
+        // Replayed durable identity wins classification before source-position
+        // fencing and before new-row resource accounting: an exact retry does
+        // not consume additional positive receipt storage and must remain a
+        // cheap duplicate even when the positive journal is otherwise full.
+        let payload_sha256 =
+            crate::observation::payload_digest(&telemetry.path, &telemetry.value, wire.is_delete);
+        let now = crate::sqlite_store::now_ns_public();
+        let record = crate::sqlite_store::NewObservationReceipt {
+            observation_id: wire.observation_id.clone(),
+            observation_class: wire.observation_class.clone(),
+            collector_id: grant.collector_id().to_string(),
+            collector_epoch: wire.collector_epoch.clone(),
+            collector_sequence: wire.collector_sequence,
+            target_address: telemetry.target.clone(),
+            device_identity: device_identity.to_string(),
+            scope: grant.scope().to_string(),
+            interface_name: interface_name.clone(),
+            plan_id: wire.plan_id.clone(),
+            session_id: wire.session_id.clone(),
+            oper_state: oper_state.clone(),
+            is_delete: wire.is_delete,
+            lifecycle: String::new(),
+            event_time_ns: wire.timestamp_ns,
+            event_time_quality: wire.event_time_quality.clone(),
+            collector_received_at_ns: wire.collector_received_at_ns,
+            core_received_at_ns: now,
+            payload_sha256,
+            value_json: telemetry.value.to_string(),
+            record_proto: wire.encode_to_vec(),
+        };
+        if let Some(equivalent) = store
+            .observation_receipt_equivalence(&record)
+            .map_err(|e| {
+                tracing::error!(%e, "critical receipt duplicate lookup failed");
+                Status::unavailable("critical receipt duplicate state unavailable")
+            })?
+        {
+            return Ok(if equivalent {
+                CriticalAdmissionDecision::Duplicate
+            } else {
+                CriticalAdmissionDecision::TerminalReject(
+                    "observation identity conflicts with different durable content".to_string(),
+                )
+            });
+        }
+
         let rows = store.count_observation_receipts().map_err(|e| {
             tracing::error!(%e, "critical receipt row-count check failed");
             Status::unavailable("critical receipt store accounting unavailable")
@@ -583,7 +640,7 @@ impl<S: BonsaiStore> BonsaiService<S> {
             || bytes >= crate::observation::MAX_CRITICAL_RECEIPT_BYTES
         {
             return Err(Status::unavailable(
-                "critical observation receipt store is at its configured bound; batch retained",
+                "critical observation receipt store is at its configured bound for new receipts; batch retained",
             ));
         }
 
@@ -605,44 +662,33 @@ impl<S: BonsaiStore> BonsaiService<S> {
             }
         }
 
-        let prior = store
+        let session_prior = store
+            .latest_interface_receipt_state_in_session(
+                device_identity,
+                grant.scope(),
+                &interface_name,
+                &wire.plan_id,
+                &wire.session_id,
+            )
+            .map_err(|e| {
+                tracing::error!(%e, "critical receipt session lifecycle lookup failed");
+                Status::unavailable("critical receipt lifecycle state unavailable")
+            })?;
+        let any_prior = store
             .latest_interface_receipt_state(device_identity, grant.scope(), &interface_name)
             .map_err(|e| {
                 tracing::error!(%e, "critical receipt lifecycle lookup failed");
                 Status::unavailable("critical receipt lifecycle state unavailable")
             })?;
+        let reconnect_baseline = session_prior.is_none() && any_prior.is_some();
         let lifecycle = crate::observation::classify_lifecycle(
-            prior.as_deref(),
+            session_prior.as_deref(),
             oper_state.as_deref(),
             wire.is_delete,
-            false,
+            reconnect_baseline,
         );
-        let payload_sha256 =
-            crate::observation::payload_digest(&telemetry.path, &telemetry.value, wire.is_delete);
-        let now = crate::sqlite_store::now_ns_public();
-        let record = crate::sqlite_store::NewObservationReceipt {
-            observation_id: wire.observation_id.clone(),
-            observation_class: wire.observation_class.clone(),
-            collector_id: grant.collector_id().to_string(),
-            collector_epoch: wire.collector_epoch.clone(),
-            collector_sequence: wire.collector_sequence,
-            target_address: telemetry.target.clone(),
-            device_identity: device_identity.to_string(),
-            scope: grant.scope().to_string(),
-            interface_name,
-            plan_id: wire.plan_id.clone(),
-            session_id: wire.session_id.clone(),
-            oper_state,
-            is_delete: wire.is_delete,
-            lifecycle: lifecycle.as_str().to_string(),
-            event_time_ns: wire.timestamp_ns,
-            event_time_quality: wire.event_time_quality.clone(),
-            collector_received_at_ns: wire.collector_received_at_ns,
-            core_received_at_ns: now,
-            payload_sha256,
-            value_json: telemetry.value.to_string(),
-            record_proto: wire.encode_to_vec(),
-        };
+        let mut record = record;
+        record.lifecycle = lifecycle.as_str().to_string();
         match store.record_observation_receipt(&record).map_err(|e| {
             tracing::error!(%e, observation_id = %wire.observation_id, "critical receipt insert failed");
             Status::unavailable("critical observation durable receipt failed")
@@ -661,6 +707,14 @@ impl<S: BonsaiStore> BonsaiService<S> {
         }
     }
 
+    /// G1+H1 observation-authorization boundary. For an authenticated
+    /// collector the DECODED observation is classified with the same
+    /// `TelemetryUpdate::classify` the graph writer uses, and the
+    /// resulting authority class decides the projection: canonical
+    /// classes require an assigned-device target with inventory-rewritten
+    /// metadata; provisional classes require a `*src/` source key
+    /// namespaced to the authenticated collector. Path prefixes never
+    /// establish authority. Dev-compat plaintext keeps legacy behavior.
     fn authorize_observation(
         &self,
         grant: Option<&CollectorGrant>,
@@ -2469,7 +2523,15 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
             // inventory), and provisional evidence only under its own
             // `*src/` namespace. Denied observations are dropped,
             // never published.
-            if let Err(status) = self.authorize_observation(grant.as_ref(), &mut telemetry) {
+            // Critical-class records are authorized inside the critical
+            // admission boundary below. The generic classifier cannot
+            // authorize explicit deletes (they classify as Ignored), and a
+            // legacy per-record drop here would bypass the durable terminal
+            // outcome contract that the collector needs before checkpointing.
+            let critical_class_present = !wire_update.observation_class.is_empty();
+            if !critical_class_present
+                && let Err(status) = self.authorize_observation(grant.as_ref(), &mut telemetry)
+            {
                 if is_permanent_ingest_rejection(&status) {
                     rejected += 1;
                     continue;

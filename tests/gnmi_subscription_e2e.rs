@@ -1052,6 +1052,8 @@ async fn foreign_collector_observations_never_satisfy_coverage() {
                     gnmi_path: vec![structured],
                     is_delete: false,
                     collector_id: String::new(),
+
+                    critical_observation: None,
                 };
                 let proto =
                     telemetry_to_ingest_update("e2e-col-b", &update).expect("proto conversion");

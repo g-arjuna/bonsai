@@ -893,6 +893,8 @@ mod tests {
             timestamp_ns,
             path: "interfaces/interface[name=ethernet-1/1]/state/counters".to_string(),
             value: json!({"in-octets": value}),
+
+            critical_observation: None,
         }
     }
 

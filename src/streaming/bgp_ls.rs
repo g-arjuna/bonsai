@@ -151,6 +151,8 @@ fn publish_event(bus: &Arc<InProcessBus>, target_map: &BgpLsTargetMap, event: Bg
         timestamp_ns,
         path: path.to_string(),
         value,
+
+        critical_observation: None,
     });
 }
 

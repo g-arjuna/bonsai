@@ -988,6 +988,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     if run_core && let Some(receipt_store) = registry.sqlite_store() {
         let replay = ingest::replay_critical_observation_receipts(
             &receipt_store,
+            &registry,
             &bus,
             bonsai::observation::MAX_CRITICAL_RECEIPT_ROWS as usize,
         )
@@ -996,6 +997,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
             info!(
                 rows_read = replay.rows_read,
                 republished = replay.republished,
+                authority_suppressed = replay.authority_suppressed,
                 "critical operational observation receipts replayed"
             );
         }

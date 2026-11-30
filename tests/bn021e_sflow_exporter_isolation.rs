@@ -422,6 +422,8 @@ fn flow_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: "streaming/sflow/flow".to_string(),
         value,
+
+        critical_observation: None,
     }
 }
 
@@ -456,6 +458,8 @@ fn counters_update(exporter_key: &str, exporter_ip: &str, if_index: i64) -> Tele
             "in_discards": 9,
             "out_discards": 10,
         }),
+
+        critical_observation: None,
     }
 }
 

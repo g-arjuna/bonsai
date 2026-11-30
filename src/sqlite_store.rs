@@ -275,6 +275,58 @@ impl SqliteStore {
         Ok(ObservationReceiptDisposition::Conflict)
     }
 
+    /// Return whether an observation-id row already exists with exactly the
+    /// same immutable identity and payload content. This lookup lets the
+    /// admission path classify replays as duplicates before applying stale
+    /// source-position fencing.
+    pub fn observation_receipt_equivalence(
+        &self,
+        record: &NewObservationReceipt,
+    ) -> Result<Option<bool>> {
+        let db = self.db.lock().unwrap();
+        let existing = db
+            .query_row(
+                "SELECT collector_id, collector_epoch, collector_sequence, target_address,
+                        device_identity, scope, interface_name, plan_id, session_id,
+                        is_delete, payload_sha256
+                 FROM operational_observation_receipts WHERE observation_id = ?1",
+                params![record.observation_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, i64>(9)?,
+                        row.get::<_, String>(10)?,
+                    ))
+                },
+            )
+            .optional()
+            .context("query existing observation receipt")?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        Ok(Some(
+            existing.0 == record.collector_id.as_str()
+                && existing.1 == record.collector_epoch.as_str()
+                && existing.2 == record.collector_sequence as i64
+                && existing.3 == record.target_address.as_str()
+                && existing.4 == record.device_identity.as_str()
+                && existing.5 == record.scope.as_str()
+                && existing.6 == record.interface_name.as_str()
+                && existing.7 == record.plan_id.as_str()
+                && existing.8 == record.session_id.as_str()
+                && existing.9 == if record.is_delete { 1 } else { 0 }
+                && existing.10 == record.payload_sha256.as_str(),
+        ))
+    }
+
     /// Latest accepted non-delete oper-state for the scoped canonical subject,
     /// used only for receipt lifecycle classification.
     pub fn latest_interface_receipt_state(
@@ -294,6 +346,46 @@ impl SqliteStore {
         )
         .optional()
         .context("query latest interface receipt state")
+        .map(Option::flatten)
+    }
+
+    /// Lifecycle label recorded for one immutable receipt. This is diagnostic
+    /// receipt evidence, not a projection-processing acknowledgement.
+    pub fn observation_receipt_lifecycle(&self, observation_id: &str) -> Result<Option<String>> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT lifecycle FROM operational_observation_receipts WHERE observation_id = ?1",
+            params![observation_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .context("query observation receipt lifecycle")
+    }
+
+    /// Latest accepted non-delete oper-state for the exact device subscription
+    /// session. Lifecycle classification is session-aware: the first value in
+    /// a new session is a reconnect baseline, not proof that Bonsai witnessed
+    /// the intervening transition.
+    pub fn latest_interface_receipt_state_in_session(
+        &self,
+        device_identity: &str,
+        scope: &str,
+        interface_name: &str,
+        plan_id: &str,
+        session_id: &str,
+    ) -> Result<Option<String>> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT oper_state FROM operational_observation_receipts
+             WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
+               AND plan_id = ?4 AND session_id = ?5
+               AND is_delete = 0 AND oper_state IS NOT NULL
+             ORDER BY receipt_pk DESC LIMIT 1",
+            params![device_identity, scope, interface_name, plan_id, session_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .context("query latest session interface receipt state")
         .map(Option::flatten)
     }
 
@@ -417,6 +509,17 @@ impl SqliteStore {
         )
         .map(|n| n as u64)
         .context("count observation rejections")
+    }
+
+    pub fn observation_rejection_storage_bytes(&self) -> Result<u64> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT COALESCE(SUM(LENGTH(record_proto)), 0) FROM operational_observation_rejections",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n as u64)
+        .context("measure observation rejection storage")
     }
 }
 
@@ -4431,6 +4534,37 @@ mod tests {
                 .expect("latest"),
             Some("down".to_string())
         );
+    }
+
+    #[test]
+    fn observation_receipt_survives_store_reopen_and_remains_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = observation_receipt("obs-restart", 7, "digest-restart");
+        {
+            let store = open_at(&dir).expect("open");
+            assert_eq!(
+                store.record_observation_receipt(&original).expect("insert"),
+                ObservationReceiptDisposition::DurablyAccepted
+            );
+        }
+
+        // Reopening the same SQLite file is the controlled restart boundary:
+        // durable receipt identity/content must survive even though no core
+        // acknowledgement or projection completion is implied by the row.
+        let reopened = open_at(&dir).expect("reopen");
+        let replay = reopened
+            .observation_receipts_for_replay(10)
+            .expect("replay");
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].observation_id, "obs-restart");
+        assert_eq!(replay[0].record_proto, original.record_proto);
+        assert_eq!(
+            reopened
+                .record_observation_receipt(&original)
+                .expect("duplicate after reopen"),
+            ObservationReceiptDisposition::DuplicateAlreadyDurable
+        );
+        assert_eq!(reopened.count_observation_receipts().expect("count"), 1);
     }
 
     #[test]

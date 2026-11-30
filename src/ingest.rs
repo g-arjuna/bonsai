@@ -287,12 +287,36 @@ pub fn telemetry_to_ingest_update(
             .context("failed to serialize telemetry value as MessagePack")?,
         protocol_version: crate::api::PROTOCOL_VERSION,
         interface_summary: None,
-        observation_id: String::new(),
-        observation_class: String::new(),
-        collector_epoch: String::new(),
-        collector_sequence: 0,
-        collector_received_at_ns: 0,
-        event_time_quality: String::new(),
+        observation_id: update
+            .critical_observation
+            .as_ref()
+            .map(|m| m.observation_id.clone())
+            .unwrap_or_default(),
+        observation_class: update
+            .critical_observation
+            .as_ref()
+            .map(|m| m.observation_class.clone())
+            .unwrap_or_default(),
+        collector_epoch: update
+            .critical_observation
+            .as_ref()
+            .map(|m| m.collector_epoch.clone())
+            .unwrap_or_default(),
+        collector_sequence: update
+            .critical_observation
+            .as_ref()
+            .map(|m| m.collector_sequence)
+            .unwrap_or_default(),
+        collector_received_at_ns: update
+            .critical_observation
+            .as_ref()
+            .map(|m| m.collector_received_at_ns)
+            .unwrap_or_default(),
+        event_time_quality: update
+            .critical_observation
+            .as_ref()
+            .map(|m| m.event_time_quality.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -349,12 +373,26 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
             timestamp_ns: update.timestamp_ns,
             path: format!("{}/summary", update.path),
             value: interface_summary_to_json(summary),
+
+            critical_observation: None,
         });
     }
 
     let value = rmp_serde::from_slice(&update.value_msgpack)
         .with_context(|| format!("invalid telemetry value_msgpack for path '{}'", update.path))?;
     let gnmi_path = decode_gnmi_paths(&update.gnmi_path).context("invalid telemetry gnmi_path")?;
+    let critical_observation = if update.observation_class.is_empty() {
+        None
+    } else {
+        Some(crate::telemetry::CriticalObservationMetadata {
+            observation_id: update.observation_id.clone(),
+            observation_class: update.observation_class.clone(),
+            collector_epoch: update.collector_epoch.clone(),
+            collector_sequence: update.collector_sequence,
+            collector_received_at_ns: update.collector_received_at_ns,
+            event_time_quality: update.event_time_quality.clone(),
+        })
+    };
 
     Ok(TelemetryUpdate {
         plan_id: update.plan_id,
@@ -371,6 +409,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
         timestamp_ns: update.timestamp_ns,
         path: update.path,
         value,
+        critical_observation,
     })
 }
 
@@ -511,6 +550,7 @@ impl crate::event_bus::CriticalAdmissionHook for CriticalObservationAdmission {
 pub struct CriticalReplayStats {
     pub rows_read: usize,
     pub republished: usize,
+    pub authority_suppressed: usize,
 }
 
 /// Replay the core's durable critical-observation receipt journal in durable
@@ -520,6 +560,7 @@ pub struct CriticalReplayStats {
 /// ingest service is opened so live observations cannot overtake recovery.
 pub fn replay_critical_observation_receipts(
     store: &crate::sqlite_store::SqliteStore,
+    registry: &crate::registry::ApiRegistry,
     bus: &InProcessBus,
     limit: usize,
 ) -> Result<CriticalReplayStats> {
@@ -527,15 +568,62 @@ pub fn replay_critical_observation_receipts(
     let mut stats = CriticalReplayStats {
         rows_read: rows.len(),
         republished: 0,
+        authority_suppressed: 0,
     };
     for row in rows {
         let wire =
             ProtoTelemetryIngestUpdate::decode(row.record_proto.as_slice()).with_context(|| {
                 format!("failed to decode durable receipt '{}'", row.observation_id)
             })?;
-        let telemetry = ingest_update_to_telemetry(wire).with_context(|| {
+        crate::observation::validate_transport_identity(
+            &wire.observation_id,
+            &wire.collector_epoch,
+            wire.collector_sequence,
+        )
+        .map_err(|detail| {
+            anyhow::anyhow!(
+                "durable receipt '{}' has invalid transport identity: {}",
+                row.observation_id,
+                detail
+            )
+        })?;
+        let mut telemetry = ingest_update_to_telemetry(wire.clone()).with_context(|| {
             format!("failed to restore durable receipt '{}'", row.observation_id)
         })?;
+
+        // Replay is recovery of evidence already admitted at the authenticated
+        // ingest boundary, not a new grant of authority. Re-apply the current
+        // assignment boundary and inventory metadata before projection. If the
+        // assignment was revoked or moved, retain the durable receipt but do
+        // not let replay recreate canonical authority.
+        let target = registry
+            .find_by_canonical_address(&telemetry.target)
+            .context("replay device registry lookup failed")?;
+        let authority_valid = target.as_ref().is_some_and(|target| {
+            target.enabled
+                && target.collector_id.as_deref() == Some(wire.collector_id.as_str())
+                && target
+                    .external_id
+                    .as_deref()
+                    .is_some_and(|external_id| !external_id.is_empty())
+        }) && wire.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE
+            && crate::observation::interface_name(&telemetry).is_some();
+        if !authority_valid {
+            stats.authority_suppressed += 1;
+            metrics::counter!(
+                "bonsai_critical_observation_replay_authority_suppressed_total",
+                "collector_id" => wire.collector_id.clone()
+            )
+            .increment(1);
+            continue;
+        }
+        let target = target.expect("checked above");
+        telemetry.collector_id = wire.collector_id.clone();
+        telemetry.vendor = target.vendor.clone().unwrap_or_default();
+        telemetry.hostname = target.hostname.clone().unwrap_or_default();
+        telemetry.role = target.role.clone().unwrap_or_default();
+        telemetry.site = target.site.clone().unwrap_or_default();
+
         match bus.publish(telemetry) {
             crate::event_bus::PublishOutcome::Enqueued => stats.republished += 1,
             crate::event_bus::PublishOutcome::Overloaded
@@ -1731,6 +1819,8 @@ mod tests {
             timestamp_ns: 123,
             path: "interface[name=ethernet-1/1]/statistics".to_string(),
             value: json!({"in-packets": "42"}),
+
+            critical_observation: None,
         };
 
         let proto = telemetry_to_ingest_update("collector-a", &update).unwrap();
@@ -1770,6 +1860,8 @@ mod tests {
                 path: "interfaces/interface[name=ethernet-1/1]/state/counters/in-octets"
                     .to_string(),
                 value: json!(1_234_567_890_123_456_789_u64 + index),
+
+                critical_observation: None,
             };
 
             let proto = telemetry_to_ingest_update("collector-a", &update).unwrap();
@@ -1822,6 +1914,8 @@ mod tests {
                     "in-packets": 44_000_i64 + index,
                     "out-packets": 55_000_i64 + index
                 }),
+
+                critical_observation: None,
             };
             let proto = telemetry_to_ingest_update("collector-a", &update).unwrap();
             uncompressed_bytes += proto.encoded_len();
@@ -1942,11 +2036,11 @@ mod tests {
     fn critical_append_is_backpressured_at_configured_byte_bound() {
         let tempdir = tempfile::tempdir().unwrap();
         let probe = sample_proto("collector-a", 31);
-        let record_bytes = probe.encode_to_vec().len() as u64 + super::QUEUE_RECORD_HEADER_BYTES;
-        let queue = CollectorQueue::open(queue_config(tempdir.path(), record_bytes, 1)).unwrap();
         let mut critical = probe.clone();
         critical.observation_class = crate::observation::CLASS_INTERFACE_OPER_STATE.to_string();
         critical.observation_id = "obs-1".to_string();
+        let record_bytes = critical.encode_to_vec().len() as u64 + super::QUEUE_RECORD_HEADER_BYTES;
+        let queue = CollectorQueue::open(queue_config(tempdir.path(), record_bytes, 1)).unwrap();
         queue.append_critical(critical, "collector-a").unwrap();
 
         let mut second = sample_proto("collector-a", 32);
@@ -1975,6 +2069,8 @@ mod tests {
             timestamp_ns: 42,
             path: "interface[name=ethernet-1/1]".to_string(),
             value: json!({"oper-state": state}),
+
+            critical_observation: None,
         }
     }
 
@@ -2117,6 +2213,8 @@ mod tests {
                 timestamp_ns: index,
                 path: "interface[name=ethernet-1/1]/statistics".to_string(),
                 value: json!({"in-packets": index}),
+
+                critical_observation: None,
             },
         )
         .unwrap()

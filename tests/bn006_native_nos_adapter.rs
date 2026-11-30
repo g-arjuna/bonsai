@@ -569,6 +569,8 @@ async fn bn006_graph_bmp_rows_feed_bounded_native_reconciliation() {
             site: "lab".into(),
             path: "streaming/bmp/peer-up".into(),
             value: serde_json::to_value(&event).unwrap(),
+
+            critical_observation: None,
         })
         .await
         .expect("write BMP peer evidence");

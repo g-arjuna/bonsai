@@ -934,6 +934,8 @@ impl GnmiSubscriber {
                                         timestamp_ns: notif.timestamp,
                                         path,
                                         value: val,
+
+                                        critical_observation: None,
                                     };
                                     if let Some(ref d) = self.debouncer
                                         && d.should_drop(&msg)
@@ -986,6 +988,8 @@ impl GnmiSubscriber {
                                         timestamp_ns: notif.timestamp,
                                         path,
                                         value: serde_json::Value::Null,
+
+                                        critical_observation: None,
                                     };
                                     if let Some(ref d) = self.debouncer
                                         && d.should_drop(&msg)

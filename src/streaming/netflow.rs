@@ -1414,6 +1414,8 @@ fn publish_flow(
         timestamp_ns: now_ns,
         path: "streaming/netflow/flow".to_string(),
         value,
+
+        critical_observation: None,
     });
 }
 
