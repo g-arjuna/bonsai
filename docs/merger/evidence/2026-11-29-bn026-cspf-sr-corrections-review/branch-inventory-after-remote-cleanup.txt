@@ -1,0 +1,7 @@
+remote_count_before=13
+remote_count_after=3
+remaining_remote_branches
+e29d381620602564f3ff60c6648b09ed8ef785ec	feat/bn026-cspf-sr-resolution
+a9eb5c7a00d24f1bb5d8e00bfe3cb0f9c8e65f12	feat/bn026-igp-modern-extensions
+36cf1628ede9e806bd010d97dba9b7e80acc64c1	main
+local_branch_count16

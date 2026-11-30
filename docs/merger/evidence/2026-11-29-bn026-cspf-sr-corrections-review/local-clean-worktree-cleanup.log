@@ -1,0 +1,80 @@
+remove worktree /home/arjuna/Desktop/bonsai-netintel-arpnd
+ok
+remove worktree /home/arjuna/Desktop/bonsai-netintel-vlan
+ok
+remove worktree /home/arjuna/Desktop/bonsai-lldp-ops
+ok
+remove worktree /home/arjuna/Desktop/bonsai-canonical-c3d7217
+ok
+delete local branch feat/bn024-arpnd-mac
+Deleted branch feat/bn024-arpnd-mac (was 9285de0).
+delete local branch feat/bn024-vlan-bridge
+Deleted branch feat/bn024-vlan-bridge (was 07d856c).
+delete local branch feat/lldp-operational-integration
+Deleted branch feat/lldp-operational-integration (was fc2ad9a).
+after
+worktree /home/arjuna/Desktop/bonsai
+worktree /home/arjuna/Desktop/bonsai-bgp-lldp-integration
+worktree /home/arjuna/Desktop/bonsai-bn024-03
+worktree /home/arjuna/Desktop/bonsai-bn024-04
+worktree /home/arjuna/Desktop/bonsai-igp-lsdb
+worktree /home/arjuna/Desktop/bonsai-igp-modern
+worktree /home/arjuna/Desktop/bonsai-igp-operational
+worktree /home/arjuna/Desktop/bonsai-igp-spf
+worktree /home/arjuna/Desktop/bonsai-native-bgp
+worktree /home/arjuna/Desktop/bonsai-netintel
+worktree /home/arjuna/Desktop/bonsai-netintel-l2slice
+branches
++ feat/bn022-auth-storage              19d85b2 (/home/arjuna/Desktop/bonsai) Merge remote-tracking branch 'origin/main' into feat/bn022-auth-storage
+  feat/bn024-04-native-acquisition     dd3b70d [origin/feat/bn024-04-native-acquisition: gone] test(bn024-04): cover stale acquisition outcome ordering
++ feat/bn024-frr-structured-interfaces b7ad6c5 (/home/arjuna/Desktop/bonsai-bn024-03) [origin/feat/bn024-frr-structured-interfaces: gone] feat(bn024): standalone FRR structured interface JSON normalizer (BN-024-05 slice)
++ feat/bn024-l2-vertical               5c229e1 (/home/arjuna/Desktop/bonsai-netintel-l2slice) [origin/feat/bn024-l2-vertical: gone] docs(bn024): retain final PR95 validation evidence
++ feat/bn024-lldp-adjacency            829d2f8 (/home/arjuna/Desktop/bonsai-netintel) [origin/feat/bn024-lldp-adjacency: gone] docs(bn024): retain canonical LLDP gate evidence
++ feat/bn025-xrd-native-interfaces     be277f9 (/home/arjuna/Desktop/bonsai-bn024-04) [origin/feat/bn025-xrd-native-interfaces: gone] fix(xrd): close OpenConfig evidence validation gaps
+* feat/bn026-cspf-sr-resolution        e29d381 [origin/feat/bn026-cspf-sr-resolution] docs(bn026): normalize validation evidence whitespace
++ feat/bn026-igp-lsdb                  102723b (/home/arjuna/Desktop/bonsai-igp-lsdb) [origin/feat/bn026-igp-lsdb: gone] docs(merger): publish BN-026 canonical validation evidence
+  feat/bn026-igp-modern-extensions     a9eb5c7 [origin/feat/bn026-igp-modern-extensions] docs(bn026): add modern IGP validation logs
++ feat/bn026-igp-spf-ipv6              7304608 (/home/arjuna/Desktop/bonsai-igp-spf) [origin/feat/bn026-igp-spf-ipv6: gone] docs(bn026): publish canonical SPF validation evidence
++ feat/bn027-igp-operational-topology  c37daab (/home/arjuna/Desktop/bonsai-igp-operational) [origin/feat/bn027-igp-operational-topology: gone] docs(bn027): publish operational IGP canonical validation evidence
+  feat/native-bgp-afi-safi             57ceccb [origin/feat/native-bgp-afi-safi: gone] feat(bn006): initial native route parser and bounded recursive resolver
++ feat/native-route-query              0a6b92a (/home/arjuna/Desktop/bonsai-native-bgp) [origin/feat/native-route-query: gone] feat(bn006): authorized native route lookup query with bounded recursive resolution
+  feat/network-intelligence-wave       47b259a [origin/feat/network-intelligence-wave: gone] docs(bn024): record final PR91 gate evidence
++ integration/bgp-lldp-corrected       363ce74 (/home/arjuna/Desktop/bonsai-bgp-lldp-integration) [origin/integration/bgp-lldp-corrected: gone] docs(merger): publish corrected integration canonical evidence
+  main                                 f24422e [origin/main: behind 108] Merge pull request #84 from g-arjuna/docs/bn024-status-update
+delete verified integrated unattached local branch feat/bn024-04-native-acquisition
+Deleted branch feat/bn024-04-native-acquisition (was dd3b70d).
+delete verified integrated unattached local branch feat/network-intelligence-wave
+Deleted branch feat/network-intelligence-wave (was 47b259a).
+delete verified integrated unattached local branch feat/native-bgp-afi-safi
+Deleted branch feat/native-bgp-afi-safi (was 57ceccb).
+remaining local branches
++ feat/bn022-auth-storage              19d85b2 (/home/arjuna/Desktop/bonsai) Merge remote-tracking branch 'origin/main' into feat/bn022-auth-storage
++ feat/bn024-frr-structured-interfaces b7ad6c5 (/home/arjuna/Desktop/bonsai-bn024-03) [origin/feat/bn024-frr-structured-interfaces: gone] feat(bn024): standalone FRR structured interface JSON normalizer (BN-024-05 slice)
++ feat/bn024-l2-vertical               5c229e1 (/home/arjuna/Desktop/bonsai-netintel-l2slice) [origin/feat/bn024-l2-vertical: gone] docs(bn024): retain final PR95 validation evidence
++ feat/bn024-lldp-adjacency            829d2f8 (/home/arjuna/Desktop/bonsai-netintel) [origin/feat/bn024-lldp-adjacency: gone] docs(bn024): retain canonical LLDP gate evidence
++ feat/bn025-xrd-native-interfaces     be277f9 (/home/arjuna/Desktop/bonsai-bn024-04) [origin/feat/bn025-xrd-native-interfaces: gone] fix(xrd): close OpenConfig evidence validation gaps
+* feat/bn026-cspf-sr-resolution        e29d381 [origin/feat/bn026-cspf-sr-resolution] docs(bn026): normalize validation evidence whitespace
++ feat/bn026-igp-lsdb                  102723b (/home/arjuna/Desktop/bonsai-igp-lsdb) [origin/feat/bn026-igp-lsdb: gone] docs(merger): publish BN-026 canonical validation evidence
+  feat/bn026-igp-modern-extensions     a9eb5c7 [origin/feat/bn026-igp-modern-extensions] docs(bn026): add modern IGP validation logs
++ feat/bn026-igp-spf-ipv6              7304608 (/home/arjuna/Desktop/bonsai-igp-spf) [origin/feat/bn026-igp-spf-ipv6: gone] docs(bn026): publish canonical SPF validation evidence
++ feat/bn027-igp-operational-topology  c37daab (/home/arjuna/Desktop/bonsai-igp-operational) [origin/feat/bn027-igp-operational-topology: gone] docs(bn027): publish operational IGP canonical validation evidence
++ feat/native-route-query              0a6b92a (/home/arjuna/Desktop/bonsai-native-bgp) [origin/feat/native-route-query: gone] feat(bn006): authorized native route lookup query with bounded recursive resolution
++ integration/bgp-lldp-corrected       363ce74 (/home/arjuna/Desktop/bonsai-bgp-lldp-integration) [origin/integration/bgp-lldp-corrected: gone] docs(merger): publish corrected integration canonical evidence
+  main                                 f24422e [origin/main: behind 108] Merge pull request #84 from g-arjuna/docs/bn024-status-update
+feat/native-route-query exact cleanup verification
+unique_commits=0
+ancestor_of_origin_main=yes
+worktree_status_entries=0
+worktree_removed=yes
+Deleted branch feat/native-route-query (was 0a6b92a).
+remaining_worktrees
+worktree /home/arjuna/Desktop/bonsai
+worktree /home/arjuna/Desktop/bonsai-bgp-lldp-integration
+worktree /home/arjuna/Desktop/bonsai-bn024-03
+worktree /home/arjuna/Desktop/bonsai-bn024-04
+worktree /home/arjuna/Desktop/bonsai-igp-lsdb
+worktree /home/arjuna/Desktop/bonsai-igp-modern
+worktree /home/arjuna/Desktop/bonsai-igp-operational
+worktree /home/arjuna/Desktop/bonsai-igp-spf
+worktree /home/arjuna/Desktop/bonsai-netintel
+worktree /home/arjuna/Desktop/bonsai-netintel-l2slice

@@ -338,7 +338,7 @@ fn empty_result(
     }
 }
 
-fn eligible_relationship_type(relationship_type: &str) -> bool {
+pub(crate) fn eligible_relationship_type(relationship_type: &str) -> bool {
     matches!(
         relationship_type,
         "point_to_point"

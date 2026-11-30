@@ -14,6 +14,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 fn operator_allowed(extensions: &Extensions) -> bool {
     extensions
@@ -101,6 +102,31 @@ fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::Targe
 const MAX_RETURNED_ADJACENCIES: usize = 2048;
 const MAX_RETURNED_LSDB_ENTRIES: usize = 4096;
 const MAX_IGP_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
+/// CSPF and SR resolution are CPU-bound analytical work inside `spawn_blocking`.
+/// Bound concurrent admissions independently of client connection lifetime;
+/// blocking tasks are not cancellable once spawned.
+const MAX_IGP_ANALYSIS_INFLIGHT: usize = 2;
+
+lazy_static::lazy_static! {
+    static ref IGP_ANALYSIS_PERMITS: std::sync::Arc<tokio::sync::Semaphore> =
+        std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_IGP_ANALYSIS_INFLIGHT));
+}
+
+fn try_acquire_analysis_permit() -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    match IGP_ANALYSIS_PERMITS.clone().try_acquire_owned() {
+        Ok(permit) => Ok(permit),
+        Err(tokio::sync::TryAcquireError::NoPermits) => Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "igp_analysis_capacity_exhausted",
+            "bounded IGP CSPF/SR analysis capacity is exhausted; the request is rejected rather than queued without bound",
+        )),
+        Err(tokio::sync::TryAcquireError::Closed) => Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "igp_analysis_admission_unavailable",
+            "bounded IGP analysis admission control is unavailable",
+        )),
+    }
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct IgpQueryParams {
@@ -116,6 +142,21 @@ pub struct IgpQueryParams {
     pub as_of_ns: Option<i64>,
     pub spf_source_vertex_id: Option<String>,
     pub spf_destination_vertex_id: Option<String>,
+    #[serde(default)]
+    pub include_sr_label_resolution: bool,
+    pub cspf_source_vertex_id: Option<String>,
+    pub cspf_destination_vertex_id: Option<String>,
+    pub cspf_metric_selection: Option<String>,
+    pub cspf_minimum_unreserved_bandwidth_bytes_per_second: Option<f64>,
+    pub cspf_bandwidth_priority: Option<u8>,
+    pub cspf_per_link_maximum_advertised_average_delay_microseconds: Option<u64>,
+    /// Rejected legacy draft selector retained only so it cannot be silently
+    /// ignored or misread as an end-to-end delay budget.
+    pub cspf_maximum_average_delay_microseconds: Option<u64>,
+    pub cspf_require_all_affinity_bits: Option<String>,
+    pub cspf_require_any_affinity_bits: Option<String>,
+    pub cspf_exclude_any_affinity_bits: Option<String>,
+    pub cspf_unknown_evidence_policy: Option<String>,
 }
 
 fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) -> bool {
@@ -126,6 +167,177 @@ fn protocol_matches(filter: &Option<String>, protocol: crate::igp::IgpProtocol) 
         Some("isis") | Some("is-is") => protocol == crate::igp::IgpProtocol::Isis,
         _ => false,
     }
+}
+
+fn parse_cspf_affinity_bits(name: &str, value: Option<&str>) -> Result<BTreeSet<u32>, ApiError> {
+    let mut bits = BTreeSet::new();
+    let Some(value) = value else {
+        return Ok(bits);
+    };
+    if value.len() > 1024 || value.chars().any(|c| c.is_control()) {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_cspf_constraint_selection",
+            &format!("{name} is control-bearing or excessively long"),
+        ));
+    }
+    for item in value.split(',') {
+        if item.is_empty() || item.len() > 10 || !item.chars().all(|c| c.is_ascii_digit()) {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_cspf_constraint_selection",
+                &format!("{name} must be a comma-separated list of decimal affinity bit positions"),
+            ));
+        }
+        let bit = item.parse::<u32>().map_err(|_| {
+            api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_cspf_constraint_selection",
+                &format!("{name} contains an invalid affinity bit position"),
+            )
+        })?;
+        if bit > crate::igp_cspf::MAX_CSPF_AFFINITY_BIT_POSITION {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_cspf_constraint_selection",
+                &format!(
+                    "{name} bit positions must be in the retained evidence range 0..={}",
+                    crate::igp_cspf::MAX_CSPF_AFFINITY_BIT_POSITION
+                ),
+            ));
+        }
+        bits.insert(bit);
+    }
+    if bits.len() > crate::igp_cspf::MAX_CSPF_AFFINITY_BITS_PER_CONSTRAINT {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_cspf_constraint_selection",
+            &format!("{name} exceeds the bounded affinity constraint population"),
+        ));
+    }
+    Ok(bits)
+}
+
+fn cspf_requested(params: &IgpQueryParams) -> bool {
+    params.cspf_source_vertex_id.is_some()
+        || params.cspf_destination_vertex_id.is_some()
+        || params.cspf_metric_selection.is_some()
+        || params
+            .cspf_minimum_unreserved_bandwidth_bytes_per_second
+            .is_some()
+        || params.cspf_bandwidth_priority.is_some()
+        || params
+            .cspf_per_link_maximum_advertised_average_delay_microseconds
+            .is_some()
+        || params.cspf_require_all_affinity_bits.is_some()
+        || params.cspf_require_any_affinity_bits.is_some()
+        || params.cspf_exclude_any_affinity_bits.is_some()
+        || params.cspf_unknown_evidence_policy.is_some()
+}
+
+fn build_cspf_selection(
+    params: &IgpQueryParams,
+) -> Result<Option<(String, String, crate::igp_cspf::LogicalCspfConstraints)>, ApiError> {
+    if !cspf_requested(params) {
+        return Ok(None);
+    }
+    let (Some(source), Some(destination)) = (
+        params.cspf_source_vertex_id.clone(),
+        params.cspf_destination_vertex_id.clone(),
+    ) else {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "incomplete_cspf_selection",
+            "CSPF calculation requires both source and destination scoped logical vertex identifiers",
+        ));
+    };
+    if !params.include_topology {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "incomplete_cspf_selection",
+            "CSPF calculation requires include_topology=true so the scoped logical topology contract is explicit",
+        ));
+    }
+    for (name, value) in [
+        ("cspf_source_vertex_id", Some(source.as_str())),
+        ("cspf_destination_vertex_id", Some(destination.as_str())),
+    ] {
+        if value.is_some_and(|value| {
+            value.trim().is_empty() || value.len() > 256 || value.chars().any(|c| c.is_control())
+        }) {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_cspf_vertex_selector",
+                &format!("{name} is missing, control-bearing or excessively long"),
+            ));
+        }
+    }
+    let metric_selection = match params.cspf_metric_selection.as_deref() {
+        Some("igp_metric") => crate::igp_cspf::CspfMetricSelection::IgpMetric,
+        Some("te_metric") => crate::igp_cspf::CspfMetricSelection::TeMetric,
+        Some("average_delay_microseconds") => {
+            crate::igp_cspf::CspfMetricSelection::AverageDelayMicroseconds
+        }
+        _ => {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_cspf_metric_selection",
+                "CSPF requires explicit cspf_metric_selection=igp_metric, te_metric or average_delay_microseconds",
+            ));
+        }
+    };
+    let unknown_evidence_policy = match params.cspf_unknown_evidence_policy.as_deref() {
+        Some("exclude_edge") => crate::igp_cspf::CspfUnknownEvidencePolicy::ExcludeEdge,
+        Some("abstain_computation") => {
+            crate::igp_cspf::CspfUnknownEvidencePolicy::AbstainComputation
+        }
+        _ => {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_cspf_unknown_evidence_policy",
+                "CSPF requires explicit cspf_unknown_evidence_policy=exclude_edge or abstain_computation",
+            ));
+        }
+    };
+    if params
+        .cspf_minimum_unreserved_bandwidth_bytes_per_second
+        .is_some_and(|value| !value.is_finite() || value < 0.0)
+    {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_cspf_constraint_selection",
+            "minimum unreserved bandwidth must be finite and non-negative",
+        ));
+    }
+    let constraints = crate::igp_cspf::LogicalCspfConstraints {
+        metric_selection,
+        minimum_unreserved_bandwidth_bytes_per_second: params
+            .cspf_minimum_unreserved_bandwidth_bytes_per_second,
+        bandwidth_priority: params.cspf_bandwidth_priority,
+        per_link_maximum_advertised_average_delay_microseconds: params
+            .cspf_per_link_maximum_advertised_average_delay_microseconds,
+        require_all_affinity_bits: parse_cspf_affinity_bits(
+            "cspf_require_all_affinity_bits",
+            params.cspf_require_all_affinity_bits.as_deref(),
+        )?,
+        require_any_affinity_bits: parse_cspf_affinity_bits(
+            "cspf_require_any_affinity_bits",
+            params.cspf_require_any_affinity_bits.as_deref(),
+        )?,
+        exclude_any_affinity_bits: parse_cspf_affinity_bits(
+            "cspf_exclude_any_affinity_bits",
+            params.cspf_exclude_any_affinity_bits.as_deref(),
+        )?,
+        unknown_evidence_policy,
+    };
+    constraints.validate().map_err(|error| {
+        api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_cspf_constraint_selection",
+            &error,
+        )
+    })?;
+    Ok(Some((source, destination, constraints)))
 }
 
 fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
@@ -278,6 +490,21 @@ fn validate_selectors(params: &IgpQueryParams) -> Result<(), ApiError> {
             "SPF calculation requires include_topology=true so the scoped logical topology contract is explicit",
         ));
     }
+    if params.include_sr_label_resolution && !params.include_topology {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "incomplete_sr_label_resolution_selection",
+            "SR label resolution requires include_topology=true so the scoped logical topology contract is explicit",
+        ));
+    }
+    if params.cspf_maximum_average_delay_microseconds.is_some() {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_cspf_constraint_selection",
+            "cspf_maximum_average_delay_microseconds is not accepted because it is ambiguous; use cspf_per_link_maximum_advertised_average_delay_microseconds for the strictly per-link advertised-delay threshold",
+        ));
+    }
+    build_cspf_selection(params)?;
     Ok(())
 }
 
@@ -303,6 +530,16 @@ pub(super) async fn query(
             "routing scope does not authorize IGP evidence for this canonical device",
         ));
     }
+    // Admit CPU-bound CSPF/SR analytical requests before loading and preparing
+    // potentially large retained evidence. Authentication, authorization and
+    // inexpensive selector validation have completed at this point.
+    let analysis_permit = if params.include_topology
+        && (params.include_sr_label_resolution || cspf_requested(&params))
+    {
+        Some(try_acquire_analysis_permit()?)
+    } else {
+        None
+    };
     let identity = crate::enrichment::igp::IgpEvidenceIdentity::query(
         &target,
         crate::enrichment::igp::IGP_FRR_ACQUISITION_PROFILE,
@@ -400,6 +637,10 @@ pub(super) async fn query(
 
     let mut topology_json = Value::Null;
     let mut spf_json = Value::Null;
+    let mut cspf_json = Value::Null;
+    let mut sr_label_resolution_json = Value::Null;
+    let cspf_selection = build_cspf_selection(&params)?;
+    let include_sr_label_resolution = params.include_sr_label_resolution;
     if params.include_topology {
         if let Some(protocol_filter) = params.protocol.as_deref() {
             let protocol = match protocol_filter {
@@ -551,8 +792,12 @@ pub(super) async fn query(
             let spf_source = params.spf_source_vertex_id.clone();
             let spf_destination = params.spf_destination_vertex_id.clone();
             let analysis_mode_for_topology = analysis_mode.clone();
-            let (derived_topology_json, derived_spf_json) =
+            let (derived_topology_json, derived_spf_json, derived_cspf_json, derived_sr_json) =
                 tokio::task::spawn_blocking(move || {
+                    // Keep the owned permit inside the blocking task. A dropped
+                    // HTTP request cannot release admission capacity while
+                    // uncancellable CPU work is still running.
+                    let _analysis_permit = analysis_permit;
                     let topology = crate::igp_topology::derive_logical_topology(
                         crate::igp_topology::LogicalTopologyInput {
                             entries: &owned,
@@ -588,9 +833,34 @@ pub(super) async fn query(
                         spf_json = serde_json::to_value(&spf)
                             .unwrap_or_else(|_| json!({"error": "spf_encoding_failed"}));
                     }
+                    if let Some((source, destination, constraints)) = cspf_selection {
+                        let cspf = crate::igp_cspf::calculate_logical_cspf(
+                            crate::igp_cspf::LogicalCspfInput {
+                                topology: &topology,
+                                source_vertex_id: &source,
+                                destination_vertex_id: &destination,
+                                constraints,
+                                resource_limits: Default::default(),
+                            },
+                        );
+                        cspf_json = serde_json::to_value(&cspf)
+                            .unwrap_or_else(|_| json!({"error": "cspf_encoding_failed"}));
+                    }
+                    if include_sr_label_resolution {
+                        let resolution = crate::igp_sr_resolution::resolve_expected_sr_labels(
+                            crate::igp_sr_resolution::SrLabelResolutionInput {
+                                topology: &topology,
+                                resource_limits: Default::default(),
+                            },
+                        );
+                        sr_label_resolution_json = serde_json::to_value(&resolution)
+                            .unwrap_or_else(
+                                |_| json!({"error": "sr_label_resolution_encoding_failed"}),
+                            );
+                    }
                     let topology_json = serde_json::to_value(&topology)
                         .unwrap_or_else(|_| json!({"error": "topology_encoding_failed"}));
-                    (topology_json, spf_json)
+                    (topology_json, spf_json, cspf_json, sr_label_resolution_json)
                 })
                 .await
                 .map_err(|_| {
@@ -602,6 +872,8 @@ pub(super) async fn query(
                 })?;
             topology_json = derived_topology_json;
             spf_json = derived_spf_json;
+            cspf_json = derived_cspf_json;
+            sr_label_resolution_json = derived_sr_json;
         } else {
             return Err(api_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -680,6 +952,8 @@ pub(super) async fn query(
             "unresolved_link_state_identities": unresolved_lsdb_identities,
             "logical_topology": topology_json,
             "logical_spf": spf_json,
+            "logical_cspf": cspf_json,
+            "sr_label_resolution": sr_label_resolution_json,
             "diagnostics": &observation.diagnostics,
             "missing_analytical_prerequisites": missing_prerequisites(&observation),
             "evidence_boundary": "retained_protocol_evidence_not_physical_topology_not_forwarding_state",
@@ -939,4 +1213,30 @@ pub(super) async fn collect(
             "IGP collection task failed",
         )
     })?
+}
+
+#[cfg(test)]
+mod igp_analysis_admission_tests {
+    use super::*;
+
+    #[test]
+    fn regression_igp_analysis_admission_rejects_after_bounded_slots_are_held() {
+        let mut held = Vec::new();
+        for _ in 0..MAX_IGP_ANALYSIS_INFLIGHT {
+            held.push(try_acquire_analysis_permit().unwrap_or_else(|error| {
+                panic!("initial bounded permit acquisition failed: {error:?}")
+            }));
+        }
+        let error = match try_acquire_analysis_permit() {
+            Ok(_permit) => panic!("admission accepted more than the bounded in-flight population"),
+            Err(error) => error,
+        };
+        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            error.1.0["reason_code"],
+            serde_json::json!("igp_analysis_capacity_exhausted")
+        );
+        drop(held);
+        assert!(try_acquire_analysis_permit().is_ok());
+    }
 }

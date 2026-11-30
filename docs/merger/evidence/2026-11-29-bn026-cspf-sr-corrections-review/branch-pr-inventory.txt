@@ -1,0 +1,115 @@
+## remote branches
+dd3b70d58e5ead80f0d874663c4a67c6a3614ac8	feat/bn024-04-native-acquisition
+9285de0525741d5d2733837e60902ab8c2655bcf	feat/bn024-arpnd-mac
+5c229e15e83834089a37eca1c5cab5f79fc6fb1e	feat/bn024-l2-vertical
+829d2f8cb59ceece56fde4e9b037bb15fe98e597	feat/bn024-lldp-adjacency
+07d856ce933ab3d050cbad6e3d0fe3c470c63609	feat/bn024-vlan-bridge
+be277f97be8500d43fa724e0352d207ea26746ff	feat/bn025-xrd-native-interfaces
+e29d381620602564f3ff60c6648b09ed8ef785ec	feat/bn026-cspf-sr-resolution
+102723b88ef679409368015bb80d5e7996107c58	feat/bn026-igp-lsdb
+a9eb5c7a00d24f1bb5d8e00bfe3cb0f9c8e65f12	feat/bn026-igp-modern-extensions
+7304608d6a7b2c04dc0626edbef29baaa5e6f477	feat/bn026-igp-spf-ipv6
+c37daab6e8e9a8d5e684361cbf03fd98d460062e	feat/bn027-igp-operational-topology
+47b259a085589f7adc8a8a6661bcafa58d4b34de	feat/network-intelligence-wave
+36cf1628ede9e806bd010d97dba9b7e80acc64c1	main
+## pull requests
+104	OPEN	feat/bn026-cspf-sr-resolution	e29d381620602564f3ff60c6648b09ed8ef785ec	feat/bn026-igp-modern-extensions			feat(bn026): bounded logical CSPF and SR label resolution
+103	OPEN	feat/bn026-igp-modern-extensions	a9eb5c7a00d24f1bb5d8e00bfe3cb0f9c8e65f12	main			feat(bn026): modern IGP operational evidence intelligence
+102	MERGED	feat/bn026-igp-spf-ipv6	7304608d6a7b2c04dc0626edbef29baaa5e6f477	main	2026-11-29T04:27:21Z	36cf1628ede9e806bd010d97dba9b7e80acc64c1	feat(bn026): OSPFv3, IS-IS IPv6 multi-topology, and bounded logical SPF
+101	MERGED	feat/bn027-igp-operational-topology	c37daab6e8e9a8d5e684361cbf03fd98d460062e	main	2026-11-28T19:41:08Z	5b8c981a12c6b1b3d534d1e74bcee9388c33705a	feat(bn027): operational IGP evidence, authorized query and logical LSDB topology
+100	MERGED	feat/bn026-igp-lsdb	102723b88ef679409368015bb80d5e7996107c58	main	2026-11-28T18:31:07Z	2dfe54b57d103e17e56190063d7d67bed8260486	feat(bn026/bn024): initial OSPF and IS-IS evidence normalization
+99	MERGED	integration/bgp-lldp-corrected	363ce746b35beaeb6117793b5aee0a81afc17365	main	2026-11-28T14:08:09Z	2df4482ed47d369b322f8749836b4c098274708a	feat(bn006/bn024): corrected native BGP, route, and operational LLDP integration
+98	CLOSED	feat/native-route-query	0a6b92a4016a9f264c02669e9c2a7c7568b5430d	feat/native-bgp-afi-safi			feat(bn006): authorized native route lookup query with bounded recursive resolution
+97	MERGED	feat/lldp-operational-integration	fc2ad9a9dc11f1b65b9ce19f093c5d8e7951e677	main	2026-11-28T14:08:11Z	1313353061be0f098b07189ad980ed7f75e11148	feat(bn024): lifecycle-aware operational LLDP projection
+96	MERGED	feat/native-bgp-afi-safi	57ceccbe9d9450dfe8ee6c6012b9e80e424c31c0	main	2026-11-28T14:08:11Z	b89773798d08d6801e02a2a36659b037ac21591c	feat(bn006): native BGP AFI-SAFI evidence and BMP reconciliation
+95	MERGED	feat/bn024-l2-vertical	5c229e15e83834089a37eca1c5cab5f79fc6fb1e	main	2026-11-27T14:15:01Z	76c780115b468e6f0fbc56548c72716d1335a33d	BN-024 multifamily Linux L2 shadow evidence vertical slice
+94	MERGED	feat/bn024-vlan-bridge	07d856ce933ab3d050cbad6e3d0fe3c470c63609	main	2026-11-27T06:47:55Z	2a8c29f6d89a35476b5b5aa24c3b413bd0eb46b1	feat(bn024): typed VLAN/bridge domains with derived neighbor reconciliation bindings
+93	MERGED	feat/bn024-arpnd-mac	9285de0525741d5d2733837e60902ab8c2655bcf	main	2026-11-27T03:16:04Z	91240469a16106fe183e27ef03d9cf8afc00364b	feat(bn024): offline ARP/ND and MAC intelligence
+92	MERGED	feat/bn024-lldp-adjacency	829d2f8cb59ceece56fde4e9b037bb15fe98e597	main	2026-11-26T14:43:17Z	83d30fd68b4008e423932a31ac01426b203e9d9a	REVIEW_READY: BN-024 typed multi-NOS LLDP adjacency intelligence
+91	MERGED	feat/network-intelligence-wave	47b259a085589f7adc8a8a6661bcafa58d4b34de	main	2026-11-26T09:46:18Z	10649f0a4ef64acd9fddd7c32b5013311e8d6467	feat(bn024): capability ledger, interface identity, LAG assessment
+90	MERGED	feat/bn025-xrd-native-interfaces	be277f97be8500d43fa724e0352d207ea26746ff	main	2026-11-26T05:12:03Z	4c100ba56a06dfe57a5aed65c3920eb5c894757e	Add XRd OpenConfig interface normalization
+89	MERGED	feat/bn024-04-native-acquisition	dd3b70d58e5ead80f0d874663c4a67c6a3614ac8	main	2026-11-25T18:38:42Z	54d4cb65140ffbf202190f67b5c3b736345a5572	BN-024-04: authorized native FRR interface shadow acquisition
+88	MERGED	feat/bn024-frr-structured-interfaces	b7ad6c5f787f570529e71e1f8d4169b74cbcc9be	main	2026-11-25T11:44:21Z	683b3079457f9dabeaf9c4c0997855a26a061644	BN-024-05: standalone FRR structured interface JSON normalizer
+87	MERGED	feat/bn024-native-profiles	d8975306f597407e2dfb172412ce0114ae8f18e5	main	2026-11-25T11:12:01Z	3599d9e7dbed1a9bf28654486467bdcbd8c2c66f	BN-024-03/03A: versioned NOS profiles and offline normalizer registry
+86	MERGED	feat/bn024-native-interface-state	55e5e2dadcfea42e3984a2ef461051148e3d8605	main	2026-11-25T05:42:48Z	03b6ccdaf4ee864604e1d36c047bc3291de74b51	BN-024: native interface-state normalizer (Cumulus/SONiC FRR path)
+85	MERGED	fix/bn024-parser-quality-and-sidecar-contract	0756ca4ab902f76169ef553c6286d23065197a44	main	2026-11-24T19:50:37Z	1f15930e5f71bb00e14e2e36329ea60ce424c8d4	BN-024: parser contract repair, authority-safe typed-fact ABI, BN-024-03A feature contract, upstream crosswalk
+84	MERGED	docs/bn024-status-update	ac25e267d24dc7bc30cdd2969f547b9d31d15f41	main	2026-11-24T11:54:05Z	f24422e12af8e9fa071df735267dab15882cc321	docs(status): BN-024 G0 landing record
+83	MERGED	feat/bn024-01-parser-contract	58acb29580218e0fbfd6fea21ac9519808b4d8db	main	2026-11-24T11:53:09Z	09c2d60dde790189f868d72573bec171cf90d4e8	fix(bn024): parser-chain sidecar contract + quality semantics (BN-024-01)
+82	MERGED	feat/bn024-g0-provenance	d498a3e1cc6a8b19ab7dc7a64a558564d243581d	main	2026-11-24T09:46:08Z	e578595e036fc6b0e6842c5fde6bc8b692250c7c	feat(bn024): BN-024-00 upstream provenance manifest + offline validator
+81	MERGED	bn019/m6-packaged-upgrade	cf0f8bf20988479e439c8914db08fd70b66ee9cc	main	2026-11-24T09:26:32Z	c0b1444faea1c31503870a1af092b9a212841384	docs(bn019): packaged M6 upgrade acceptance evidence + BN-024 G0 transition
+80	MERGED	fix/m6g-deviation-preconditions	a8e28101fbc08ef93f29b1c053d28e51aa9702f9	main	2026-11-24T07:26:37Z	18fa57732646561e2741a163d0e384cb090b7e24	fix(m6): M6 final correctness review — deviation semantics, datastore axes, selection drift
+79	MERGED	m6g/integration	2da3509ca4aab820f8566d7a7109b703a1c96583	main	2026-11-23T21:01:55Z	cdfcac108b7a85265d4c9c245fa2d93f06ca8bbe	M6G: YANG architecture hardening — six focused corrections integrated
+78	MERGED	m6g/feature-deps	e3434e6ca261b66c8c696c27b03e8fb1fa67908d	main	2026-11-23T21:01:57Z	38cbfa15836848cf1174b6ac8d15c0072f9ed3f5	fix(yang): enforce YANG 1.1 feature if-feature dependency semantics
+77	MERGED	m6g/multi-device-withdrawal	f9675a2563016dfd3df927bf2fa3c3cf1ca7a9d9	main	2026-11-23T21:01:57Z	77a717510c89b3462e3be46d52b1b6aa483f006b	test(gnmi): device-scoped withdrawal with two devices on one collector
+76	MERGED	m6g/yang-library-scope	55ab2200c58822e4f6ce7b4bb83cdb10e508684f	main	2026-11-23T21:01:57Z	6fbbf700efc4bc3c930c917b64718ab6a330453b	fix(yang): datastore-scoped YANG Library conflict validation
+75	MERGED	m6g/selection-fencing	6617546f09e5dfce2d6f8c911c8655fd08ec3186	main	2026-11-23T21:01:58Z	926559b3093ad131a6d5c27dab75e4dba1c1a7aa	fix(yang): optimistic-concurrency fencing for device schema selection
+74	MERGED	m6g/datastore-semantics	0dcfa92c4ac5a715f1e136a51622e25737b5f037	main	2026-11-23T21:01:57Z	ece51437c0740ebdfaeb0f90857ce59281f2c528	fix(yang): NMDA datastore semantics and qualified gNMI applicability
+73	MERGED	m6g/deviation-semantics	b46babc8ca48e26f359f93f9d1bf4d702c19165d	main	2026-11-23T21:01:57Z	f1c2ee4b0c6e1fb40798360a4ddbd05b2778504d	fix(yang): RFC 7950 deviation semantics and authoritative compilation
+72	MERGED	m6ff/closeout	e200d34e266fef01fc2a04c1a2cfdc54f476455b	main	2026-11-23T13:10:01Z	868cbd8f9777229a0357cd0b37d546e76cf20ee4	fix(yang): M6F-F closeout — dedup notices + scoped-compile boundary evidence
+71	MERGED	m6ff/scope-load-boundary	11972bf74880ba8e1dda9c430579b38c799e6933	main	2026-11-23T11:06:01Z	746439024e93fe993cf1b9eaf1da4a63f54b72b6	fix(yang): bound module_scope at input load — scoped bundles stay selectable
+70	MERGED	m6ff/xrd-deviation-semantics	6882a5dc4f8cff7676e85875807d96bfc46fc964	main	2026-11-23T07:24:14Z	5eb7a51f87d9a6a7655cb467cb5ce8fdbf559402	feat(yang): deviation semantics + scoped/pinned compilation for XRd 24.4.2 closure
+69	MERGED	m6ff/schema-versions	acc3b976bcd6fae5ba62bd2e3987822e48b31be5	main	2026-11-23T05:30:35Z	ede70c9f1701e2162a8015653a620f63f3f4b259	feat(yang): multi-version schema authority — revision-pinned compilation + per-device selection
+68	MERGED	m6fd/iosxe-probe-diag	b1346389622517599e8300240f37a059e4d7ef8d	main	2026-11-22T19:02:19Z	3bd25affa256021a199d11dc951b28efa7e53f2f	evidence(m6f-iosxe): connectivity diagnostics for dead sandbox backend
+67	MERGED	m6fd/build-times-m6fe	aec1008552ff7d4b627b39ebf2a37e584b80c963	main	2026-11-22T15:56:28Z	a22339a0f258c24367858cf6b87fb30ce0d40604	docs(build-times): M6F-D/E timings
+66	MERGED	m6fd/frr-live-evidence	4264114a433d6b939d5f5e12c6df23467b526088	main	2026-11-22T15:20:28Z	dbcf98d53efd40649597efd0045f5e03a0028411	lab(m6f-frr): live BMP/BGP acceptance evidence
+65	MERGED	m6fd/acq-fallback-guard	cf37733b4ddd35330ee9211e79ba41af8b4cb3ca	main	2026-11-22T15:56:01Z	745b5d764ea01cd342520720e4015ce354f107fb	fix(gnmi): automatic acquisition refuses unverified capabilities
+64	MERGED	m6fd/status-docs	9b8d9268145745526fb40b74a757225955ea54c6	main	2026-11-22T15:02:35Z	55f58df998a323909bd5c5d4516f7c4325e8ddee	docs: M6F-D/E status reconciliation
+63	MERGED	m6fd/frr-lab	303ed5cae62f7ff55d9d91bb62998a974baf8bf8	main	2026-11-22T14:51:13Z	8b37839a2d464c20af82a42309b6e2db28a0dbad	lab(m6f): reusable FRR acceptance topology + matrix protocol rows
+62	MERGED	m6fd/iosxe-remote-lab	89ddcbacfa9d32e95c3ffde28cef2a656e039539	main	2026-11-22T14:50:50Z	a208d4375b17ab14931194613a37f0392bef84e2	lab(m6f): Cisco IOS XE DevNet remote-endpoint harness + probe evidence
+61	MERGED	m6fd/integration	bd2c177efb2a0ca66b883365eeb64e15b6c9897d	main	2026-11-22T14:45:30Z	7192c27c09fc117469f36eed5a97b58717dd3612	fix(m6fd): integrate collector lifecycle, origin provenance, YANG org policy
+60	MERGED	test/m6fc-stage-g-resilience	ad3a730f77c93213b64e1c6310a5e75a54e4ea37	main	2026-11-22T11:03:19Z	c4a512fc0cee52e955e448f1a291b39ad78c5c09	test(lab): M6F-C Stage G SR Linux resilience evidence
+59	MERGED	docs/m6fc-status-reconcile	788b9ab602186b75de085989312280c6a1d87f5f	main	2026-11-22T10:41:38Z	4eb35f08e4a05a614546b9195b6289905cf944e5	docs(m6f): reconcile status/matrix/backlog with merged M6F-C state
+58	MERGED	feat/m6fc-l4-provenance-wiring	b273814e9d276dab3f0c9957d909169c81e070e8	main	2026-11-22T10:40:10Z	f789ed8eed953d458e8ce3bb0c00f2cf59a7e061	test(lab): L4 provenance wiring + SR Linux M6F-C regression evidence
+57	MERGED	feat/m6fc-d6-negative-tests	3afc2c1fc31e06b6d86eb57ebdd94fdd7d06f28c	main	2026-11-22T09:49:35Z	993d4f8f43db529256ab8ba93786116176164a47	test(yang): vendor release-pin skew never manufactures applicability
+56	MERGED	feat/m6fc-xrd-ceos-lab	12afbe81e6c8f396221efacc3e62caae7eacec27	main	2026-11-22T09:20:17Z	9907d7d8a3acb5b80621c9955dbccc14f48ce376	test(lab): M6F-C XRd/cEOS lab evidence and bounded explicit acquisition
+55	MERGED	fix/m6fc-coverage	5cf037ff1b0088f694b828e4e8a033ef78f26ac9	main	2026-11-22T09:19:38Z	b40223dec6dc6c1c95db5b1d04499a5f51a69830	fix(gnmi): schema-aware coverage and authoritative withdrawal evidence
+54	MERGED	docs/bn030-cisco-ui-research-crosswork-planning-2026-11-22	7abcdd3410dd8fa616b27592f91709fa3204e6e8	main	2026-11-22T08:24:17Z	15ed1d0458777e63c636fed52e99559ae26422d3	docs(ui): publish Cisco network-ops UI research and extend BN-030 backlog
+53	MERGED	docs/bn030-verified-skycmd-video-2026-11-22	a8871594c799e29395fe86870d711139c1215841	main	2026-11-22T07:59:11Z	4396ad4afdc3f1481e2d2f0187bab04ffcc15889	docs(ui): audit actual SkyCMD demo and add BN-030 faceplate/path/AI/mobile slices
+52	MERGED	docs/bn030-skycmd-primary-video-link-2026-11-22	4e2e8239a98f21e282188998aa5d79f6052df701	main	2026-11-22T05:15:29Z	636a712434f0b8b8d3a645ea162f2a038a5816fc	docs(ui): identify exact SkyCMD LinkedIn demo and tighten GPU impact evidence
+51	MERGED	research/bn030-evidence-first-network-ui-2026-11-22	7da426452f018578b7602aee477fb65fd79826d4	main	2026-11-22T05:09:26Z	120558b47bb1ba3b8629a06d9eb415137a18c810	docs(ui): BN-030 evidence-first network investigation UI across AI fabric, SP and campus
+50	MERGED	feat/m6fb-srlinux-acceptance	a20185e62c2f6348c39004f6285cd7c291d9f34b	main	2026-11-22T02:16:19Z	fadde5fd7fcfc4b3bcb593f6735ee84757e02582	test(gnmi): M6F-B real SR Linux Core-to-collector acceptance
+49	MERGED	feat/m6fb-gnmi-interop	ce9b2cb8f4fadda3d1ea4abc4bf7b10cee980d30	main	2026-11-22T00:30:54Z	4c29c61c28be800b60268abbfeab39b5efebcb93	fix(gnmi): M6F production YANG Library compatibility and lab harness correctness
+48	MERGED	feat/m6f-gnmi-interop	4c700f79a7bc577ac1b1ba0405978227a4a9ccad	main	2026-11-21T18:05:24Z	9a47a19314b501dd7ee35479e8e7dd03268f4e8a	test(gnmi): M6F multi-vendor YANG interoperability harness
+47	MERGED	feat/bn019-build-optimization	329f80b1723de5262b5c367536139a32a60c4a78	main	2026-11-21T18:05:20Z	b414bc1702a88c0576054357690eb5d83dc404a5	perf(build): BN-019 Rust test compilation and artifact retention optimization
+46	MERGED	feat/m6e-discovery-hardening	766ed5a881bc1dbfc8199ed7daf4a3e042df3acb	main	2026-11-21T15:26:16Z	7da53d5bb5b5792046a7966f29068477186f99d4	fix(yang): M6E discovery authority and admission hardening
+45	MERGED	docs/m6e-gate-evidence	403b7ed042d326b2d5811a13e8ae9d46f5569d4f	main	2026-11-21T11:02:12Z	a30191df21b80421125cf00ff693bbd59864a018	docs(m6e): record canonical gate results and build timings
+44	MERGED	feat/bn015-m6e-remote-yang-discovery	92c6c998221b53cc5165a845b8b16945aed5ee1f	main	2026-11-21T11:01:31Z	c1be72e92b0b6af33598f3efb6532e8fb40a4fef	feat(yang): M6E authenticated remote-collector discovery
+43	MERGED	feat/bn015-m6d-schema-workspace	488f2352541aea5dec9f65b45ffc4c93c5dbc7ef	main	2026-11-21T05:30:14Z	c8f7ee3d0052a9a55f035b87e38d6ec9c123dc14	feat(ui): M6D device-effective YANG browser and schema-bound collection workspace
+42	MERGED	feat/bn015-m6c2-schema-bound-acquisition	e016ca7b100c41ffd9f634ba48ed4d6d94492cdf	main	2026-11-20T21:16:35Z	183da0719c01b4f14aff49a7c1a072186faa386a	BN-015 M6C-2: schema-bound acquisition planning and execution authority
+41	MERGED	feat/bn015-m6c1-device-applicability	e596a206f6de66782434947c41d01d19a2d34d8b	main	2026-11-20T10:31:54Z	b591a7f12abb1a26068f7b41e38fa436e9ce0132	feat(yang): M6C-1 device-effective schema discovery and applicability
+40	MERGED	feat/bn015-effective-yang-catalogue	802459134a590a47f9bb245dbb0bfcbe24feae77	main	2026-11-20T07:50:17Z	e7cb22cccc69b049bf8f5da8ccd90806af81a685	feat(yang): M6A/M6B effective YANG model catalogue
+39	MERGED	docs/competitive-agentic-netops-intelligence	7ba2c3422bf82cd0a36dd5d9dead6e247fb6f960	main	2026-11-19T17:38:39Z	d3dd771ce5d78926a6e4d9d6de8c006f2a6c87c4	docs: competitive agentic NetOps research and native operational product gates
+38	MERGED	docs/brownfield-enterprise-coexistence	2e2ac5ae03a0fa174f804c62b63331c6a6ddd9ff	main	2026-11-19T16:43:19Z	ac2fe42a3556b2f0f539cf4326bf54cda1a03c26	docs: brownfield enterprise coexistence and federated network evidence
+37	MERGED	docs/agent-interoperability-governance-2026-11	df5151c39751aba59a55a111e7c695d725595bd9	main	2026-11-19T13:31:50Z	93a9cc683fe09ca72ba32b64ebdc9fe912c672a3	docs: October 2026 agent interoperability, data governance and autonomy gates
+36	MERGED	docs/ui-first-config-fleet-control	c69ddb2509be9963a85dca80e6c72d0b85c20429	main	2026-11-19T12:58:05Z	ac5a31ee0eed655baeb7fa219f8b9c463bd61f5a	docs: UI-first effective configuration and centrally managed collector fleet
+35	MERGED	docs/telemetry-persistence-lifecycle	f8ac888eaaa95ef7ef6146ab658f7561d5a3070a	main	2026-11-19T12:39:21Z	728926150c311f1e96c4dfe5a58cf3a3fa4a93d8	docs: telemetry persistence, retention and historical analytics lifecycle
+34	MERGED	docs/global-telemetry-transport-review	2b07b5a0980031ecbca7a450d7f6b585c5b07290	main	2026-11-19T11:51:17Z	aa10664043a34a5d9aba468c0a848db312d6a5ec	docs: global telemetry transport and conditional broker architecture
+33	MERGED	fix/remediation-trust-snapshot-ordering	84eaedd19f3278ed2f8fcd2cb0b10d10541bcd5e	main	2026-11-19T02:41:52Z	ff97d5882f233d8ddb5ac226f243d20f83dda348	fix(remediation): order + harden trust-state snapshot persistence
+32	MERGED	feat/bn015-gnmi-subscription-lifecycle	b4a0b0ec7356f3f053ef3bf8ba513e5ef822e176	main	2026-11-19T12:18:25Z	1313388a7c3f87f67d96395d69569b0e671a866b	BN-015 M5.2B: selective gNMI subscription lifecycle + truthful per-path coverage
+31	MERGED	feat/bn015-gnmi-assignment-lifecycle	f08ce4a489a423653414ee3a56cedb5e3f50634e	main	2026-11-17T12:24:36Z	3b0087e9537b05a79e44a85f829a223ed34a7bc9	BN-015 M5.2A: remote assignment & security lifecycle correctness
+30	MERGED	docs/readme-current-architecture-maturity	549efcef43b3fdf0abc1387e484b7104c6563864	main	2026-11-17T11:35:54Z	51fa043348285b6accd7752f3103d92ea248dd83	docs: rewrite README around verified capabilities and current architecture
+29	MERGED	feat/bn015-secure-gnmi-connectivity	0087a337650e9411537585d72916dfddf8994c82	main	2026-11-17T07:30:32Z	18fc7a0af6fd1ba2668f038bbbcb407cfad5c436	feat(bn015): secure gNMI connectivity — explicit TLS/mTLS/plaintext contract (M5.1)
+28	MERGED	docs/bn027-wireless-campus-intelligence	43b61f4c2186f51f8c3b974ea2e1f2bcf1aaa185	main	2026-11-17T07:30:27Z	74d7bd5a44971dbe845ecb68e91121e6c898b6d4	BN-027: wireless and campus access intelligence research
+27	MERGED	docs/bn026-sp-transport-assurance	f4a1dc6e27028b1bac4fee89b7e0150af6732b58	main	2026-11-17T07:11:59Z	8315c15cc425412d8269a29ee10a4de2222cd0ae	BN-026: service-provider transport assurance and observability research
+26	MERGED	docs/bn025-ai-fabric-observability	2091dc6ca2199f4df3135a2bd192598a8b1b0537	main	2026-11-17T06:50:01Z	3382a46c202e56f19291226a95d9425318654e3f	BN-025: AI fabric observability, optical reliability and agent evidence research
+25	MERGED	feat/bn015-selective-gnmi-contract	aee66f4e0413bf2ff32794972648514fe7baae6c	main	2026-11-17T06:03:15Z	fba050f5453ac3c7c4ad81840848dc23f6341f00	feat(bn015): selective gNMI acquisition contract — intent, plan identity, structured paths
+24	MERGED	feat/m3-syslog-availability	80c0655c0b08d1e907fb8f4bfa517f21d7f7cd3c	main	2026-11-16T19:38:42Z	1b7cb0d14f5e512b35fe7a01bde29e2d4130ac72	M3: bounded syslog TCP framing and connection lifecycle
+23	MERGED	feat/wp65a-template-dedup	7bd7932f4b9b91168b4807088942cf417a8189c1	main	2026-11-16T18:25:28Z	a8f550447aaaa28ca2923a98f17239bd3b34a118	WP6.5A: syslog embedding lifecycle correctness + corrected M2.5 measurements
+22	MERGED	docs/enterprise-evidence-architecture-review	614080e734bedfaef60b7ea35742248e618de7f2	main	2026-11-16T08:30:01Z	c2d6c56a97d865b11c2b65b4789bc85a2ec7ef31	docs(architecture): syslog assessment + connectivity/firewall design + resource-durability review
+21	MERGED	docs/enterprise-evidence-lifecycle-delta-2026-11-16	77d88b4b777de226f9082e107dee236e825dbe62	main	2026-11-16T08:02:08Z	8f41a331348dc90b22d2e8a1978c3844ea85d3b0	docs: enterprise evidence lifecycle and selective streaming telemetry onboarding
+20	MERGED	fix/bn019-build-lane-hardening	71109aa2ae529fa1dfffdb9622b4f3cf8c2d5d4b	main	2026-11-16T10:51:06Z	9a572a9a3fc3d759de0ad75da7c9663b4ece7e85	ci(bn019): fail-closed lbug-native verification + lane mode guard
+19	MERGED	chore/bn019-build-lane	af9197a6e2a309e872b31881cb70c7516923cf79	main	2026-11-16T06:38:50Z	506595bb7659cdc335faac2c934b21c876d57577	ci(bn019): trusted shared build lane + prebuilt lbug native reuse
+18	MERGED	docs/bn021g2-otlp-contract	1f8d23f52567906b70132df1f5d596180b1e3dc0	main	2026-11-16T06:13:51Z	6aa815ba5aa6797fd79308621c5d350698bbcf86	docs(bn021g-2): verified OTLP original-source implementation contract
+17	MERGED	feat/bn022-auth-storage	2b08851f615da307d63434e7b234c954ffe0409f	main	2026-11-20T07:06:49Z	9d08cc81319441e86e52919da76ef6a93ea809aa	feat(bn022): protected authentication storage with staged migration
+16	MERGED	fix/bn019-b6-fail-closed-ci	95cd0f8bb17b1da1b7c7b903ba0a5ef2543d21c2	main	2026-11-16T06:12:56Z	c5cfe62d8461633eb586fb00c1091e20c36620b7	fix(bn019-b6): establish fail-closed CI and reliable regression gates
+15	MERGED	fix/bn015-u1-netbox-inventory-onboarding	e4e833019a5d6f7d95d3b6169917839f6bf417a0	main	2026-11-13T17:54:08Z	e5373f0594633b63a1b0fc1ed89b9a727773202d	fix(bn015-u1): separate NetBox inventory registration from telemetry activation
+14	MERGED	fix/bn016-u1-bgp-session-identity	8d8cabc4fa6f0daef9ceed2deb8ea8ba155d3c07	main	2026-11-13T16:15:09Z	25ce360e86b79a5d7d0478297bcd9a9e5a833a90	fix(bn016-u1): prevent ambiguous and fabricated BGP graph relationships
+13	MERGED	fix/bn015-u2-preserve-site-hierarchy	11db72b0ec05452116aee0641eded7f24492ce38	main	2026-11-13T13:49:44Z	b7277caff0a46a02adc3a6f3bfee64fc3e33266e	fix(bn015-u2): preserve site hierarchy on device save
+12	MERGED	feat/bn021g-collector-trust-foundation	7974b89e40481ef1e7643182b31b3d62d7c6b70d	main	2026-11-13T11:36:34Z	743d38dcb2e3094ae7ed177f55b23737a317786b	feat(bn021g): establish authenticated collector identity and scoped ingest authorization
+11	MERGED	feat/bn021e-otlp-source-identity	5d6ccbe93be84e1dd19e062b67e78c2bb3aafb6b	main	2026-11-12T14:33:35Z	9b80cd4947e594cd0d159c7252b52adcb47ae6e2	feat(bn021e): isolate OTLP source identity and protect canonical application graph
+10	MERGED	feat/bn021e-snmp-source-identity	10f1b469a830c9018a2fc95115ed4112cd901e66	main	2026-11-11T18:08:43Z	c50f68874621e6ed456c950c585ee0c76f197299	feat(bn021e): isolate SNMP trap identities and protect canonical graph state
+9	MERGED	feat/bn021e-syslog-source-identity	f79c136f097b24326ab2561443c0ac620e90670f	main	2026-11-11T17:10:34Z	ed1a8a40dac1d97ec51fe02df8e36a97a4083a23	feat(bn021e): isolate syslog sender and reported-origin identities
+8	MERGED	feat/bn021e-sflow-exporter-identity	a473b158bd26e23d5e5f013c351c1b14e406d650	main	2026-11-11T15:41:43Z	16eaa4e7bcb66f7256fe80fbb6c59d79e5834041	BN-021e (slice 1): sFlow exporter-identity isolation
+7	MERGED	docs/bn019-build-acceleration-devin-20261111	f58a602ba59805fe99c6d7c1d2eecd2e68d2c527	main	2026-11-11T13:49:24Z	1942c321ff4defe97b90f43be4bdb20a5eb3b3db	docs(dev): speed up Devin feedback with measured Cargo strategy and BN-019 gates
+6	MERGED	docs/bn024-native-network-intelligence-20261111	d6780f50a1cca12fc8414bb9eb13a3483b579bb1	main	2026-11-11T11:49:12Z	f4243cd15da570fade44c69d67db18aefee151cd	docs(architecture): Rust-native multivendor network intelligence and BN-024 roadmap
+5	MERGED	feat/bn021d-flow-exporter-identity	10b8372f1e34dc5337dc98f06660d3347c617dc9	main	2026-11-11T14:51:47Z	eabd85afcbc2cc86ef855f9264f5ef6930358889	feat(bn021d): NetFlow v9/IPFIX identity isolation and template lifecycle

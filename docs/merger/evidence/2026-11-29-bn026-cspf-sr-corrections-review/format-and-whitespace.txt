@@ -1,0 +1,4 @@
+cargo fmt --check
+fmt_rc=0
+git diff --check
+diff_rc=0

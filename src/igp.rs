@@ -24,13 +24,14 @@ use std::{
 };
 
 pub const IGP_PARSER_ID: &str = "frr_igp_operational_normalizer";
-pub const IGP_PARSER_REVISION: &str = "2026-11-29.operational-ospfv3-te-sr-v6";
+pub const IGP_PARSER_REVISION: &str = "2026-11-30.operational-ospfv3-te-sr-v7";
 /// Retained evidence written by the immediately preceding semantic revision
 /// remains readable as historical evidence. It is not reinterpreted as though
 /// it had been produced by the current normalizer; topology derivation treats
 /// it as a legacy/qualification restriction.
 pub const IGP_PARSER_COMPATIBLE_REVISIONS: &[&str] = &[
     IGP_PARSER_REVISION,
+    "2026-11-29.operational-ospfv3-te-sr-v6",
     "2026-11-29.operational-ospfv3-te-sr-v5",
     "2026-11-29.operational-ospfv3-v4",
     "2026-11-29.review-corrected-v3",
@@ -61,6 +62,150 @@ pub const MAX_TYPED_EVIDENCE_STRING_BYTES: usize = 256;
 pub const MAX_TYPED_EVIDENCE_ITEMS_PER_FIELD: usize = 32;
 pub const MAX_EXTENDED_ADMINISTRATIVE_GROUP_WORDS: usize = 64;
 pub const MAX_MPLS_LABEL: u64 = 1_048_575;
+/// MPLS labels 0..=15 are reserved. They can be represented in the 20-bit
+/// label field but are not valid dynamic SRGB/SRLB allocation bases.
+pub const MIN_UNRESERVED_MPLS_LABEL: u64 = 16;
+pub const SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE: &str =
+    "positive_population_completely_retained";
+pub const SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL: &str = "positive_population_partially_retained";
+pub const SR_ALGORITHM_POPULATION_NO_VALID_ENTRIES: &str =
+    "rendered_population_no_valid_entries_retained";
+pub const SR_ALGORITHM_POPULATION_EMPTY_RENDERED: &str =
+    "rendered_empty_population_advertisement_absence_unproven";
+pub const SR_ALGORITHM_POPULATION_MALFORMED: &str = "rendered_population_malformed";
+pub const SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN: &str =
+    "renderer_omitted_population_availability_unknown";
+pub const SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT: &str = "advertisement_positively_absent";
+pub const SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE: &str =
+    "first_advertised_range_positively_established";
+pub const SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN: &str =
+    "first_valid_range_retained_prior_malformed_or_additional_ranges_unknown";
+
+/// Exact interpretation of the additive string-valued SR algorithm coverage
+/// metadata. Unknown, missing, malformed and unrecognized states deliberately
+/// share no positive semantic authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SrAlgorithmPopulationCoverageInterpretation {
+    PositiveComplete,
+    PositivePartial,
+    NoValidEntriesRetained,
+    EmptyRenderedAbsenceUnproven,
+    Malformed,
+    RendererOmittedUnknown,
+    PositivelyAbsent,
+    UnknownOrUnrecognized,
+}
+
+impl SrAlgorithmPopulationCoverageInterpretation {
+    pub fn recognized(self) -> bool {
+        self != Self::UnknownOrUnrecognized
+    }
+
+    pub fn positive_absence(self) -> bool {
+        self == Self::PositivelyAbsent
+    }
+
+    pub fn positive_complete(self) -> bool {
+        self == Self::PositiveComplete
+    }
+
+    /// Whether this recognized state is consistent only with an empty retained
+    /// algorithm vector. Positive absence is included here; it is a positive
+    /// statement about the protocol advertisement, not about hidden renderer
+    /// output.
+    pub fn requires_empty_population(self) -> bool {
+        matches!(
+            self,
+            Self::NoValidEntriesRetained
+                | Self::EmptyRenderedAbsenceUnproven
+                | Self::Malformed
+                | Self::RendererOmittedUnknown
+                | Self::PositivelyAbsent
+        )
+    }
+
+    /// Whether this recognized state requires at least one valid retained
+    /// algorithm. Completeness over an empty vector is contradictory rather
+    /// than evidence of algorithm-zero defaulting.
+    pub fn requires_nonempty_population(self) -> bool {
+        matches!(self, Self::PositiveComplete | Self::PositivePartial)
+    }
+}
+
+pub fn interpret_sr_algorithm_population_coverage(
+    coverage: Option<&str>,
+) -> SrAlgorithmPopulationCoverageInterpretation {
+    match coverage {
+        Some(SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE) => {
+            SrAlgorithmPopulationCoverageInterpretation::PositiveComplete
+        }
+        Some(SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL) => {
+            SrAlgorithmPopulationCoverageInterpretation::PositivePartial
+        }
+        Some(SR_ALGORITHM_POPULATION_NO_VALID_ENTRIES) => {
+            SrAlgorithmPopulationCoverageInterpretation::NoValidEntriesRetained
+        }
+        Some(SR_ALGORITHM_POPULATION_EMPTY_RENDERED) => {
+            SrAlgorithmPopulationCoverageInterpretation::EmptyRenderedAbsenceUnproven
+        }
+        Some(SR_ALGORITHM_POPULATION_MALFORMED) => {
+            SrAlgorithmPopulationCoverageInterpretation::Malformed
+        }
+        Some(SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN) => {
+            SrAlgorithmPopulationCoverageInterpretation::RendererOmittedUnknown
+        }
+        Some(SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT) => {
+            SrAlgorithmPopulationCoverageInterpretation::PositivelyAbsent
+        }
+        Some(_) | None => SrAlgorithmPopulationCoverageInterpretation::UnknownOrUnrecognized,
+    }
+}
+
+/// Exact interpretation of retained SRGB/SRLB range-population coverage. The
+/// current pinned FRR source can positively establish first-range ordering in
+/// controlled evidence, but it does not establish that the retained range is
+/// the complete advertised range population.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SrBlockPopulationCoverageInterpretation {
+    FirstAdvertisedRangePositiveOrderingOnly,
+    SingleRetainedOrderingUnknown,
+    UnknownOrUnrecognized,
+}
+
+impl SrBlockPopulationCoverageInterpretation {
+    pub fn recognized(self) -> bool {
+        self != Self::UnknownOrUnrecognized
+    }
+
+    pub fn first_advertised_range_positively_established(self) -> bool {
+        self == Self::FirstAdvertisedRangePositiveOrderingOnly
+    }
+
+    /// No currently admitted source contract positively establishes complete
+    /// SRGB/SRLB range population coverage. First-range ordering is ordering
+    /// evidence only; it is not proof that no additional ranges exist.
+    pub fn population_completeness_positively_established(self) -> bool {
+        false
+    }
+
+    pub fn additional_ranges_unknown(self) -> bool {
+        !self.population_completeness_positively_established()
+    }
+}
+
+pub fn interpret_sr_block_population_coverage(
+    coverage: Option<&str>,
+) -> SrBlockPopulationCoverageInterpretation {
+    match coverage {
+        Some(SR_BLOCK_POPULATION_FIRST_ADVERTISED_POSITIVE) => {
+            SrBlockPopulationCoverageInterpretation::FirstAdvertisedRangePositiveOrderingOnly
+        }
+        Some(SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN) => {
+            SrBlockPopulationCoverageInterpretation::SingleRetainedOrderingUnknown
+        }
+        Some(_) | None => SrBlockPopulationCoverageInterpretation::UnknownOrUnrecognized,
+    }
+}
 pub const MAX_VRF_CONTEXTS: usize = 256;
 pub const MAX_AREA_CONTEXTS: usize = 512;
 pub const IGP_EVIDENCE_BOUNDARY: &str =
@@ -560,6 +705,11 @@ pub struct IgpSegmentRoutingEvidence {
     pub srlb: Option<SrBlockEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub algorithms: Vec<SrAlgorithmEvidence>,
+    /// Coverage of the protocol algorithm advertisement population. Missing
+    /// legacy metadata is unknown; it is never interpreted as positive absence
+    /// of the SR-Algorithm advertisement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm_population_coverage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_msd: Option<u64>,
     /// The pinned FRR rendering exposes one node MSD value but does not type it
@@ -2057,7 +2207,11 @@ fn parse_sr_block(
     key: &str,
     diagnostics: &mut Vec<String>,
 ) -> Option<SrBlockEvidence> {
-    let block = obj(record, key)?;
+    let block_value = record.get(key)?;
+    let Some(block) = block_value.as_object() else {
+        push_diag(diagnostics, format!("isis {key} range is malformed"));
+        return None;
+    };
     let base = block.get("globalBlockBase").and_then(Value::as_u64);
     let range = block.get("globalBlockRange").and_then(Value::as_u64);
     let (Some(base), Some(range)) = (base, range) else {
@@ -2067,13 +2221,24 @@ fn parse_sr_block(
     let end_inclusive = base
         .checked_add(range)
         .and_then(|end_exclusive| end_exclusive.checked_sub(1));
-    if range == 0
-        || end_inclusive.is_none()
-        || end_inclusive.is_some_and(|end| end > MAX_MPLS_LABEL)
-    {
+    if range == 0 || end_inclusive.is_none() {
+        push_diag(
+            diagnostics,
+            format!("isis {key} range is zero-length or overflows"),
+        );
+        return None;
+    }
+    if end_inclusive.is_some_and(|end| end > MAX_MPLS_LABEL) {
         push_diag(
             diagnostics,
             format!("isis {key} range overflows or exceeds the MPLS label space"),
+        );
+        return None;
+    }
+    if base < MIN_UNRESERVED_MPLS_LABEL {
+        push_diag(
+            diagnostics,
+            format!("isis {key} base uses a reserved MPLS label allocation"),
         );
         return None;
     }
@@ -2099,11 +2264,16 @@ fn parse_node_segment_routing(
         block.ipv4_capable = None;
         block.ipv6_capable = None;
     }
-    let algorithms = obj(record, "segmentRoutingAlgorithm")
-        .map(|algorithms| {
+    let (algorithms, algorithm_population_coverage) = match record.get("segmentRoutingAlgorithm") {
+        None => (
+            Vec::new(),
+            Some(SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN.into()),
+        ),
+        Some(Value::Object(rendered_algorithms)) => {
             let mut omitted = 0usize;
+            let mut malformed = 0usize;
             let mut values: Vec<SrAlgorithmEvidence> = Vec::new();
-            for (algorithm, label) in algorithms {
+            for (algorithm, label) in rendered_algorithms {
                 if values.len() >= MAX_TYPED_SR_ALGORITHMS_PER_NODE {
                     omitted += 1;
                     continue;
@@ -2115,24 +2285,49 @@ fn parse_node_segment_routing(
                         source_label: label.to_owned(),
                     }),
                     _ => {
-                        omitted += 1;
+                        malformed += 1;
                     }
                 }
             }
-            if omitted > 0 {
-                *omissions = omissions.saturating_add(omitted);
+            if omitted > 0 || malformed > 0 {
+                *omissions = omissions.saturating_add(omitted + malformed);
                 push_diag(
                     diagnostics,
-                    "isis SR algorithm population exceeded the per-node retention bound",
+                    "isis SR algorithm population was malformed or exceeded the per-node retention bound",
                 );
             }
             values.sort_by_key(|algorithm| algorithm.algorithm);
             values.dedup_by_key(|algorithm| algorithm.algorithm);
-            values
-        })
-        .unwrap_or_default();
+            let coverage = if values.is_empty() {
+                if rendered_algorithms.is_empty() {
+                    SR_ALGORITHM_POPULATION_EMPTY_RENDERED
+                } else {
+                    SR_ALGORITHM_POPULATION_NO_VALID_ENTRIES
+                }
+            } else if omitted > 0 || malformed > 0 || values.len() != rendered_algorithms.len() {
+                SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL
+            } else {
+                SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE
+            };
+            (values, Some(coverage.into()))
+        }
+        Some(_) => {
+            *omissions = omissions.saturating_add(1);
+            push_diag(
+                diagnostics,
+                "isis SR algorithm population is not a JSON object",
+            );
+            (Vec::new(), Some(SR_ALGORITHM_POPULATION_MALFORMED.into()))
+        }
+    };
     let node_msd = u64_field(record, "msd");
-    if srgb.is_none() && srlb.is_none() && algorithms.is_empty() && node_msd.is_none() {
+    let algorithm_object_present = record.get("segmentRoutingAlgorithm").is_some();
+    if srgb.is_none()
+        && srlb.is_none()
+        && algorithms.is_empty()
+        && node_msd.is_none()
+        && !algorithm_object_present
+    {
         return None;
     }
     Some(IgpSegmentRoutingEvidence {
@@ -2142,13 +2337,14 @@ fn parse_node_segment_routing(
         capability_advertised: Some(true),
         srgb_population_coverage: srgb
             .as_ref()
-            .map(|_| "single_rendered_range_additional_ranges_unknown".into()),
+            .map(|_| SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN.into()),
         srlb_population_coverage: srlb
             .as_ref()
-            .map(|_| "single_rendered_range_additional_ranges_unknown".into()),
+            .map(|_| SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN.into()),
         srgb,
         srlb,
         algorithms,
+        algorithm_population_coverage,
         node_msd,
         node_msd_type: node_msd.map(|_| "source_untyped_maximum_sid_depth".into()),
         ..Default::default()
@@ -5733,6 +5929,127 @@ mod tests {
         context.artifact_identity = Some("synthetic-fixture-v1".into());
         context.acquired_at_ns = Some(1_700_000_000_000_000_000);
         context
+    }
+
+    fn isis_lsdb_with_node_sr_fields(fields: serde_json::Map<String, Value>) -> String {
+        let mut record = serde_json::json!({
+            "lsp": {"id":"0000.0000.0002.00-00"},
+            "seqNumber":"0x1",
+            "chksum":"0xaaaa",
+            "holdtime":1000,
+            "extIpReach":[{
+                "mtId":"Extended",
+                "ipReach":"192.0.2.2/32",
+                "ipReachMetric":10,
+                "subtlvs":{"sr":[{"index":2,"alg":0,"flags":{"node":true,"value":false,"local":false}}]}
+            }]
+        });
+        let object = record.as_object_mut().expect("record object");
+        for (key, value) in fields {
+            object.insert(key, value);
+        }
+        serde_json::json!({
+            "areas": [{
+                "area": {"name":"core"},
+                "levels": [{"id": 2, "lsps": [record]}]
+            }]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn regression_isis_sr_algorithm_renderer_omission_and_malformed_population_are_not_positive_absence()
+     {
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "segmentRoutingGb".into(),
+            serde_json::json!({"ipv4":true,"globalBlockBase":16000,"globalBlockRange":1000}),
+        );
+        let input = isis_lsdb_with_node_sr_fields(fields);
+        let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+        assert_eq!(
+            parsed.entries[0].provenance.parser_revision, IGP_PARSER_REVISION,
+            "newly normalized evidence carries the current parser revision"
+        );
+        let sr = parsed.entries[0]
+            .segment_routing
+            .as_ref()
+            .expect("SRGB evidence");
+        assert!(sr.algorithms.is_empty());
+        assert_eq!(
+            sr.algorithm_population_coverage.as_deref(),
+            Some(SR_ALGORITHM_POPULATION_RENDERER_OMITTED_UNKNOWN),
+            "pinned FRR omits the object when algorithm slot zero is unset; omission is not proof of protocol advertisement absence"
+        );
+
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "segmentRoutingAlgorithm".into(),
+            serde_json::json!("malformed"),
+        );
+        let input = isis_lsdb_with_node_sr_fields(fields);
+        let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+        let sr = parsed.entries[0]
+            .segment_routing
+            .as_ref()
+            .expect("malformed rendered algorithm evidence remains explicit");
+        assert!(sr.algorithms.is_empty());
+        assert_eq!(
+            sr.algorithm_population_coverage.as_deref(),
+            Some(SR_ALGORITHM_POPULATION_MALFORMED)
+        );
+
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "segmentRoutingAlgorithm".into(),
+            serde_json::json!({"0":"SPF","300":"unknown-algorithm"}),
+        );
+        let input = isis_lsdb_with_node_sr_fields(fields);
+        let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+        let sr = parsed.entries[0]
+            .segment_routing
+            .as_ref()
+            .expect("partially retained algorithm evidence");
+        assert_eq!(sr.algorithms.len(), 1);
+        assert_eq!(sr.algorithms[0].algorithm, 0);
+        assert_eq!(
+            sr.algorithm_population_coverage.as_deref(),
+            Some(SR_ALGORITHM_POPULATION_POSITIVE_PARTIAL)
+        );
+    }
+
+    #[test]
+    fn regression_isis_sr_block_allocation_validity_is_distinct_from_label_field_encoding() {
+        for (base, range, expected_diagnostic) in [
+            (0u64, 10u64, "reserved MPLS label allocation"),
+            (15, 10, "reserved MPLS label allocation"),
+            (16_000, 0, "zero-length or overflows"),
+        ] {
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "segmentRoutingGb".into(),
+                serde_json::json!({"ipv4":true,"globalBlockBase":base,"globalBlockRange":range}),
+            );
+            fields.insert(
+                "segmentRoutingAlgorithm".into(),
+                serde_json::json!({"0":"SPF"}),
+            );
+            let input = isis_lsdb_with_node_sr_fields(fields);
+            let parsed = parse_frr_isis_lsdb(&context(FRR_ISIS_LSDB_COMMAND), &input).unwrap();
+            let sr = parsed.entries[0]
+                .segment_routing
+                .as_ref()
+                .expect("algorithm evidence remains even when SRGB is invalid");
+            assert!(sr.srgb.is_none());
+            assert!(
+                parsed
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.contains(expected_diagnostic)),
+                "expected diagnostic {expected_diagnostic:?} in {:?}",
+                parsed.diagnostics
+            );
+        }
     }
 
     #[test]

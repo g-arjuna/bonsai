@@ -437,16 +437,77 @@ fn refresh_retained_lifecycle(snapshot: &mut StoredIgpFamilySnapshot) {
         };
 }
 
-fn validate_sr_block(block: &crate::igp::SrBlockEvidence) -> Result<()> {
+fn validate_sr_block(block: &crate::igp::SrBlockEvidence, parser_revision: &str) -> Result<()> {
     let end = block
         .base
         .checked_add(block.range)
         .and_then(|end_exclusive| end_exclusive.checked_sub(1));
-    if block.range == 0
-        || end != block.end_inclusive
-        || end.is_none_or(|end| end > crate::igp::MAX_MPLS_LABEL)
+    if block.range == 0 || end != block.end_inclusive {
+        bail!("IGP SR block range/end identity is malformed or inconsistent")
+    }
+    if end.is_none_or(|end| end > crate::igp::MAX_MPLS_LABEL) {
+        bail!("IGP SR block range exceeds the MPLS label-field encoding space")
+    }
+    // Reserved-allocation rejection was introduced by the current semantic
+    // revision. A structurally consistent historical block remains readable as
+    // legacy evidence; topology derivation marks the revision legacy and SR
+    // resolution independently refuses reserved allocation bases.
+    if parser_revision == crate::igp::IGP_PARSER_REVISION
+        && block.base < crate::igp::MIN_UNRESERVED_MPLS_LABEL
     {
-        bail!("IGP SR block range/end identity is malformed or outside the MPLS label space")
+        bail!("IGP SR block base uses a reserved MPLS label allocation")
+    }
+    Ok(())
+}
+
+fn validate_sr_population_coverage_consistency(
+    segment_routing: &crate::igp::IgpSegmentRoutingEvidence,
+    parser_revision: &str,
+) -> Result<()> {
+    let current_revision = parser_revision == crate::igp::IGP_PARSER_REVISION;
+    let algorithm_coverage = crate::igp::interpret_sr_algorithm_population_coverage(
+        segment_routing.algorithm_population_coverage.as_deref(),
+    );
+    if segment_routing.algorithm_population_coverage.is_some()
+        && !algorithm_coverage.recognized()
+        && current_revision
+    {
+        bail!("current IGP SR algorithm population coverage state is unsupported")
+    }
+    if (algorithm_coverage.requires_empty_population() && !segment_routing.algorithms.is_empty())
+        || (algorithm_coverage.requires_nonempty_population()
+            && segment_routing.algorithms.is_empty())
+    {
+        bail!("IGP SR algorithm population coverage contradicts the retained algorithm population")
+    }
+    let mut algorithms = std::collections::BTreeSet::new();
+    for algorithm in &segment_routing.algorithms {
+        if !algorithms.insert(algorithm.algorithm) {
+            bail!("IGP SR algorithm population contains duplicate algorithm identities")
+        }
+    }
+    for (coverage, block, block_name) in [
+        (
+            &segment_routing.srgb_population_coverage,
+            &segment_routing.srgb,
+            "SRGB",
+        ),
+        (
+            &segment_routing.srlb_population_coverage,
+            &segment_routing.srlb,
+            "SRLB",
+        ),
+    ] {
+        let Some(coverage) = coverage else {
+            continue;
+        };
+        let interpretation = crate::igp::interpret_sr_block_population_coverage(Some(coverage));
+        if !interpretation.recognized() && current_revision {
+            bail!("current IGP {block_name} population coverage state is unsupported")
+        }
+        if interpretation.recognized() && block.is_none() {
+            bail!("IGP {block_name} population coverage exists without a retained block")
+        }
     }
     Ok(())
 }
@@ -474,13 +535,26 @@ fn validate_segment_routing(
         "2026-11-29.operational-ospfv3-te-sr-v5" | "2026-11-29.operational-ospfv3-v4"
     );
     if let Some(block) = &segment_routing.srgb {
-        validate_sr_block(block)?;
+        validate_sr_block(block, parser_revision)?;
     }
     if let Some(block) = &segment_routing.srlb {
-        validate_sr_block(block)?;
+        validate_sr_block(block, parser_revision)?;
     }
+    validate_sr_population_coverage_consistency(segment_routing, parser_revision)?;
     if segment_routing.algorithms.len() > crate::igp::MAX_TYPED_SR_ALGORITHMS_PER_NODE {
         bail!("IGP SR algorithm population exceeds typed retention boundary")
+    }
+    for coverage in [
+        &segment_routing.algorithm_population_coverage,
+        &segment_routing.srgb_population_coverage,
+        &segment_routing.srlb_population_coverage,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if coverage.len() > 256 || coverage.chars().any(|c| c.is_control()) {
+            bail!("IGP SR population coverage metadata is malformed")
+        }
     }
     for algorithm in &segment_routing.algorithms {
         if algorithm.source_label.len() > 128
@@ -1832,6 +1906,86 @@ mod tests {
             validate_segment_routing(&segment_routing, "2026-11-29.operational-ospfv3-te-sr-v5")
                 .is_err(),
             "legacy unscoped index evidence cannot become resolution-eligible"
+        );
+    }
+
+    #[test]
+    fn sr_population_coverage_consistency_is_fail_closed_without_positive_legacy_promotion() {
+        let algorithm = crate::igp::SrAlgorithmEvidence {
+            algorithm: 0,
+            source_label: "SPF".into(),
+        };
+        let mut segment_routing = crate::igp::IgpSegmentRoutingEvidence {
+            evidence_boundary: "test".into(),
+            algorithms: vec![algorithm],
+            algorithm_population_coverage: Some(
+                crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE.into(),
+            ),
+            ..Default::default()
+        };
+        assert!(
+            validate_segment_routing(&segment_routing, crate::igp::IGP_PARSER_REVISION).is_ok(),
+            "consistent current positive-complete coverage remains valid"
+        );
+
+        segment_routing.algorithm_population_coverage =
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVELY_ABSENT.into());
+        for revision in [
+            crate::igp::IGP_PARSER_REVISION,
+            "2026-11-29.operational-ospfv3-te-sr-v6",
+        ] {
+            assert!(
+                validate_segment_routing(&segment_routing, revision).is_err(),
+                "positive absence cannot coexist with populated algorithms at {revision}"
+            );
+        }
+
+        segment_routing.algorithms.clear();
+        segment_routing.algorithm_population_coverage =
+            Some(crate::igp::SR_ALGORITHM_POPULATION_POSITIVE_COMPLETE.into());
+        assert!(
+            validate_segment_routing(&segment_routing, crate::igp::IGP_PARSER_REVISION).is_err(),
+            "positive completeness requires a nonempty valid retained population"
+        );
+
+        segment_routing.algorithm_population_coverage =
+            Some("unrecognized_future_or_legacy_coverage".into());
+        assert!(
+            validate_segment_routing(&segment_routing, crate::igp::IGP_PARSER_REVISION).is_err(),
+            "current-revision evidence cannot carry unsupported coverage authority"
+        );
+        assert!(
+            validate_segment_routing(&segment_routing, "2026-11-29.operational-ospfv3-te-sr-v6")
+                .is_ok(),
+            "unrecognized legacy metadata remains readable but has no positive authority"
+        );
+    }
+
+    #[test]
+    fn historical_v6_reserved_srgb_block_is_readable_but_current_revision_rejects_it() {
+        let reserved_block = crate::igp::SrBlockEvidence {
+            base: 8,
+            range: 8,
+            end_inclusive: Some(15),
+            ipv4_capable: Some(true),
+            ipv6_capable: Some(false),
+        };
+        let segment_routing = crate::igp::IgpSegmentRoutingEvidence {
+            evidence_boundary: "test".into(),
+            srgb: Some(reserved_block),
+            srgb_population_coverage: Some(
+                crate::igp::SR_BLOCK_POPULATION_SINGLE_RETAINED_ORDERING_UNKNOWN.into(),
+            ),
+            ..Default::default()
+        };
+        assert!(
+            validate_segment_routing(&segment_routing, "2026-11-29.operational-ospfv3-te-sr-v6")
+                .is_ok(),
+            "structurally consistent v6 evidence remains readable as legacy evidence"
+        );
+        assert!(
+            validate_segment_routing(&segment_routing, crate::igp::IGP_PARSER_REVISION).is_err(),
+            "new current-revision normalization must reject reserved allocation bases"
         );
     }
 }

@@ -1,0 +1,81 @@
+## worktrees
+worktree /home/arjuna/Desktop/bonsai
+HEAD 19d85b23081229c76010e7529851aabfd4da87c6
+branch refs/heads/feat/bn022-auth-storage
+
+worktree /home/arjuna/Desktop/bonsai-bgp-lldp-integration
+HEAD 363ce746b35beaeb6117793b5aee0a81afc17365
+branch refs/heads/integration/bgp-lldp-corrected
+
+worktree /home/arjuna/Desktop/bonsai-bn024-03
+HEAD b7ad6c5f787f570529e71e1f8d4169b74cbcc9be
+branch refs/heads/feat/bn024-frr-structured-interfaces
+
+worktree /home/arjuna/Desktop/bonsai-bn024-04
+HEAD be277f97be8500d43fa724e0352d207ea26746ff
+branch refs/heads/feat/bn025-xrd-native-interfaces
+
+worktree /home/arjuna/Desktop/bonsai-canonical-c3d7217
+HEAD c3d72178be1196cf4f47c6cc6c7914985017dd55
+detached
+
+worktree /home/arjuna/Desktop/bonsai-igp-lsdb
+HEAD 102723b88ef679409368015bb80d5e7996107c58
+branch refs/heads/feat/bn026-igp-lsdb
+
+worktree /home/arjuna/Desktop/bonsai-igp-modern
+HEAD e29d381620602564f3ff60c6648b09ed8ef785ec
+branch refs/heads/feat/bn026-cspf-sr-resolution
+
+worktree /home/arjuna/Desktop/bonsai-igp-operational
+HEAD c37daab6e8e9a8d5e684361cbf03fd98d460062e
+branch refs/heads/feat/bn027-igp-operational-topology
+
+worktree /home/arjuna/Desktop/bonsai-igp-spf
+HEAD 7304608d6a7b2c04dc0626edbef29baaa5e6f477
+branch refs/heads/feat/bn026-igp-spf-ipv6
+
+worktree /home/arjuna/Desktop/bonsai-lldp-ops
+HEAD fc2ad9a9dc11f1b65b9ce19f093c5d8e7951e677
+branch refs/heads/feat/lldp-operational-integration
+
+worktree /home/arjuna/Desktop/bonsai-native-bgp
+HEAD 0a6b92a4016a9f264c02669e9c2a7c7568b5430d
+branch refs/heads/feat/native-route-query
+
+worktree /home/arjuna/Desktop/bonsai-netintel
+HEAD 829d2f8cb59ceece56fde4e9b037bb15fe98e597
+branch refs/heads/feat/bn024-lldp-adjacency
+
+worktree /home/arjuna/Desktop/bonsai-netintel-arpnd
+HEAD 9285de0525741d5d2733837e60902ab8c2655bcf
+branch refs/heads/feat/bn024-arpnd-mac
+
+worktree /home/arjuna/Desktop/bonsai-netintel-l2slice
+HEAD 5c229e15e83834089a37eca1c5cab5f79fc6fb1e
+branch refs/heads/feat/bn024-l2-vertical
+
+worktree /home/arjuna/Desktop/bonsai-netintel-vlan
+HEAD 07d856ce933ab3d050cbad6e3d0fe3c470c63609
+branch refs/heads/feat/bn024-vlan-bridge
+
+## local branches
++ feat/bn022-auth-storage              19d85b2 (/home/arjuna/Desktop/bonsai) Merge remote-tracking branch 'origin/main' into feat/bn022-auth-storage
+  feat/bn024-04-native-acquisition     dd3b70d [origin/feat/bn024-04-native-acquisition] test(bn024-04): cover stale acquisition outcome ordering
++ feat/bn024-arpnd-mac                 9285de0 (/home/arjuna/Desktop/bonsai-netintel-arpnd) [origin/feat/bn024-arpnd-mac] docs(bn024): retain final canonical ARPND/MAC gate evidence
++ feat/bn024-frr-structured-interfaces b7ad6c5 (/home/arjuna/Desktop/bonsai-bn024-03) [origin/feat/bn024-frr-structured-interfaces: gone] feat(bn024): standalone FRR structured interface JSON normalizer (BN-024-05 slice)
++ feat/bn024-l2-vertical               5c229e1 (/home/arjuna/Desktop/bonsai-netintel-l2slice) [origin/feat/bn024-l2-vertical] docs(bn024): retain final PR95 validation evidence
++ feat/bn024-lldp-adjacency            829d2f8 (/home/arjuna/Desktop/bonsai-netintel) [origin/feat/bn024-lldp-adjacency] docs(bn024): retain canonical LLDP gate evidence
++ feat/bn024-vlan-bridge               07d856c (/home/arjuna/Desktop/bonsai-netintel-vlan) [origin/feat/bn024-vlan-bridge] Record BN-024 VLAN canonical validation evidence
++ feat/bn025-xrd-native-interfaces     be277f9 (/home/arjuna/Desktop/bonsai-bn024-04) [origin/feat/bn025-xrd-native-interfaces] fix(xrd): close OpenConfig evidence validation gaps
+* feat/bn026-cspf-sr-resolution        e29d381 [origin/feat/bn026-cspf-sr-resolution] docs(bn026): normalize validation evidence whitespace
++ feat/bn026-igp-lsdb                  102723b (/home/arjuna/Desktop/bonsai-igp-lsdb) [origin/feat/bn026-igp-lsdb] docs(merger): publish BN-026 canonical validation evidence
+  feat/bn026-igp-modern-extensions     a9eb5c7 [origin/feat/bn026-igp-modern-extensions] docs(bn026): add modern IGP validation logs
++ feat/bn026-igp-spf-ipv6              7304608 (/home/arjuna/Desktop/bonsai-igp-spf) [origin/feat/bn026-igp-spf-ipv6] docs(bn026): publish canonical SPF validation evidence
++ feat/bn027-igp-operational-topology  c37daab (/home/arjuna/Desktop/bonsai-igp-operational) [origin/feat/bn027-igp-operational-topology] docs(bn027): publish operational IGP canonical validation evidence
++ feat/lldp-operational-integration    fc2ad9a (/home/arjuna/Desktop/bonsai-lldp-ops) [origin/feat/lldp-operational-integration: gone] fix(bn024): correct borrowed temporary in operational LLDP unit test
+  feat/native-bgp-afi-safi             57ceccb [origin/feat/native-bgp-afi-safi: gone] feat(bn006): initial native route parser and bounded recursive resolver
++ feat/native-route-query              0a6b92a (/home/arjuna/Desktop/bonsai-native-bgp) [origin/feat/native-route-query: gone] feat(bn006): authorized native route lookup query with bounded recursive resolution
+  feat/network-intelligence-wave       47b259a [origin/feat/network-intelligence-wave] docs(bn024): record final PR91 gate evidence
++ integration/bgp-lldp-corrected       363ce74 (/home/arjuna/Desktop/bonsai-bgp-lldp-integration) [origin/integration/bgp-lldp-corrected: gone] docs(merger): publish corrected integration canonical evidence
+  main                                 f24422e [origin/main: behind 108] Merge pull request #84 from g-arjuna/docs/bn024-status-update

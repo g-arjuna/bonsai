@@ -1,0 +1,88 @@
+## /home/arjuna/Desktop/bonsai
+ M BONSAI_BACKLOG.md
+?? docs/architecture/CONNECTIVITY_INVESTIGATOR_AND_FIREWALL_INTEGRATION_2026-11-16.md
+?? docs/architecture/RESOURCE_DURABILITY_ARCHIVE_SIZING_REVIEW_2026-11-16.md
+?? docs/architecture/SYSLOG_ASSESSMENT_2026-11-16.md
+?? docs/merger/evidence/2026-11-09-bn009-soak-full/soak-metrics.recovered-rows.txt
+?? docs/merger/evidence/2026-11-14-wp65a-template-dedup/
+?? docs/merger/evidence/wp65a-e2e-report.json
+?? docs/merger/evidence/wp65a-meas-v2-docker-smoke-1794849533.identity.json
+?? docs/merger/evidence/wp65a-meas-v2-docker-smoke-1794849533.report.json
+?? docs/merger/evidence/wp65a-meas-v2-docker-smoke-tcp-1794851194.identity.json
+?? docs/merger/evidence/wp65a-meas-v2-docker-smoke-tcp-1794851194.report.json
+?? docs/merger/evidence/wp65a-meas-v2-r100k-rep-drain500-1794843713.identity.json
+?? docs/merger/evidence/wp65a-meas-v2-r100k-rep-drain500-1794843713.json
+?? docs/merger/evidence/wp65a-meas-v2-r100k-rep-ingest500-1794843478.identity.json
+?? docs/merger/evidence/wp65a-meas-v2-r100k-rep-ingest500-1794843478.json
+?? docs/merger/evidence/wp65a-meas-v2-r10k-rep-conc-1794843019.identity.json
+?? docs/merger/evidence/wp65a-meas-v2-r10k-rep-conc-1794843019.json
+?? docs/merger/evidence/wp65a-meas-v2-r10k-var-drain-1794843244.identity.json
+?? docs/merger/evidence/wp65a-meas-v2-r10k-var-drain-1794843244.json
+?? docs/merger/evidence/wp65a-measurements-100k-off.json
+?? docs/merger/evidence/wp65a-measurements-100k-on.json
+?? docs/merger/evidence/wp65a-measurements-10k-off.json
+?? docs/merger/evidence/wp65a-measurements-10k-on.json
+?? docs/merger/evidence/wp65a-storage-post-shutdown-sizes.md
+?? docs/merger/execution/
+?? docs/merger/review-package/BN022_WP29_RISK_ACCEPTANCE_2026-11-20.md
+?? docs/merger/review-package/README.bn022-status-banner.patch
+?? docs/merger/review-package/WP2_9_REVIEW_HANDOFF_2026-11-20.md
+?? python/bonsai_ml/dedup_benchmark.py
+?? python/bonsai_ml/message_templates.py
+?? python/tests/test_message_templates.py
+?? scripts/ci/build-lane-guard.sh
+?? scripts/ci/build-lane.sh
+?? scripts/ci/build_lane_selftest.sh
+?? scripts/ci/lbug-native-prepare.sh
+?? scripts/e2e_wp65a_embedding.py
+?? scripts/wp65a-meas-run-v2.sh
+?? scripts/wp65a_measurements.py
+?? scripts/wp65a_measurements_v2.py
+?? tests/m3_syslog_tcp_availability.rs
+?? tests/wp65a_embedding_lifecycle.rs
+## /home/arjuna/Desktop/bonsai-bgp-lldp-integration
+ M docs/merger/evidence/2026-10-11/a11-a12-scenario-benchmark-report.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+ M docs/merger/evidence/2026-10-13-bn004/bn004-investigator-benchmark-report.json
+?? .verification/
+## /home/arjuna/Desktop/bonsai-bn024-03
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+## /home/arjuna/Desktop/bonsai-bn024-04
+?? evidence/
+## /home/arjuna/Desktop/bonsai-canonical-c3d7217
+## /home/arjuna/Desktop/bonsai-igp-lsdb
+ M docs/merger/evidence/2026-10-11/a11-a12-scenario-benchmark-report.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+ M docs/merger/evidence/2026-10-13-bn004/bn004-investigator-benchmark-report.json
+?? .verification/
+## /home/arjuna/Desktop/bonsai-igp-operational
+ M docs/merger/evidence/2026-10-11/a11-a12-scenario-benchmark-report.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+ M docs/merger/evidence/2026-10-13-bn004/bn004-investigator-benchmark-report.json
+?? .verification/
+## /home/arjuna/Desktop/bonsai-igp-spf
+ M docs/merger/evidence/2026-10-11/a11-a12-scenario-benchmark-report.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+ M docs/merger/evidence/2026-10-13-bn004/bn004-investigator-benchmark-report.json
+?? .verification/
+?? docs/merger/evidence/2026-11-29-bn026-ospfv3-isis-mt-spf-canonical-06e6dc1-invalidated-pre-postfreeze-fixes/
+?? docs/merger/evidence/2026-11-29-bn026-ospfv3-isis-mt-spf-canonical-0f97c28-invalidated-before-relaxation-closure/
+## /home/arjuna/Desktop/bonsai-lldp-ops
+## /home/arjuna/Desktop/bonsai-native-bgp
+## /home/arjuna/Desktop/bonsai-netintel
+ M docs/merger/evidence/2026-10-11/a11-a12-scenario-benchmark-report.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+ M docs/merger/evidence/2026-10-13-bn004/bn004-investigator-benchmark-report.json
+## /home/arjuna/Desktop/bonsai-netintel-arpnd
+## /home/arjuna/Desktop/bonsai-netintel-l2slice
+ M docs/merger/evidence/2026-10-11/a11-a12-scenario-benchmark-report.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/manifest.json
+ M docs/merger/evidence/2026-10-11/b17-b18-evidence-bundle/results.json
+ M docs/merger/evidence/2026-10-13-bn004/bn004-investigator-benchmark-report.json
+## /home/arjuna/Desktop/bonsai-netintel-vlan

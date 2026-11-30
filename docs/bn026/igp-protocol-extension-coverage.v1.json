@@ -1,6 +1,6 @@
 {
   "schema": "bonsai.bn026.igp-protocol-extension-coverage.v1",
-  "revision": "2026-11-29.per-feature.ospfv3-isis-te-sr-typed",
+  "revision": "2026-11-30.per-feature.ospfv3-isis-te-sr-v7-compat",
   "owner_backlog": "BN-026",
   "authority": "capability tracking only; no entry grants acquisition, normalization, analytics or live qualification",
   "dimensions": [
@@ -804,7 +804,7 @@
           "raw_evidence_availability": "FRR admGroup rendering typed where exposed",
           "normalization_support": "administrative group bitmask string preserved with link direction and provenance",
           "semantic_interpretation": "directed link attribute semantics interpreted separately from ordinary IGP metric; missing values remain missing rather than zero or measured utilization",
-          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "analytical_support": "typed base affinity evidence is consumed by bounded logical CSPF require-all/require-any/exclude-any constraints; malformed aliases and contradictions remain unknown rather than positive clearance",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -849,7 +849,7 @@
           "raw_evidence_availability": "unknown",
           "normalization_support": "extendedAdminGroup object normalized only when rendered by the pinned shape",
           "semantic_interpretation": "numeric object keys are preserved as source-ordered word evidence; bit semantics beyond source width remain unknown",
-          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "analytical_support": "sparse indexed extended affinity words are consumed by bounded logical CSPF with RFC 7308 bit-position preservation; duplicate, conflicting or malformed word evidence is explicit unknown evidence",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -939,7 +939,7 @@
           "raw_evidence_availability": "FRR teMetric rendering typed where exposed",
           "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
           "semantic_interpretation": "independent 24-bit TE cost validated separately from ordinary IGP metric; out-of-range/malformed values are omitted with diagnostics",
-          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "analytical_support": "typed TE metric may be explicitly selected as the bounded logical CSPF optimization metric; absence is unknown and is never substituted with zero or IGP metric",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -984,7 +984,7 @@
           "raw_evidence_availability": "FRR maximum/reservable/unreserved bandwidth rendering typed where exposed",
           "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
           "semantic_interpretation": "bytes/second floats preserved; unreserved values remain indexed by explicit reservation priority 0..=7 and incomplete/invalid populations are explicit",
-          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "analytical_support": "exact-priority unreserved bandwidth constrains bounded logical CSPF; priorities are never summed, malformed/duplicate observations are unknown, and equality with the requested minimum is sufficient",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -1029,7 +1029,7 @@
           "raw_evidence_availability": "FRR average/min/max/delay-variation rendering typed where exposed",
           "normalization_support": "typed FRR IS-IS LSDB rendering normalized in synthetic controls with finite/non-negative validation and bounded retention",
           "semantic_interpretation": "microsecond delay metrics preserved independently with malformed values omitted; anomalous state retained when exposed",
-          "analytical_support": "authorized evidence query exposes typed attributes on directed relationships; no TE-constrained path computation claimed",
+          "analytical_support": "advertised average delay may be explicitly selected as a CSPF metric and may be constrained by a strictly per-link advertised non-anomalous average-delay threshold; end-to-end delay-budget optimization is deferred",
           "operational_qualification": "experimental shadow acquisition only; not live-qualified"
         },
         "sr_linux": {
@@ -1117,10 +1117,11 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "FRR segmentRoutingGb rendering typed where exposed",
-          "normalization_support": "single advertised SRGB block normalized with checked base/range/end arithmetic",
-          "semantic_interpretation": "label-space applicability bits preserved; overflow/out-of-label-space ranges rejected with diagnostics",
-          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
-          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+          "normalization_support": "single retained SRGB block normalized with checked base/range/end consistency, zero-length rejection, reserved-label allocation rejection and label-field bounds",
+          "semantic_interpretation": "label-space applicability bits preserved; the pinned decoder/retained block does not prove that no prior malformed or unsupported range was skipped",
+          "analytical_support": "bounded Prefix-SID index arithmetic is positive only when first-advertised-range ordering is positively established; pinned single-retained-range evidence otherwise yields explicitly qualified conditional arithmetic or unresolved evidence, never continuous-block or complete-population inference",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified",
+          "notes": "The pinned FRR rendering exposes one block object. FRR retains the first locally valid range and skips later ranges; hidden prior malformed/unsupported ranges make ordering unproven. Indices outside the retained range remain unresolved because additional unrendered ranges may exist. Reserved MPLS labels are invalid allocation bases even though representable in the label field."
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1209,8 +1210,9 @@
           "raw_evidence_availability": "FRR Prefix-SID sub-TLV rendering typed where exposed",
           "normalization_support": "prefix SID label/index, algorithm and flags normalized with bounded retention",
           "semantic_interpretation": "explicit label, SRGB index and contradictory dual-form advertisements distinguished; unknown flags/algorithm numeric evidence retained",
-          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
-          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+          "analytical_support": "explicit advertised labels are reported strictly as raw advertisement representations; consistent global indices produce positive advertiser-local expected MPLS labels only when current-revision typed algorithm applicability and first-advertised SRGB ordering are positively established, otherwise conditional arithmetic or explicit unresolved states are returned; first-range ordering alone is not complete range-population proof; conflicts retain canonical bounded competing provenance and no configured/installed/LFIB state is implied",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified",
+          "notes": "Consistent equal indices across advertisers are anycast-compatible evidence but do not prove intentional anycast configuration. Different advertiser SRGB bases may legitimately produce different expected local labels."
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1342,10 +1344,11 @@
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
           "raw_evidence_availability": "FRR algorithm, MSD and SID flag rendering typed where exposed",
-          "normalization_support": "algorithm labels, untyped node MSD and known/unknown SID flags normalized with bounds",
+          "normalization_support": "algorithm labels, current-revision additive algorithm-population coverage, untyped node MSD and known/unknown SID flags normalized with bounds; legacy compatible revisions retain no positive coverage authority",
           "semantic_interpretation": "advertised algorithms remain distinct from configured/effective/selected algorithms and Flex-Algo definitions; MSD type limitation explicit",
-          "analytical_support": "authorized evidence query exposes typed advertisement evidence; no globally authoritative label resolution, LFIB correlation, SR policy or forwarding claim",
-          "operational_qualification": "experimental shadow acquisition only; not live-qualified"
+          "analytical_support": "SR label resolution applies RFC 8667 algorithm eligibility conservatively: positively observed algorithms are honored, algorithm 0 defaults only on positively established advertisement absence, positively complete nonzero-only populations exclude algorithm 0, and renderer-omitted/malformed/partial populations leave applicability unproven",
+          "operational_qualification": "experimental shadow acquisition only; not live-qualified",
+          "notes": "Advertisement of an algorithm does not establish use by a prefix, path or forwarding entry. Pinned FRR 10.6.1 renders segmentRoutingAlgorithm only when algorithm slot zero is set, so an omitted object cannot distinguish protocol absence from a hidden nonzero-only population."
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -1898,7 +1901,7 @@
           "raw_evidence_availability": "unknown",
           "normalization_support": "unknown",
           "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
+          "analytical_support": "unsupported; nonzero SR algorithm advertisement is eligibility evidence only and does not imply Flex-Algo path computation",
           "operational_qualification": "unqualified"
         },
         "sr_linux": {
@@ -1924,7 +1927,8 @@
         "BN-026-09",
         "BN-026-11",
         "BN-026-12"
-      ]
+      ],
+      "notes": "Flex-Algo definition, applicability and constrained path computation remain deferred."
     },
     {
       "domain": "advanced_algorithms",
@@ -1969,7 +1973,7 @@
         "BN-026-11",
         "BN-026-12"
       ],
-      "notes": "Logical path analysis only; not installed routing, LFIB or forwarding proof. Cross-area/cross-level semantics remain unimplemented."
+      "notes": "Logical path analysis only; not installed routing, LFIB or forwarding proof. Cross-area/cross-level semantics, complete OSPF external/inter-area route selection and IS-IS inter-level route selection remain unimplemented."
     },
     {
       "domain": "advanced_algorithms",
@@ -2073,11 +2077,11 @@
         "frr": {
           "exact_release_or_build": "frr-10.6.1_git pinned lab artifact only",
           "hardware_or_software_applicability": "software NOS/container artifact; no hardware applicability established",
-          "raw_evidence_availability": "unknown",
-          "normalization_support": "unknown",
-          "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
-          "operational_qualification": "unqualified"
+          "raw_evidence_availability": "uses normalized logical topology and TE evidence already acquired from the pinned FRR rendering; no separate CSPF acquisition source required",
+          "normalization_support": "consumes existing bounded normalized scoped logical topology/TE evidence; no new wire/parser claim",
+          "semantic_interpretation": "explicit IGP/TE/average-delay metric selection, exact-priority bandwidth, three-state affinity evidence and strictly per-link advertised-delay threshold semantics implemented; unknown evidence never becomes zero cost, infinite bandwidth, clear affinity or zero delay",
+          "analytical_support": "bounded logical CSPF candidate implemented over the shared SPF engine with endpoint validation, preprocessing/evaluation budgets, deterministic explanations, nested SPF distance/input qualification and explicit unknown-evidence policy; path optimality distinguishes definitive complete-input optimality, constrained-subgraph/provisional optimality, partial enumeration, resource exhaustion and no-path states; synthetic-control validation only",
+          "operational_qualification": "unqualified synthetic-control analytical candidate"
         },
         "sr_linux": {
           "exact_release_or_build": "unknown",
@@ -2102,7 +2106,8 @@
         "BN-026-09",
         "BN-026-11",
         "BN-026-12"
-      ]
+      ],
+      "notes": "The delay selector is a per-link advertised average-delay threshold, not an end-to-end accumulated delay budget or latency guarantee. General multi-constraint end-to-end delay optimization remains deferred under BN-026-09/BN-026-11."
     },
     {
       "domain": "advanced_algorithms",
@@ -2347,7 +2352,7 @@
           "raw_evidence_availability": "unknown",
           "normalization_support": "unknown",
           "semantic_interpretation": "unknown",
-          "analytical_support": "unknown",
+          "analytical_support": "unsupported; expected advertiser-local SR-MPLS labels derived from advertised SRGB/index evidence are not LFIB, installed-label or forwarding correlation",
           "operational_qualification": "unqualified"
         },
         "sr_linux": {
@@ -2374,7 +2379,8 @@
         "BN-026-08",
         "BN-026-09",
         "BN-026-11"
-      ]
+      ],
+      "notes": "LFIB/LDP/SR-policy correlation remains deferred; expected-label resolution is advertisement-derived evidence only."
     },
     {
       "domain": "transport_correlation",

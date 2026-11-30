@@ -484,7 +484,7 @@ fn normalization_with_isis_te_sr() -> IgpCaptureNormalization {
                         "mtId":"Extended",
                         "ipReach":"192.0.2.2/32",
                         "ipReachMetric":10,
-                        "subtlvs":{"sr":[{"index":2,"alg":0,"flags":{"node":true,"value":false}}]}
+                        "subtlvs":{"sr":[{"index":2,"alg":0,"flags":{"node":true,"noPHP":false,"explicitNull":false,"value":false,"local":false,"readvertised":false}}]}
                     }]
                 }]
             }]
@@ -739,6 +739,83 @@ async fn same_batch_and_envelope_digest_with_different_normalization_is_conflict
         error.to_string().contains("equal-position"),
         "same digest/different normalization must not be replay: {error}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_v6_evidence_remains_historical_and_cross_revision_same_position_replay_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph_path = dir.path().join("graph").to_string_lossy().into_owned();
+    let complete = normalization_with_families(
+        Some(&populated_neighbor_input()),
+        Some(&populated_lsdb_input()),
+    );
+    assert!(
+        complete
+            .adjacencies
+            .iter()
+            .all(|entry| entry.provenance.parser_revision == bonsai::igp::IGP_PARSER_REVISION)
+            && complete
+                .link_state_entries
+                .iter()
+                .all(|entry| entry.provenance.parser_revision == bonsai::igp::IGP_PARSER_REVISION),
+        "newly normalized evidence carries the current parser revision"
+    );
+
+    let mut legacy_normalization = complete.clone();
+    for entry in &mut legacy_normalization.adjacencies {
+        Arc::make_mut(&mut entry.provenance).parser_revision =
+            "2026-11-29.operational-ospfv3-te-sr-v6".into();
+    }
+    for entry in &mut legacy_normalization.link_state_entries {
+        Arc::make_mut(&mut entry.provenance).parser_revision =
+            "2026-11-29.operational-ospfv3-te-sr-v6".into();
+    }
+    let legacy = observation(2_000_000, &legacy_normalization);
+    let current = observation(2_000_000, &complete);
+    assert_eq!(legacy.batch_identity, current.batch_identity);
+    assert_eq!(legacy.envelope_sha256, current.envelope_sha256);
+    assert_ne!(
+        legacy.normalization_sha256, current.normalization_sha256,
+        "materially different normalizer revisions must not have equivalent semantic fingerprints"
+    );
+
+    {
+        let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+        persist_observation(&store, &legacy).await.unwrap();
+        // Exact same-revision replay remains idempotent.
+        persist_observation(&store, &legacy).await.unwrap();
+        let error = persist_observation(&store, &current).await.unwrap_err();
+        assert!(
+            error.to_string().contains("equal-position"),
+            "same-position cross-revision normalization must conflict rather than overwrite or false-replay: {error}"
+        );
+    }
+    {
+        let store = GraphStore::open(&graph_path, 256 * 1024 * 1024).unwrap();
+        let target = test_target();
+        let identity = IgpEvidenceIdentity::query(&target, IGP_FRR_ACQUISITION_PROFILE);
+        let retained = read_observation(&store, &identity).await.unwrap();
+        assert!(
+            retained.families.values().all(|family| {
+                family
+                    .adjacencies
+                    .iter()
+                    .chain(family.latest_partial_adjacencies.iter())
+                    .all(|entry| {
+                        entry.provenance.parser_revision == "2026-11-29.operational-ospfv3-te-sr-v6"
+                    })
+                    && family
+                        .link_state_entries
+                        .iter()
+                        .chain(family.latest_partial_link_state_entries.iter())
+                        .all(|entry| {
+                            entry.provenance.parser_revision
+                                == "2026-11-29.operational-ospfv3-te-sr-v6"
+                        })
+            }),
+            "historical v6 evidence must remain readable without being reclassified as current"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1581,7 +1658,7 @@ async fn authorized_query_exposes_typed_isis_te_and_sr_evidence_in_entries_and_t
         .await
         .unwrap();
     let response = tower::ServiceExt::oneshot(
-        router,
+        router.clone(),
         axum::http::Request::builder()
             .method("GET")
             .uri("/api/devices/192.0.2.11/igp-evidence/frr?protocol=isis&level=2&include_topology=true&analysis_mode=synthetic_control&as_of_ns=1001000")
@@ -1641,6 +1718,165 @@ async fn authorized_query_exposes_typed_isis_te_and_sr_evidence_in_entries_and_t
             .any(|prefix| prefix["segment_routing"]["prefix_sids"][0]["value"] == 2),
         "logical topology did not preserve Prefix-SID evidence: {topology}"
     );
+
+    let edge = topology["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["relationship_type"] == "extended_is_reachability")
+        .expect("synthetic IS-IS topology has an extended-reachability logical edge");
+    let source = edge["source_vertex_id"].as_str().unwrap();
+    let target = edge["target_vertex_id"].as_str().unwrap();
+    let derived_uri = format!(
+        "/api/devices/192.0.2.11/igp-evidence/frr?protocol=isis&level=2&include_topology=true&analysis_mode=synthetic_control&as_of_ns=1001000&include_sr_label_resolution=true&cspf_source_vertex_id={source}&cspf_destination_vertex_id={target}&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge"
+    );
+    let response = tower::ServiceExt::oneshot(
+        router.clone(),
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(derived_uri)
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let cspf = &body["logical_cspf"];
+    assert_eq!(
+        cspf["evidence_boundary"],
+        "logical_cspf_from_advertised_topology_and_te_evidence_not_installed_routing_not_forwarding"
+    );
+    assert_eq!(cspf["source_vertex_id"], source);
+    assert_eq!(cspf["destination_vertex_id"], target);
+    assert_eq!(cspf["edges_in_topology"], 1);
+    assert_eq!(
+        cspf["logical_spf"]["paths"][0]["cost"], 10,
+        "CSPF did not derive the single advertised IGP-metric logical path: {body}"
+    );
+    assert!(
+        cspf["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|warning| !warning.as_str().unwrap_or_default().contains("installed")),
+        "CSPF response language must not imply installed state: {cspf}"
+    );
+
+    let resolution = &body["sr_label_resolution"];
+    assert_eq!(
+        resolution["evidence_boundary"],
+        "expected_sr_labels_from_igp_advertised_sid_and_srgb_evidence_not_configured_accepted_lfib_or_forwarding"
+    );
+    assert_eq!(resolution["prefix_sid_advertisements"], 1);
+    assert_eq!(resolution["expected_index_labels_resolved"], 0);
+    assert_eq!(resolution["conditional_expected_labels"], 1);
+    assert_eq!(
+        resolution["resolutions"][0]["resolution_status"],
+        "conditional_expected_label_from_retained_srgb"
+    );
+    assert_eq!(
+        resolution["resolutions"][0]["conditional_expected_label"], 16002,
+        "the pinned FRR renderer retains one valid SRGB but does not prove that no prior malformed/unsupported range was skipped"
+    );
+    assert!(resolution["resolutions"][0].get("expected_label").is_none());
+    assert_eq!(resolution["resolutions"][0]["srgb_base"], 16000);
+    let sr_evidence_refs = resolution["resolutions"][0]["evidence_refs"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        sr_evidence_refs.len(),
+        1,
+        "the synthetic prefix and node-SR evidence originate in one shared IS-IS LSP and must deduplicate to exactly that shared evidence identity: {resolution}"
+    );
+    assert!(
+        sr_evidence_refs[0]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("lsdb-advertisement-"),
+        "shared SR evidence reference must retain stable typed LSDB provenance: {resolution}"
+    );
+    assert_eq!(
+        resolution["resolutions"][0]["evidence_refs_omitted"], 0,
+        "the repeated shared-LSP reference is deduplicated rather than counted as omitted: {resolution}"
+    );
+}
+
+async fn assert_cspf_selection_rejected(
+    router: axum::Router,
+    token: &str,
+    query: &str,
+    expected_code: &str,
+) {
+    let response = tower::ServiceExt::oneshot(
+        router,
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/devices/192.0.2.11/igp-evidence/frr?analysis_mode=synthetic_control&{query}"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], expected_code, "{body}");
+    assert_eq!(body["reason_code"], expected_code, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cspf_and_sr_label_resolution_selection_validation_is_fail_closed() {
+    let (_dir, store, registry, router) = http_harness().await;
+    register_target(&registry, "192.0.2.11");
+    let normalization = normalization_with_isis_te_sr();
+    persist_observation(&store, &observation(1_000_000, &normalization))
+        .await
+        .unwrap();
+    let token = bonsai::http_server::mint_jwt("bn027-viewer", "viewer", &store)
+        .await
+        .unwrap();
+
+    for (query, expected_code) in [
+        (
+            "include_topology=true&cspf_source_vertex_id=source-only",
+            "incomplete_cspf_selection",
+        ),
+        (
+            "include_topology=true&cspf_source_vertex_id=a&cspf_destination_vertex_id=d&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge&cspf_minimum_unreserved_bandwidth_bytes_per_second=1",
+            "invalid_cspf_constraint_selection",
+        ),
+        (
+            "include_topology=true&cspf_source_vertex_id=a&cspf_destination_vertex_id=d&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge&cspf_require_all_affinity_bits=2048",
+            "invalid_cspf_constraint_selection",
+        ),
+        (
+            "include_topology=true&cspf_source_vertex_id=a&cspf_destination_vertex_id=d&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge&cspf_require_all_affinity_bits=x",
+            "invalid_cspf_constraint_selection",
+        ),
+        (
+            "include_topology=true&cspf_source_vertex_id=a&cspf_destination_vertex_id=d&cspf_metric_selection=igp_metric&cspf_unknown_evidence_policy=exclude_edge&cspf_maximum_average_delay_microseconds=50",
+            "invalid_cspf_constraint_selection",
+        ),
+        (
+            "include_sr_label_resolution=true",
+            "incomplete_sr_label_resolution_selection",
+        ),
+    ] {
+        assert_cspf_selection_rejected(router.clone(), &token, query, expected_code).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
