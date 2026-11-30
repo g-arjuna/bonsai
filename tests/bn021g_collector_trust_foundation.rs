@@ -473,6 +473,25 @@ fn telemetry_update(
     }
 }
 
+fn critical_gnmi_path_bytes() -> Vec<u8> {
+    use prost::Message;
+    let mut key = std::collections::HashMap::new();
+    key.insert("name".to_string(), "ethernet-1/1".to_string());
+    let path = bonsai::proto::gnmi::Path {
+        origin: String::new(),
+        elem: vec![bonsai::proto::gnmi::PathElem {
+            name: "srl_nokia-interfaces:interface".to_string(),
+            key,
+        }],
+        target: String::new(),
+        ..Default::default()
+    };
+    let encoded = path.encode_to_vec();
+    let mut framed = (encoded.len() as u32).to_le_bytes().to_vec();
+    framed.extend_from_slice(&encoded);
+    framed
+}
+
 fn critical_interface_update(
     collector_id: &str,
     target_addr: &str,
@@ -484,7 +503,7 @@ fn critical_interface_update(
         plan_id: "plan-critical".to_string(),
         session_id: "session-critical".to_string(),
         source_protocol: "gnmi".to_string(),
-        gnmi_path: Vec::new(),
+        gnmi_path: critical_gnmi_path_bytes(),
         is_delete: false,
         collector_id: collector_id.to_string(),
         target: target_addr.to_string(),
@@ -2604,18 +2623,16 @@ async fn critical_interface_receipt_is_durable_idempotent_and_conflict_safe() {
     let resp = ingest_updates_full(&mut client, vec![up]).await.unwrap();
     assert_eq!(resp.duplicate_already_durable, 1, "{resp:?}");
 
-    // A genuinely different observation identity at an already superseded
-    // source position is stale and terminal: it cannot rewrite newer state.
-    let stale = critical_interface_update("site-a", "10.8.0.1:57400", "obs-stale", 1, "up");
-    let resp = ingest_updates_full(&mut client, vec![stale]).await.unwrap();
+    // A genuinely different observation identity at the SAME source position
+    // conflicts with the durable position owner. It is terminal and can never
+    // overwrite the original evidence.
+    let same_position = critical_interface_update("site-a", "10.8.0.1:57400", "obs-stale", 1, "up");
+    let resp = ingest_updates_full(&mut client, vec![same_position])
+        .await
+        .unwrap();
     assert_eq!(resp.rejected, 1, "{resp:?}");
     assert_eq!(resp.outcomes[0].disposition, "terminal_rejection");
-    assert!(
-        resp.outcomes[0]
-            .detail
-            .contains("stale collector epoch/sequence"),
-        "{resp:?}"
-    );
+    assert!(resp.outcomes[0].detail.contains("conflicts"), "{resp:?}");
 
     assert_eq!(
         lab.sqlite
@@ -2664,10 +2681,33 @@ async fn critical_interface_receipt_is_durable_idempotent_and_conflict_safe() {
         Some("observed_transition")
     );
 
+    // A delayed observation at an older but unowned position is legitimate
+    // historical evidence, not terminal rejection. It is durably retained and
+    // receipt-classified stale for current projection; the newer position
+    // remains the projected state.
+    let newer = critical_interface_update("site-a", "10.8.0.1:57400", "obs-newer", 6, "up");
+    let resp = ingest_updates_full(&mut client, vec![newer]).await.unwrap();
+    assert_eq!(resp.durably_accepted, 1, "{resp:?}");
+    let delayed = critical_interface_update("site-a", "10.8.0.1:57400", "obs-delayed", 5, "down");
+    let resp = ingest_updates_full(&mut client, vec![delayed])
+        .await
+        .unwrap();
+    assert_eq!(resp.durably_accepted, 1, "{resp:?}");
+    assert_eq!(resp.rejected, 0, "{resp:?}");
+    assert_eq!(
+        lab.sqlite
+            .observation_receipt_lifecycle("obs-delayed")
+            .unwrap()
+            .as_deref(),
+        Some("stale_evidence")
+    );
+
     wait_for_graph_row_value(
         &lab.graph,
-        "MATCH (i:Interface {id: '10.8.0.1:ethernet-1/1'})          RETURN i.oper_status, i.observation_sequence",
-        vec!["up".to_string(), "4".to_string()],
+        "MATCH (i:Interface) WHERE i.device_identity = 'inventory:dc-a:device:rtr-a' \
+         AND i.observation_scope = 'dc-a' \
+         RETURN i.oper_status, i.observation_sequence",
+        vec!["up".to_string(), "6".to_string()],
         "critical interface projection",
     )
     .await;
@@ -2722,7 +2762,35 @@ async fn critical_interface_receipt_denies_unassigned_or_noncanonical_targets() 
         "{resp:?}"
     );
     assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 0);
-    assert_eq!(lab.sqlite.count_observation_rejections().unwrap(), 2);
+
+    // Session/protocol provenance alone is insufficient: critical identity
+    // must come from structured gNMI path evidence, not only the lossy
+    // flattened display path.
+    let mut unstructured =
+        critical_interface_update("site-a", "10.8.0.3:57400", "obs-unstructured", 1, "down");
+    unstructured.gnmi_path.clear();
+    let resp = ingest_updates_full(&mut client, vec![unstructured])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert!(
+        resp.outcomes[0].detail.contains("structured gnmi path"),
+        "{resp:?}"
+    );
+    // A malformed critical payload is also an explicit terminal outcome. A
+    // generic legacy per-record rejection here would omit the v7 outcome and
+    // correctly cause the collector to retain the batch forever as a poison.
+    let mut malformed =
+        critical_interface_update("site-a", "10.8.0.3:57400", "obs-malformed", 1, "down");
+    malformed.value_msgpack = vec![0xc1];
+    let resp = ingest_updates_full(&mut client, vec![malformed])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert_eq!(resp.outcomes[0].disposition, "terminal_rejection");
+    assert!(resp.outcomes[0].detail.contains("undecodable"), "{resp:?}");
+    assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 0);
+    assert_eq!(lab.sqlite.count_observation_rejections().unwrap(), 4);
 }
 
 #[tokio::test]
@@ -2799,6 +2867,9 @@ async fn critical_receipt_replay_does_not_reacquire_revoked_assignment_authority
             .map(|m| m.observation_id.as_str()),
         Some("obs-replay")
     );
+    let metadata = republished.critical_observation.as_ref().unwrap();
+    assert_eq!(metadata.device_identity, "inventory:dc-a:device:rtr-d");
+    assert_eq!(metadata.scope, "dc-a");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

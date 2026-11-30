@@ -75,36 +75,119 @@ pub fn is_critical_interface_oper_observation(update: &TelemetryUpdate) -> bool 
     interface_name(update).is_some()
 }
 
+fn valid_interface_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+}
+
+fn local_elem_name(name: &str) -> &str {
+    name.rsplit_once(':').map_or(name, |(_, local)| local)
+}
+
+/// Prefer the structured gNMI evidence path for interface identity. The
+/// flattened classifier string does not escape key values and is retained only
+/// as a legacy/test fallback; production critical admission requires structured
+/// provenance separately. All grouped structured entries must resolve to one
+/// interface key. Different physical/subinterface names remain exact distinct
+/// key values — no dotted-name relationship is inferred.
+fn structured_interface_name(update: &TelemetryUpdate) -> Option<String> {
+    let mut selected: Option<String> = None;
+    for path in &update.gnmi_path {
+        let mut in_path: Option<&str> = None;
+        for elem in &path.elem {
+            if local_elem_name(&elem.name) == "interface" {
+                if in_path.is_some() {
+                    return None;
+                }
+                let name = elem.key.get("name")?;
+                if !valid_interface_name(name) {
+                    return None;
+                }
+                in_path = Some(name.as_str());
+            }
+        }
+        let name = in_path?;
+        match selected.as_deref() {
+            None => selected = Some(name.to_string()),
+            Some(existing) if existing == name => {}
+            Some(_) => return None,
+        }
+    }
+    selected
+}
+
+/// Structured delete qualification for the supported critical oper-state
+/// family. Every grouped path must resolve to the selected interface and end
+/// either at the interface container or at an exact supported oper-state leaf.
+fn structured_delete_is_oper_state(update: &TelemetryUpdate, selected: &str) -> bool {
+    !update.gnmi_path.is_empty()
+        && update.gnmi_path.iter().all(|path| {
+            let mut interface_index = None;
+            for (index, elem) in path.elem.iter().enumerate() {
+                if local_elem_name(&elem.name) == "interface" {
+                    if interface_index.is_some() {
+                        return false;
+                    }
+                    interface_index = Some(index);
+                }
+            }
+            let Some(index) = interface_index else {
+                return false;
+            };
+            if path.elem[index].key.get("name").map(String::as_str) != Some(selected) {
+                return false;
+            }
+            let tail = path.elem[index + 1..]
+                .iter()
+                .map(|elem| local_elem_name(&elem.name))
+                .collect::<Vec<_>>()
+                .join("/");
+            tail.is_empty()
+                || tail == "oper-state"
+                || tail == "oper-status"
+                || tail == "state/oper-status"
+        })
+}
+
+fn flattened_interface_name(path: &str) -> Option<(String, String)> {
+    let start = path.find("interface[name=")? + "interface[name=".len();
+    let rest = &path[start..];
+    let end = rest.find(']')?;
+    let name = &rest[..end];
+    if !valid_interface_name(name) {
+        return None;
+    }
+    Some((name.to_string(), rest[end + 1..].to_string()))
+}
+
 /// Extract the structured interface identity used by the supported native and
 /// OpenConfig interface oper-state paths. Returns None for unrelated paths.
 pub fn interface_name(update: &TelemetryUpdate) -> Option<String> {
     if !update.path.contains("interface[name=") {
         return None;
     }
-    let start = update.path.find("interface[name=")? + "interface[name=".len();
-    let rest = &update.path[start..];
-    let end = rest.find(']')?;
-    let name = &rest[..end];
-    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
-        return None;
-    }
+    let (flattened_name, flattened_tail) = flattened_interface_name(&update.path)?;
+    let name = if update.gnmi_path.is_empty() {
+        flattened_name
+    } else {
+        structured_interface_name(update)?
+    };
     // Deletes are critical only at the interface container or at the exact
     // supported oper-state leaf. A delete of an unrelated child/statistics
     // leaf must not be admitted as oper-state evidence merely because the
     // interface key appears in its path.
     if update.is_delete {
-        let tail = &rest[end + 1..];
-        if tail.is_empty()
-            || tail == "/oper-state"
-            || tail == "/oper-status"
-            || tail == "/state/oper-status"
-        {
-            return Some(name.to_string());
-        }
-        return None;
+        let valid = if update.gnmi_path.is_empty() {
+            flattened_tail.is_empty()
+                || flattened_tail == "/oper-state"
+                || flattened_tail == "/oper-status"
+                || flattened_tail == "/state/oper-status"
+        } else {
+            structured_delete_is_oper_state(update, &name)
+        };
+        return valid.then_some(name);
     }
     match update.classify() {
-        crate::telemetry::TelemetryEvent::InterfaceOperStatus { .. } => Some(name.to_string()),
+        crate::telemetry::TelemetryEvent::InterfaceOperStatus { .. } => Some(name),
         _ => None,
     }
 }
@@ -174,8 +257,11 @@ pub fn validate_transport_identity(
         return Err("observation_id contains control characters".to_string());
     }
     // Collector epochs are fixed-width lowercase hexadecimal process-start
-    // timestamps. The fixed width is semantic: lexicographic comparisons are
-    // also time ordering comparisons for fencing stale replay/evidence.
+    // positions (millisecond time, persistent restart counter, then a
+    // per-startup random discriminator). The fixed width is semantic:
+    // lexicographic comparisons are source-position ordering comparisons for
+    // fencing stale replay/evidence; the random tail is a loss-of-state
+    // collision guard, not the ordering authority while state survives.
     if collector_epoch.len() != 20
         || !collector_epoch
             .bytes()
@@ -213,6 +299,83 @@ mod tests {
 
             critical_observation: None,
         }
+    }
+
+    fn structured_path(elements: Vec<(&str, Option<&str>)>) -> crate::proto::gnmi::Path {
+        crate::proto::gnmi::Path {
+            origin: String::new(),
+            elem: elements
+                .into_iter()
+                .map(|(name, interface_name)| {
+                    let mut key = std::collections::HashMap::new();
+                    if let Some(value) = interface_name {
+                        key.insert("name".to_string(), value.to_string());
+                    }
+                    crate::proto::gnmi::PathElem {
+                        name: name.to_string(),
+                        key,
+                    }
+                })
+                .collect(),
+            target: String::new(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn structured_gnmi_interface_identity_governs_critical_extraction() {
+        let mut u = update(
+            "srl_nokia-interfaces:interface[name=ethernet-1/1]",
+            serde_json::json!({"oper-state":"down"}),
+        );
+        u.gnmi_path = vec![structured_path(vec![(
+            "srl_nokia-interfaces:interface",
+            Some("ethernet-1/1"),
+        )])];
+        assert_eq!(interface_name(&u).as_deref(), Some("ethernet-1/1"));
+    }
+
+    #[test]
+    fn mixed_structured_interface_keys_never_collapse_into_one_subject() {
+        let mut u = update(
+            "srl_nokia-interfaces:interface[name=ethernet-1/1]",
+            serde_json::json!({"oper-state":"down"}),
+        );
+        u.gnmi_path = vec![
+            structured_path(vec![(
+                "srl_nokia-interfaces:interface",
+                Some("ethernet-1/1"),
+            )]),
+            structured_path(vec![(
+                "srl_nokia-interfaces:interface",
+                Some("ethernet-1/2"),
+            )]),
+        ];
+        assert_eq!(interface_name(&u), None);
+    }
+
+    #[test]
+    fn structured_delete_must_target_interface_or_supported_oper_leaf() {
+        let mut container_delete = update(
+            "srl_nokia-interfaces:interface[name=ethernet-1/1]",
+            serde_json::Value::Null,
+        );
+        container_delete.is_delete = true;
+        container_delete.gnmi_path = vec![structured_path(vec![(
+            "srl_nokia-interfaces:interface",
+            Some("ethernet-1/1"),
+        )])];
+        assert_eq!(
+            interface_name(&container_delete).as_deref(),
+            Some("ethernet-1/1")
+        );
+
+        let mut statistics_delete = container_delete.clone();
+        statistics_delete.gnmi_path = vec![structured_path(vec![
+            ("srl_nokia-interfaces:interface", Some("ethernet-1/1")),
+            ("statistics", None),
+        ])];
+        assert_eq!(interface_name(&statistics_delete), None);
     }
 
     #[test]

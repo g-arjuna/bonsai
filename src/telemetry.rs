@@ -13,6 +13,15 @@ pub struct CriticalObservationMetadata {
     pub collector_sequence: u64,
     pub collector_received_at_ns: i64,
     pub event_time_quality: String,
+    /// Canonical inventory identity and authorization scope resolved at the
+    /// core admission boundary. These are intentionally absent from the
+    /// collector-assigned transport identity: collectors provide evidence
+    /// about a target, while the trusted core registry decides which canonical
+    /// scoped subject that evidence may affect. Empty means legacy/unscoped
+    /// test or pre-admission data and must not be treated as cross-scope
+    /// authority.
+    pub device_identity: String,
+    pub scope: String,
 }
 
 /// A single decoded gNMI update forwarded from any subscriber task.

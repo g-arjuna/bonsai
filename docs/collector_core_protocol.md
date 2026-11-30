@@ -6,7 +6,7 @@ This document defines the versioned gRPC contract between Bonsai Collectors and 
 
 The protocol uses a single monotonic integer `protocol_version` field in key ingest messages.
 
-- **Current Version**: 1
+- **Current Version**: 7
 - **Compatibility Policy**:
   - **Minor Skew**: Core logs a warning if a collector's version differs but is within the same major version (currently all v1).
   - **Major Skew**: Core may reject connections if the version is incompatible.
@@ -124,21 +124,54 @@ For batches containing no critical records the pre-v7 equality is unchanged
 because the duplicate count is zero.
 
 Durable acceptance is a replayable receipt boundary, not proof of graph
-projection. Core startup replays retained receipts in admission order before
-opening ingest. Replay reapplies the current assignment/canonical-inventory
-boundary: retained evidence whose collector assignment or canonical identity
-has been revoked remains durable but is not republished as authoritative
-telemetry. Duplicate replay may be republished to recover a crash between
-receipt and volatile publication; projection carries the immutable collector
-epoch/sequence position and fences duplicate or stale source positions instead
-of fabricating a second transition. Once critical positioned evidence exists
-for a subject, unpositioned legacy telemetry cannot overwrite that positioned
-state. A first observed down state is receipt-classified as a baseline
-observation, not as a witnessed up→down transition. A new subscription session
-begins with a reconnect baseline. Explicit gNMI deletes are withdrawals.
+projection. Core startup replays unprojected retained receipts in admission
+order before opening ingest, and a bounded in-process retry pass replays rows
+whose projection state remains `untracked`, `projection_failed` or
+`authority_suppressed`. Replay reapplies the current
+assignment/canonical-inventory boundary: retained evidence whose collector
+assignment or canonical identity has been revoked remains durable but is not
+republished as authoritative telemetry. The graph-writer subscriber uses the
+single write coordinator's synchronous critical-write acknowledgement; only a
+successful graph transaction marks a receipt `projected`. Event-bus enqueue,
+writer-queue insertion and downstream broadcast delivery never count as
+projection completion. The narrow critical family bypasses the best-effort
+signal-policy drop surface after authenticated admission so a policy-disabled
+gNMI write cannot masquerade as successful critical projection.
 
-Terminal critical rejections are recorded in a bounded Core rejection ledger
-before the checkpoint may retire them. The ledger is negative disposition
+Duplicate replay may be republished to recover a crash between receipt and
+volatile publication. Projection carries the immutable collector epoch/sequence
+position and fences duplicate or stale source positions instead of fabricating
+a second transition. Collector epochs are fixed-width hexadecimal positions
+made from millisecond time, a persistent restart counter and a per-startup
+random discriminator guarding state-file loss; they are not claimed to be
+device-generated ordering. Once critical positioned evidence
+exists for a subject, unpositioned legacy telemetry cannot overwrite that
+positioned state. A first observed down state is receipt-classified as a
+baseline observation, not as a witnessed up→down transition. A new subscription
+session begins with a reconnect baseline. Explicit gNMI deletes are
+withdrawals. A delayed valid observation at an older but unowned position is
+retained as `stale_evidence`; it is ineligible to overwrite newer current
+projection but is not terminally destroyed as historical evidence. A different
+observation at the same collector/epoch/sequence position is a conflict and is
+terminally rejected.
+
+Critical interface identity is extracted from the structured gNMI path
+evidence when present and production admission requires that evidence; the
+flattened display path remains only classifier compatibility input. Physical
+interfaces and subinterfaces are exact distinct key values, never inferred
+from dotted display-name shape. Critical graph projection keys the interface
+subject by the core-resolved canonical inventory identity plus authorization
+scope when available, not by management address alone. Device/interface graph edges and downstream
+`StateChangeEvent.device_address` still use the pre-existing canonical
+management-address surface; deployments that require two simultaneously
+registered devices with the same canonical management address are outside this
+slice because the existing device registry fails closed on canonical-address
+ambiguity.
+
+Terminal critical rejections — including authenticated but undecodable
+critical payloads — are recorded in a bounded Core rejection ledger before the
+checkpoint may retire them. Unauthenticated critical input is not written to
+that ledger and fails the stream before mutation. The ledger is negative disposition
 evidence only; it never authorizes projection.
 
 The selected boundary is intentionally narrow. It is not universal telemetry
@@ -148,9 +181,27 @@ reconstructed. Current implementation limits are one MiB per encoded record,
 100,000 critical receipt rows, 1 GiB of positive critical receipt payload
 bytes and 256 MiB of bounded terminal-rejection copies; collector queue
 exhaustion backpressures critical admission rather than
-silently falling back to the volatile path. Critical collector-queue retention
-removal is recorded in a local `queue-retention-gaps.jsonl` terminal-gap
-ledger before compaction.
+silently falling back to the volatile path. Critical records are exempt from
+collector-queue age/size eviction while unacknowledged; if only critical
+evidence remains above the configured byte limit, new critical admission is
+backpressured and the queue emits operator metrics/logs rather than silently
+discarding evidence. There is no separate collector retention-gap spool.
+
+Core positive receipt retention is deliberately fail-closed in this slice:
+`projected` rows are retained as duplicate/conflict and bounded historical
+evidence, no age-, count- or projection-based reclamation is implemented, and
+new distinct receipts become retryable-quota failures once the row or payload
+byte bound is reached. SQLite page free space and WAL file growth are not
+independently bounded beyond payload accounting. This is a bounded operational
+limitation, not a sustainable long-term time-series retention contract.
+
+Deployment-mode boundary: the durable journal-first collector admission hook is
+installed in remote collector-only mode before device-facing producers can
+publish. Combined `mode=all` local in-process acquisition remains on the
+pre-existing volatile path in this increment and is explicitly outside the
+durable-receipt claim; core-only mode does not acquire device telemetry. Remote
+collector replay/forwarded records already carry collector identity and cannot
+re-enter the collector admission hook.
 
 ## OI-3 prepared metric descriptor boundary
 

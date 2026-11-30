@@ -48,6 +48,14 @@ pub fn snapshot() -> CoordinatorSnapshot {
 pub enum WriteRequest {
     /// Batchable telemetry updates.
     Telemetry(TelemetryUpdate),
+    /// Critical durable-receipt projection. Critical updates are written
+    /// synchronously after any ordinary batch is flushed so the caller receives
+    /// an explicit graph-commit outcome; queue insertion is never treated as
+    /// projection completion.
+    CriticalTelemetry {
+        update: TelemetryUpdate,
+        reply_to: oneshot::Sender<Result<()>>,
+    },
     /// Subscription status tracking — coalesced, never interrupts telemetry batch.
     SubscriptionStatus(SubscriptionStatusWrite),
 }
@@ -306,6 +314,23 @@ async fn run_coordinator(
                         flush_telemetry_batch(&store, &mut telemetry_batch).await;
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
                     }
+                }
+                Some(WriteRequest::CriticalTelemetry { update, reply_to }) => {
+                    // Preserve admission order across the ordinary batch boundary,
+                    // then commit this critical observation as an individually
+                    // acknowledged graph write. This reuses the single graph
+                    // writer/store; it is not a second projection path.
+                    if !telemetry_batch.is_empty() {
+                        flush_telemetry_batch(&store, &mut telemetry_batch).await;
+                    }
+                    if !sub_status_pending.is_empty() {
+                        flush_sub_status_batch(&store, &mut sub_status_pending).await;
+                    }
+                    let result = store.write(update).await;
+                    if let Err(error) = &result {
+                        warn!(%error, "critical telemetry graph projection failed");
+                    }
+                    let _ = reply_to.send(result);
                 }
                 Some(WriteRequest::SubscriptionStatus(s)) => {
                     // Coalesce — do not flush the telemetry batch on every subscription tick.

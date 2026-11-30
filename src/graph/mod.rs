@@ -1543,9 +1543,16 @@ impl GraphStore {
         // OI-1/OI-2: projection fencing position for durably received critical
         // interface observations. Empty/zero means projected by legacy telemetry
         // before source-position metadata existed.
-        let _ = conn.query("ALTER TABLE Interface ADD observation_epoch STRING DEFAULT ''");
-        let _ = conn.query("ALTER TABLE Interface ADD observation_sequence INT64 DEFAULT 0");
-        let _ = conn.query("ALTER TABLE Interface ADD observation_id STRING DEFAULT ''");
+        alter_add_column(&conn, "Interface", "observation_epoch", "STRING DEFAULT ''")?;
+        alter_add_column(
+            &conn,
+            "Interface",
+            "observation_sequence",
+            "INT64 DEFAULT 0",
+        )?;
+        alter_add_column(&conn, "Interface", "observation_id", "STRING DEFAULT ''")?;
+        alter_add_column(&conn, "Interface", "device_identity", "STRING DEFAULT ''")?;
+        alter_add_column(&conn, "Interface", "observation_scope", "STRING DEFAULT ''")?;
 
         // Migration: add full_address to Location for ServiceNow enrichment.
         let _ = conn.query("ALTER TABLE Location ADD full_address STRING DEFAULT ''");
@@ -6240,7 +6247,10 @@ fn alter_add_column(
         Ok(_) => Ok(()),
         Err(e) => {
             let msg = e.to_string();
-            if msg.contains("already has property") {
+            if msg.contains("already has property")
+                || msg.contains("already exists")
+                || msg.contains("duplicate column")
+            {
                 debug!(table, column, "schema column already present");
                 Ok(())
             } else {
@@ -6257,15 +6267,23 @@ fn write_blocking(
     corr_buf: &CorrelationBuffer,
     sig_filter: &SignalFilter,
 ) -> Result<()> {
+    let critical_interface = update
+        .critical_observation
+        .as_ref()
+        .is_some_and(|m| m.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE);
     let signal_type = signal_type_for_path(&update.path);
-    if !sig_filter.is_allowed(&update.target, &update.site, &update.role, signal_type) {
+    // Durable critical evidence must not become a silent successful no-op
+    // through the best-effort signal policy surface. Authorization has already
+    // been enforced at authenticated ingest; bypassing the filter here keeps
+    // the synchronous projection acknowledgement truthful for this narrow
+    // family. Ordinary telemetry retains the pre-existing policy behavior.
+    if !critical_interface
+        && !sig_filter.is_allowed(&update.target, &update.site, &update.role, signal_type)
+    {
         return Ok(());
     }
     if update.is_delete
-        && update
-            .critical_observation
-            .as_ref()
-            .is_some_and(|m| m.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE)
+        && critical_interface
         && let Some(if_name) = crate::observation::interface_name(update)
     {
         return emit_oper_status_withdrawal(conn, update, &if_name, event_tx, corr_buf);
@@ -11996,12 +12014,16 @@ fn observation_write_params(
             ("obs_epoch", Value::String(m.collector_epoch.clone())),
             ("obs_seq", Value::Int64(m.collector_sequence as i64)),
             ("obs_id", Value::String(m.observation_id.clone())),
+            ("obs_device", Value::String(m.device_identity.clone())),
+            ("obs_scope", Value::String(m.scope.clone())),
         ]
     } else {
         vec![
             ("obs_epoch", Value::String(String::new())),
             ("obs_seq", Value::Int64(0)),
             ("obs_id", Value::String(String::new())),
+            ("obs_device", Value::String(String::new())),
+            ("obs_scope", Value::String(String::new())),
         ]
     }
 }
@@ -12026,6 +12048,22 @@ fn critical_observation_positioned(
     Ok((projection, stale))
 }
 
+fn interface_projection_id(u: &TelemetryUpdate, bare: &str, if_name: &str) -> String {
+    if let Some(metadata) = u.critical_observation.as_ref()
+        && !metadata.device_identity.is_empty()
+    {
+        // JSON array encoding is delimiter-safe even though canonical external
+        // ids and interface names may contain punctuation. The scoped canonical
+        // subject is the graph key; a shared management address is only
+        // provenance, never the critical interface identity.
+        return format!(
+            "crit-if:{}",
+            serde_json::json!([metadata.scope, metadata.device_identity, if_name])
+        );
+    }
+    format!("{}:{}", bare, if_name)
+}
+
 fn emit_oper_status_event(
     conn: &Connection<'_>,
     u: &TelemetryUpdate,
@@ -12035,7 +12073,7 @@ fn emit_oper_status_event(
     corr_buf: &CorrelationBuffer,
 ) -> Result<()> {
     let bare = crate::registry::strip_port(&u.target);
-    let id = format!("{}:{}", bare, if_name);
+    let id = interface_projection_id(u, bare, if_name);
     let normalized_oper_status = oper_status.to_ascii_lowercase();
     let (projection, stale) = critical_observation_positioned(conn, &id, u)?;
     if stale {
@@ -12062,11 +12100,13 @@ fn emit_oper_status_event(
            i.device_address = $addr, i.name = $name, \
            i.oper_status = $oper_status, i.updated_at = $ts, \
            i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
-           i.observation_id = $obs_id \
+           i.observation_id = $obs_id, i.device_identity = $obs_device, \
+           i.observation_scope = $obs_scope \
          ON MATCH SET \
            i.oper_status = $oper_status, i.updated_at = $ts, \
            i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
-           i.observation_id = $obs_id"
+           i.observation_id = $obs_id, i.device_identity = $obs_device, \
+           i.observation_scope = $obs_scope"
     } else {
         "MERGE (i:Interface {id: $id}) \
          ON CREATE SET \
@@ -12156,7 +12196,7 @@ fn emit_oper_status_withdrawal(
     corr_buf: &CorrelationBuffer,
 ) -> Result<()> {
     let bare = crate::registry::strip_port(&u.target);
-    let id = format!("{}:{}", bare, if_name);
+    let id = interface_projection_id(u, bare, if_name);
     let (projection, stale) = critical_observation_positioned(conn, &id, u)?;
     if stale {
         metrics::counter!("bonsai_critical_projection_stale_suppressed_total", "kind" => "interface_oper_state_delete").increment(1);
@@ -12180,11 +12220,13 @@ fn emit_oper_status_withdrawal(
                i.device_address = $addr, i.name = $name, \
                i.oper_status = 'unknown', i.updated_at = $ts, \
                i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
-               i.observation_id = $obs_id \
+               i.observation_id = $obs_id, i.device_identity = $obs_device, \
+               i.observation_scope = $obs_scope \
              ON MATCH SET \
                i.oper_status = 'unknown', i.updated_at = $ts, \
                i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
-               i.observation_id = $obs_id",
+               i.observation_id = $obs_id, i.device_identity = $obs_device, \
+               i.observation_scope = $obs_scope",
         )
         .context("prepare interface withdrawal upsert")?;
     let mut params = vec![
@@ -12370,6 +12412,8 @@ mod tests {
                 collector_sequence: sequence,
                 collector_received_at_ns: timestamp_ns + 1,
                 event_time_quality: "source_reported_unverified".to_string(),
+                device_identity: String::new(),
+                scope: String::new(),
             }),
         }
     }
@@ -12518,6 +12562,109 @@ mod tests {
         assert_eq!(
             interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
             ("up".to_string(), "00000000000000000001".to_string(), 3)
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_critical_interface_identities_do_not_collide_on_shared_management_address() {
+        let path = temp_graph_path("critical-interface-scope-isolation");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+
+        let mut first = critical_oper_update("up", 1, 101);
+        let first_meta = first.critical_observation.as_mut().unwrap();
+        first_meta.device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        first_meta.scope = "scope-a".to_string();
+
+        let mut second = critical_oper_update("down", 1, 101);
+        let second_meta = second.critical_observation.as_mut().unwrap();
+        second_meta.observation_id = "obs-other-device".to_string();
+        second_meta.device_identity = "inventory:dc-b:device:rtr-b".to_string();
+        second_meta.scope = "scope-b".to_string();
+
+        store.write(first).await.expect("first scoped projection");
+        store.write(second).await.expect("second scoped projection");
+
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query(
+                "MATCH (i:Interface) WHERE i.device_identity <> '' \
+                 RETURN i.device_identity, i.observation_scope, i.oper_status",
+            )
+            .expect("scoped interface query")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.len(),
+            2,
+            "same target/interface across scopes must produce distinct subjects"
+        );
+        let mut states: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}|{}|{}",
+                    read_str(&row[0]),
+                    read_str(&row[1]),
+                    read_str(&row[2])
+                )
+            })
+            .collect();
+        states.sort();
+        assert_eq!(
+            states,
+            vec![
+                "inventory:dc-a:device:rtr-a|scope-a|up".to_string(),
+                "inventory:dc-b:device:rtr-b|scope-b|down".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn physical_and_subinterface_names_remain_distinct_critical_subjects() {
+        let path = temp_graph_path("critical-interface-subinterface");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut physical = critical_oper_update("up", 1, 101);
+        physical
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        physical.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        let mut subinterface = critical_oper_update("down", 2, 102);
+        subinterface.path = "srl_nokia-interfaces:interface[name=ethernet-1/1.100]".to_string();
+        subinterface.value = serde_json::json!({"oper-state": "down"});
+        subinterface
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        subinterface.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        store.write(physical).await.expect("physical projection");
+        store
+            .write(subinterface)
+            .await
+            .expect("subinterface projection");
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query(
+                "MATCH (i:Interface) WHERE i.device_identity = 'inventory:dc-a:device:rtr-a' \
+                 RETURN i.name, i.oper_status",
+            )
+            .expect("interface query")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        let mut states: Vec<_> = rows
+            .iter()
+            .map(|row| format!("{}|{}", read_str(&row[0]), read_str(&row[1])))
+            .collect();
+        states.sort();
+        assert_eq!(
+            states,
+            vec![
+                "ethernet-1/1.100|down".to_string(),
+                "ethernet-1/1|up".to_string()
+            ]
         );
     }
 

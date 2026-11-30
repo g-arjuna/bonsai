@@ -413,6 +413,43 @@ impl<S: BonsaiStore> BonsaiService<S> {
     /// collector. If even this small negative ledger cannot be written, the
     /// stream fails retryably rather than converting the record into a silent
     /// checkpoint gap.
+    /// Minimal decoded-shape context for a critical record whose payload or
+    /// structured evidence cannot be decoded. Positive admission never uses
+    /// this fallback; it exists only so the terminal negative disposition can
+    /// be attributed and bounded without trusting unauthenticated payload
+    /// identity fields.
+    fn undecodable_critical_telemetry(
+        wire: &pb::TelemetryIngestUpdate,
+        authenticated_collector_id: &str,
+    ) -> crate::telemetry::TelemetryUpdate {
+        crate::telemetry::TelemetryUpdate {
+            plan_id: wire.plan_id.clone(),
+            session_id: wire.session_id.clone(),
+            source_protocol: wire.source_protocol.clone(),
+            gnmi_path: Vec::new(),
+            is_delete: wire.is_delete,
+            collector_id: authenticated_collector_id.to_string(),
+            target: wire.target.clone(),
+            vendor: wire.vendor.clone(),
+            hostname: wire.hostname.clone(),
+            role: wire.role.clone(),
+            site: wire.site.clone(),
+            timestamp_ns: wire.timestamp_ns,
+            path: wire.path.clone(),
+            value: serde_json::Value::Null,
+            critical_observation: Some(crate::telemetry::CriticalObservationMetadata {
+                observation_id: wire.observation_id.clone(),
+                observation_class: wire.observation_class.clone(),
+                collector_epoch: wire.collector_epoch.clone(),
+                collector_sequence: wire.collector_sequence,
+                collector_received_at_ns: wire.collector_received_at_ns,
+                event_time_quality: wire.event_time_quality.clone(),
+                device_identity: String::new(),
+                scope: String::new(),
+            }),
+        }
+    }
+
     fn record_terminal_observation_rejection(
         &self,
         wire: &pb::TelemetryIngestUpdate,
@@ -422,53 +459,52 @@ impl<S: BonsaiStore> BonsaiService<S> {
         let store = self.registry.sqlite_store().ok_or_else(|| {
             Status::unavailable("critical observation rejection ledger unavailable")
         })?;
-        let rejections = store.count_observation_rejections().map_err(|e| {
-            tracing::error!(%e, "critical rejection ledger accounting failed");
-            Status::unavailable("critical rejection ledger accounting unavailable")
-        })?;
-        let rejection_bytes = store.observation_rejection_storage_bytes().map_err(|e| {
-            tracing::error!(%e, "critical rejection byte accounting failed");
-            Status::unavailable("critical rejection ledger accounting unavailable")
-        })?;
-        if rejections >= crate::observation::MAX_CRITICAL_RECEIPT_ROWS
-            || rejection_bytes >= crate::observation::MAX_CRITICAL_REJECTION_BYTES
-        {
-            return Err(Status::unavailable(
-                "critical observation rejection ledger is at its bound; batch retained",
-            ));
-        }
         let mut encoded = wire.encode_to_vec();
         // Negative dispositions are accounting/evidence-gap records, not a
-        // replay spool. Cap the retained malformed payload copy; the original
-        // collector-side record remains available for operator inspection.
+        // replay spool. The idempotency fingerprint covers the COMPLETE wire
+        // record before the retained copy is capped; otherwise two malformed
+        // payloads differing only after the truncation point could alias.
+        let mut full_hash = Sha256::new();
+        full_hash.update(&encoded);
+        let full_digest = format!("{:x}", full_hash.finalize());
         const MAX_REJECTION_COPY_BYTES: usize = 64 * 1024;
         if encoded.len() > MAX_REJECTION_COPY_BYTES {
             encoded.truncate(MAX_REJECTION_COPY_BYTES);
         }
         let key = if wire.observation_id.is_empty() {
-            let mut h = Sha256::new();
-            h.update(&encoded);
-            format!("reject:{:x}", h.finalize())
+            format!("reject:{full_digest}")
         } else {
             wire.observation_id.clone()
         };
-        store
-            .record_observation_rejection(
+        let recorded = store
+            .admit_observation_rejection(
                 &key,
                 (!wire.observation_id.is_empty()).then_some(wire.observation_id.as_str()),
                 &wire.observation_class,
-                &wire.collector_id,
+                // Attribute the negative disposition to the authenticated
+                // transport identity stamped at the trust boundary. The wire
+                // collector_id is unauthenticated input and may itself be the
+                // reason for rejection.
+                &telemetry.collector_id,
                 (!wire.collector_epoch.is_empty()).then_some(wire.collector_epoch.as_str()),
                 (wire.collector_sequence != 0).then_some(wire.collector_sequence),
                 Some(&wire.target),
                 crate::observation::interface_name(telemetry).as_deref(),
                 detail,
                 &encoded,
+                crate::observation::MAX_CRITICAL_RECEIPT_ROWS,
+                crate::observation::MAX_CRITICAL_REJECTION_BYTES,
             )
             .map_err(|e| {
                 tracing::error!(%e, "critical rejection ledger write failed");
                 Status::unavailable("critical observation rejection ledger write failed")
-            })
+            })?;
+        if !recorded {
+            return Err(Status::unavailable(
+                "critical observation rejection ledger is at its configured bound; batch retained",
+            ));
+        }
+        Ok(())
     }
 
     /// Durable admission of the selected critical interface observation
@@ -526,9 +562,15 @@ impl<S: BonsaiStore> BonsaiService<S> {
                 wire.event_time_quality, expected_time_quality
             )));
         }
+        if telemetry.gnmi_path.is_empty() {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical interface observation lacks structured gnmi path evidence".to_string(),
+            ));
+        }
         let Some(interface_name) = crate::observation::interface_name(telemetry) else {
             return Ok(CriticalAdmissionDecision::TerminalReject(
-                "critical observation does not carry supported interface identity".to_string(),
+                "critical observation does not carry supported structured interface identity"
+                    .to_string(),
             ));
         };
 
@@ -562,14 +604,19 @@ impl<S: BonsaiStore> BonsaiService<S> {
         telemetry.hostname = target.hostname.clone().unwrap_or_default();
         telemetry.role = target.role.clone().unwrap_or_default();
         telemetry.site = target.site.clone().unwrap_or_default();
+        if let Some(metadata) = telemetry.critical_observation.as_mut() {
+            metadata.device_identity = device_identity.to_string();
+            metadata.scope = grant.scope().to_string();
+        }
 
         let oper_state = if wire.is_delete {
             None
         } else {
             match telemetry.classify() {
-                crate::telemetry::TelemetryEvent::InterfaceOperStatus { oper_status, .. } => {
-                    Some(oper_status)
-                }
+                crate::telemetry::TelemetryEvent::InterfaceOperStatus {
+                    oper_status,
+                    if_name,
+                } if if_name == interface_name => Some(oper_status),
                 _ => {
                     return Ok(CriticalAdmissionDecision::TerminalReject(
                         "critical observation payload is not an interface oper-state".to_string(),
@@ -612,98 +659,32 @@ impl<S: BonsaiStore> BonsaiService<S> {
             value_json: telemetry.value.to_string(),
             record_proto: wire.encode_to_vec(),
         };
-        if let Some(equivalent) = store
-            .observation_receipt_equivalence(&record)
-            .map_err(|e| {
-                tracing::error!(%e, "critical receipt duplicate lookup failed");
-                Status::unavailable("critical receipt duplicate state unavailable")
-            })?
-        {
-            return Ok(if equivalent {
-                CriticalAdmissionDecision::Duplicate
-            } else {
-                CriticalAdmissionDecision::TerminalReject(
-                    "observation identity conflicts with different durable content".to_string(),
-                )
-            });
-        }
-
-        let rows = store.count_observation_receipts().map_err(|e| {
-            tracing::error!(%e, "critical receipt row-count check failed");
-            Status::unavailable("critical receipt store accounting unavailable")
-        })?;
-        let bytes = store.observation_receipt_storage_bytes().map_err(|e| {
-            tracing::error!(%e, "critical receipt byte accounting failed");
-            Status::unavailable("critical receipt store accounting unavailable")
-        })?;
-        if rows >= crate::observation::MAX_CRITICAL_RECEIPT_ROWS
-            || bytes >= crate::observation::MAX_CRITICAL_RECEIPT_BYTES
-        {
-            return Err(Status::unavailable(
-                "critical observation receipt store is at its configured bound for new receipts; batch retained",
-            ));
-        }
-
-        if let Some((latest_epoch, latest_sequence)) = store
-            .latest_interface_receipt_position(device_identity, grant.scope(), &interface_name)
-            .map_err(|e| {
-                tracing::error!(%e, "critical receipt source-position lookup failed");
-                Status::unavailable("critical receipt source-position state unavailable")
-            })?
-        {
-            let stale_epoch = wire.collector_epoch < latest_epoch;
-            let stale_sequence =
-                wire.collector_epoch == latest_epoch && wire.collector_sequence < latest_sequence;
-            if stale_epoch || stale_sequence {
-                return Ok(CriticalAdmissionDecision::TerminalReject(
-                    "stale collector epoch/sequence cannot overwrite newer authoritative observation"
-                        .to_string(),
-                ));
-            }
-        }
-
-        let session_prior = store
-            .latest_interface_receipt_state_in_session(
-                device_identity,
-                grant.scope(),
-                &interface_name,
-                &wire.plan_id,
-                &wire.session_id,
+        match store
+            .admit_observation_receipt(
+                &record,
+                crate::observation::MAX_CRITICAL_RECEIPT_ROWS,
+                crate::observation::MAX_CRITICAL_RECEIPT_BYTES,
             )
             .map_err(|e| {
-                tracing::error!(%e, "critical receipt session lifecycle lookup failed");
-                Status::unavailable("critical receipt lifecycle state unavailable")
-            })?;
-        let any_prior = store
-            .latest_interface_receipt_state(device_identity, grant.scope(), &interface_name)
-            .map_err(|e| {
-                tracing::error!(%e, "critical receipt lifecycle lookup failed");
-                Status::unavailable("critical receipt lifecycle state unavailable")
-            })?;
-        let reconnect_baseline = session_prior.is_none() && any_prior.is_some();
-        let lifecycle = crate::observation::classify_lifecycle(
-            session_prior.as_deref(),
-            oper_state.as_deref(),
-            wire.is_delete,
-            reconnect_baseline,
-        );
-        let mut record = record;
-        record.lifecycle = lifecycle.as_str().to_string();
-        match store.record_observation_receipt(&record).map_err(|e| {
-            tracing::error!(%e, observation_id = %wire.observation_id, "critical receipt insert failed");
-            Status::unavailable("critical observation durable receipt failed")
-        })? {
-            crate::sqlite_store::ObservationReceiptDisposition::DurablyAccepted => {
+                tracing::error!(%e, observation_id = %wire.observation_id, "critical receipt atomic admission failed");
+                Status::unavailable("critical observation durable receipt failed")
+            })? {
+            crate::sqlite_store::ObservationReceiptAdmission::DurablyAccepted { .. } => {
                 Ok(CriticalAdmissionDecision::NewlyDurable)
             }
-            crate::sqlite_store::ObservationReceiptDisposition::DuplicateAlreadyDurable => {
+            crate::sqlite_store::ObservationReceiptAdmission::DuplicateAlreadyDurable => {
                 Ok(CriticalAdmissionDecision::Duplicate)
             }
-            crate::sqlite_store::ObservationReceiptDisposition::Conflict => Ok(
+            crate::sqlite_store::ObservationReceiptAdmission::Conflict => Ok(
                 CriticalAdmissionDecision::TerminalReject(
-                    "observation identity conflicts with different durable content".to_string(),
+                    "observation identity or source position conflicts with different durable content".to_string(),
                 ),
             ),
+            crate::sqlite_store::ObservationReceiptAdmission::QuotaExhausted => {
+                Err(Status::unavailable(
+                    "critical observation receipt store is at its configured bound for new receipts; batch retained",
+                ))
+            }
         }
     }
 
@@ -2498,10 +2479,26 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                 }
             }
 
+            let critical_class_present = !update.observation_class.is_empty();
+            if critical_class_present && grant.is_none() {
+                // Critical evidence requires an authenticated source boundary.
+                // Do not write negative-ledger rows for unauthenticated input:
+                // otherwise plaintext/dev-compat callers could manufacture
+                // bounded-ledger exhaustion and deny terminal dispositions to
+                // legitimate collectors. The stream fails before mutation and
+                // the collector retains the batch as retryable/non-admitted.
+                return Err(Status::permission_denied(
+                    "critical observations require authenticated collector identity",
+                ));
+            }
+
             // Decode the bounded observation BEFORE authorization so the
             // authority class decided here is the same one the graph
             // writer will project. Malformed payloads are permanent
-            // rejections — a poison record must not retry forever.
+            // rejections — a poison record must not retry forever. Critical
+            // malformed records additionally need their explicit per-record
+            // terminal outcome; otherwise the v7 collector correctly retains
+            // the batch forever awaiting a disposition.
             let wire_update = update.clone();
             let mut telemetry = match ingest::ingest_update_to_telemetry(update) {
                 Ok(t) => t,
@@ -2513,6 +2510,26 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                     )
                     .increment(1);
                     tracing::warn!(%collector_id, %e, "telemetry record rejected: undecodable payload");
+                    if critical_class_present {
+                        let authenticated = grant
+                            .as_ref()
+                            .expect("critical presence checked above")
+                            .collector_id()
+                            .to_string();
+                        let fallback =
+                            Self::undecodable_critical_telemetry(&wire_update, &authenticated);
+                        let detail = format!("critical observation undecodable: {e}");
+                        self.record_terminal_observation_rejection(
+                            &wire_update,
+                            &fallback,
+                            &detail,
+                        )?;
+                        outcomes.push(pb::TelemetryIngestRecordOutcome {
+                            observation_id: wire_update.observation_id.clone(),
+                            disposition: "terminal_rejection".to_string(),
+                            detail,
+                        });
+                    }
                     continue;
                 }
             };
@@ -2528,7 +2545,6 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
             // authorize explicit deletes (they classify as Ignored), and a
             // legacy per-record drop here would bypass the durable terminal
             // outcome contract that the collector needs before checkpointing.
-            let critical_class_present = !wire_update.observation_class.is_empty();
             if !critical_class_present
                 && let Err(status) = self.authorize_observation(grant.as_ref(), &mut telemetry)
             {

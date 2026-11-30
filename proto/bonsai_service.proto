@@ -428,7 +428,9 @@ message TelemetryIngestResponse {
   uint64 rejected = 4;
   // New disjoint count for records already present in the durable receipt
   // log with identical immutable identity/content. accepted remains the
-  // legacy volatile-publish count and duplicates are not republished.
+  // legacy volatile-publish count. Duplicate critical records may be
+  // republished internally for projection recovery, but they are not counted
+  // as fresh volatile acceptance.
   uint64 duplicate_already_durable = 5;
   // Records newly inserted into the core durable receipt boundary.
   uint64 durably_accepted = 6;
