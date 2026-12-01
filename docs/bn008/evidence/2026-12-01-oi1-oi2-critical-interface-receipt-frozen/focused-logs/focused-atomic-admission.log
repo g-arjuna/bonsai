@@ -1,0 +1,13 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib --offline --profile ci atomic_admission -- --test-threads=2
+    Finished `ci` profile [optimized] target(s) in 0.37s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 3 tests
+test sqlite_store::tests::atomic_admission_preserves_delayed_stale_evidence_without_making_it_current ... ok
+test sqlite_store::tests::atomic_admission_enforces_quota_and_position_conflict_without_overwrite ... ok
+test sqlite_store::tests::concurrent_atomic_admissions_cannot_exceed_row_quota ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1085 filtered out; finished in 2.18s
+

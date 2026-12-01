@@ -1,0 +1,14 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib --offline --profile ci critical_interface -- --test-threads=2
+    Finished `ci` profile [optimized] target(s) in 0.31s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 4 tests
+test graph::tests::critical_interface_delete_projects_explicit_withdrawal ... ok
+test graph::tests::critical_interface_replay_is_idempotent_by_source_position ... ok
+test graph::tests::ordinary_and_critical_interface_evidence_share_one_graph_entity ... ok
+test graph::tests::stale_critical_interface_observation_cannot_overwrite_newer_projection ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1084 filtered out; finished in 3.80s
+

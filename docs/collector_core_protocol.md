@@ -124,19 +124,25 @@ For batches containing no critical records the pre-v7 equality is unchanged
 because the duplicate count is zero.
 
 Durable acceptance is a replayable receipt boundary, not proof of graph
-projection. Core startup replays unprojected retained receipts in admission
-order before opening ingest, and a bounded in-process retry pass replays rows
-whose projection state remains `untracked`, `projection_failed` or
-`authority_suppressed`. Replay reapplies the current
+projection. Core startup performs one bounded initial replay pass in durable
+admission order; it is not a claim that recovery finishes before live ingest
+opens. A periodic bounded retry pass then replays rows whose projection state
+remains `untracked`, `projection_failed` or retry-bounded
+`authority_suppressed`. Count and byte limits are enforced while reading each
+page, and a fair durable cursor prevents an early corrupt or suppressed row
+from starving independent later receipts. Replay reapplies the current
 assignment/canonical-inventory boundary: retained evidence whose collector
 assignment or canonical identity has been revoked remains durable but is not
 republished as authoritative telemetry. The graph-writer subscriber uses the
 single write coordinator's synchronous critical-write acknowledgement; only a
-successful graph transaction marks a receipt `projected`. Event-bus enqueue,
-writer-queue insertion and downstream broadcast delivery never count as
-projection completion. The narrow critical family bypasses the best-effort
-signal-policy drop surface after authenticated admission so a policy-disabled
-gNMI write cannot masquerade as successful critical projection.
+successful graph transaction marks a receipt `projected`, while a successful
+fenced no-op is recorded distinctly as `historical_not_current` or
+`authority_suppressed`. Event-bus enqueue, writer-queue insertion and
+downstream broadcast delivery never count as projection completion. Retryable
+projection failure is bounded and becomes explicitly permanent rather than
+causing unbounded retry activity. The narrow critical family bypasses the
+best-effort signal-policy drop surface after authenticated admission so a
+policy-disabled gNMI write cannot masquerade as successful critical projection.
 
 Duplicate replay may be republished to recover a crash between receipt and
 volatile publication. Projection carries the immutable collector epoch/sequence
@@ -159,14 +165,31 @@ Critical interface identity is extracted from the structured gNMI path
 evidence when present and production admission requires that evidence; the
 flattened display path remains only classifier compatibility input. Physical
 interfaces and subinterfaces are exact distinct key values, never inferred
-from dotted display-name shape. Critical graph projection keys the interface
-subject by the core-resolved canonical inventory identity plus authorization
-scope when available, not by management address alone. Device/interface graph edges and downstream
-`StateChangeEvent.device_address` still use the pre-existing canonical
-management-address surface; deployments that require two simultaneously
-registered devices with the same canonical management address are outside this
-slice because the existing device registry fails closed on canonical-address
-ambiguity.
+from dotted display-name shape. Critical graph projection deliberately uses
+the existing canonical interface entity (`management-address:interface-name`)
+shared by ordinary, native and critical evidence; it does not create a second
+`crit-if` authority. The selected operational receipt path preserves scoped
+evidence identity in SQLite and on projection metadata, but current-state
+graph projection is restricted to subjects representable unambiguously by
+that existing canonical graph identity. Conflicting same-address scoped
+subjects are retained as receipt evidence but are explicitly suppressed from
+graph mutation rather than merged incorrectly or represented through a second
+interface authority. This is not full multi-tenant graph identity support.
+
+Current-state freshness is ordered first by core-owned authority position
+(`authority_epoch`, `authority_instance`, verified collector-session
+generation and execution generation), then by collector-local transport epoch
+and sequence inside that authority domain. Collector-local epochs are never
+compared across independent authority domains. Graph rows carry an explicit
+`projection_authority_state`: rows migrated before the fence are the narrow
+all-zero `legacy` shape, while positioned rows must have complete consistent
+authority/source metadata. Partial, contradictory, negative, unexpectedly
+typed or unreadable authority metadata fails closed and must not be interpreted
+as safely unpositioned state. Critical lifecycle metadata is propagated into
+graph event generation: witnessed transitions may emit transition events,
+while baseline/reconnect/unknown-interval evidence updates current state
+without fabricating an up→down transition; stale historical evidence is
+suppressed from current projection.
 
 Terminal critical rejections — including authenticated but undecodable
 critical payloads — are recorded in a bounded Core rejection ledger before the

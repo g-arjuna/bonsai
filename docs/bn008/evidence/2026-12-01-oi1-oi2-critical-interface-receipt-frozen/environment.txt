@@ -1,0 +1,51 @@
+date=2026-12-01T09:56:17+05:30
+sha=1a7f4b4b0579d9336c0ac680fdb639ba26803f3f
+branch=feat/bn008-operational-evidence-durable-receipt
+base=f860aca0ce3b3c75b7fe99151bc953acff7b60bf
+merge_base=f860aca0ce3b3c75b7fe99151bc953acff7b60bf
+rustc: rustc 1.95.0 (59807616e 2026-04-14)
+rustc: binary: rustc
+rustc: commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860
+rustc: commit-date: 2026-04-14
+rustc: host: x86_64-unknown-linux-gnu
+rustc: release: 1.95.0
+rustc: LLVM version: 22.1.2
+cargo: cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+cargo_target_dir=/home/arjuna/.cache/bonsai-ci/build-lane
+lbug_bundle=2b38794b29bd
+cargo_build_jobs=2
+profile=ci
+kernel: Linux sai 7.0.0-44-generic #44~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 10 20:33:11 UTC 2 x86_64 x86_64 x86_64 GNU/Linux
+cpu_count=8
+mem_total_kib=48951960
+sccache_stats_begin
+Compile requests                       8
+Compile requests executed              2
+Cache hits                             0
+Cache misses                           1
+Cache misses (Rust)                    1
+Cache hits rate                     0.00 %
+Cache hits rate (Rust)              0.00 %
+Cache timeouts                         0
+Cache read errors                      0
+Forced recaches                        0
+Cache write errors                     0
+Cache errors                           0
+Compilations                           1
+Compilation failures                   0
+Non-cacheable compilations             0
+Non-cacheable calls                    6
+Non-compilation calls                  0
+Unsupported compiler calls             0
+Average cache write                0.006 s
+Average compiler                  49.635 s
+Average cache read hit             0.000 s
+Failed distributed compilations        0
+
+Non-cacheable reasons:
+crate-type                             6
+
+Cache location                  Local disk: "/home/arjuna/.cache/sccache"
+Base directories                (none)
+Use direct/preprocessor mode?   yes
+Version (client)                0.15.0
