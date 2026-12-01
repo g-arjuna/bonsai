@@ -107,12 +107,19 @@ pub(super) struct ApplySelectedPathsResponse {
 #[derive(Serialize)]
 pub(super) struct InterfaceDetailJson {
     pub(super) name: String,
-    pub(super) in_errors: i64,
-    pub(super) out_errors: i64,
-    pub(super) in_octets: i64,
-    pub(super) out_octets: i64,
-    pub(super) carrier_transitions: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) in_errors: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) out_errors: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) in_octets: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) out_octets: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) carrier_transitions: Option<i64>,
     pub(super) updated_at_ns: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) typed_metrics: Option<serde_json::Value>,
 }
 #[derive(Serialize)]
 pub(super) struct LldpNeighborJson {
@@ -224,7 +231,7 @@ use std::sync::Arc;
 
 use super::AppState;
 use super::{
-    BgpJson, SubscriptionStatusJson, compute_health, read_i64, read_str,
+    BgpJson, SubscriptionStatusJson, compute_health, read_i64, read_opt_i64, read_str,
     read_subscription_statuses, read_ts_ns,
 };
 use crate::config::{SelectedSubscriptionPath, TargetConfig};
@@ -266,7 +273,7 @@ pub(super) async fn device_detail_handler(
             .prepare(
                 "MATCH (i:Interface) WHERE i.device_address = $addr \
                      RETURN i.name, i.in_errors, i.out_errors, i.in_octets, i.out_octets, \
-                            i.carrier_transitions, i.updated_at \
+                            i.carrier_transitions, i.updated_at, i.typed_interface_metrics_json \
                      ORDER BY i.name",
             )
             .map_err(|e| e.to_string())?;
@@ -276,12 +283,13 @@ pub(super) async fn device_detail_handler(
         let ifaces: Vec<InterfaceDetailJson> = iface_rows
             .map(|row| InterfaceDetailJson {
                 name: read_str(&row[0]),
-                in_errors: read_i64(&row[1]),
-                out_errors: read_i64(&row[2]),
-                in_octets: read_i64(&row[3]),
-                out_octets: read_i64(&row[4]),
-                carrier_transitions: read_i64(&row[5]),
+                in_errors: read_opt_i64(&row[1]),
+                out_errors: read_opt_i64(&row[2]),
+                in_octets: read_opt_i64(&row[3]),
+                out_octets: read_opt_i64(&row[4]),
+                carrier_transitions: read_opt_i64(&row[5]),
                 updated_at_ns: read_ts_ns(&row[6]),
+                typed_metrics: serde_json::from_str(&read_str(&row[7])).ok(),
             })
             .collect();
 

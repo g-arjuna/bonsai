@@ -279,15 +279,33 @@ durable-receipt claim; core-only mode does not acquire device telemetry. Remote
 collector replay/forwarded records already carry collector identity and cannot
 re-enter the collector admission hook.
 
-## OI-3 prepared metric descriptor boundary
+## OI-3 typed interface metric boundary
 
 The durable receipt contract intentionally carries observation time, receipt
 time, canonical scoped interface identity, lifecycle and source/session
-provenance as separate fields so typed counters can reuse them. OI-3 must add
-metric kind, typed value, semantic unit, direction, counter width/reset
-domain, sampling cadence and coverage explicitly; it must not infer missing
-counter values as zero or treat wall-clock ingestion time as device event
-time. Counter summarization remains outside this increment.
+provenance as separate fields so typed counters can reuse them. OI-3 implements
+that narrow production slice for positively supported physical-interface
+OpenConfig and SR Linux counter paths plus OpenConfig operational speed:
+metric kind, lossless unsigned value, semantic unit, direction, counter width,
+source continuity domain, source event time, bounded same-source reorder,
+reset/wrap qualification, interval status and directional utilization are
+represented in the versioned `typed_interface_metrics_json` evidence document.
+Exact u64 values and timestamps are decimal strings in that document; legacy
+INT64 graph/API fields are compatibility-only and remain absent when a value
+is missing, invalid, contradictory or unrepresentable.
+
+This is not a general time-series database or universal metric ABI. XR/Junos
+native interface counters remain explicit unsupported typed subjects while
+their legacy compatibility projection is preserved. The processor state is
+volatile and bounded; restart creates a fresh conservative baseline rather
+than claiming cross-restart source continuity. Prometheus remote-write remains
+an f64 output conversion boundary and is not the canonical exact metric
+representation.
+
+Legacy counter summarization is compatibility evidence only. Session-bearing
+gNMI counter observations bypass both debounce dropping and mixed-session
+summary substitution so per-session event-time evidence reaches the core raw.
+Mixed legacy summaries never overwrite newer typed metric evidence.
 
 ## Forwarding Modes
 
@@ -297,12 +315,10 @@ The collector can be configured in one of three forwarding modes via `[collector
 Every decoded gNMI update is forwarded immediately to the core. No filtering is performed.
 
 ### 2. `debounced` (Default)
-Counter updates (Interface statistics) are filtered at the collector side. If multiple updates for the same (device, interface) arrive within the `counter_debounce_secs` window, only the first one is forwarded; others are dropped.
+Legacy counter updates without authoritative gNMI session provenance are filtered at the collector side. If multiple updates for the same (device, interface) arrive within the `counter_debounce_secs` window, only the first one is forwarded; others are dropped. Session-bearing gNMI counter observations are always forwarded raw because debounce would destroy event-time continuity evidence.
 
 ### 3. `summary`
-Counter updates are aggregated into 60-second UTC-aligned windows. A single `InterfaceSummary` message is sent per interface per minute, containing:
-- `min`, `max`, `mean` for each counter.
-- `delta` (difference between last and first value in the window).
+Legacy counter updates without authoritative gNMI session provenance are aggregated into 60-second UTC-aligned windows. A single `InterfaceSummary` message is sent per interface per minute, containing compatibility `min`, `max`, `mean` and wall-clock `delta` values. These summaries are not typed OI-3 rates and are not reset/counter-wrap qualified. Session-bearing gNMI counter observations bypass summarization and are forwarded raw.
 
 Non-counter events (e.g., BGP state changes, interface oper-status) are always forwarded immediately regardless of the mode.
 

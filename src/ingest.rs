@@ -1244,7 +1244,9 @@ async fn queue_bus_updates_debounced(
 
         match update {
             Some(update) => {
-                if mode != "raw" {
+                let session_bearing_gnmi =
+                    update.source_protocol == "gnmi" && !update.session_id.is_empty();
+                if mode != "raw" && !session_bearing_gnmi {
                     let classified = update.classify();
                     if let TelemetryEvent::InterfaceStats { if_name } = classified {
                         let key = format!("{}:{}", update.target, if_name);

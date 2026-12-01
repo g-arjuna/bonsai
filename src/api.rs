@@ -2389,7 +2389,7 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                     .query(
                         "MATCH (i:Interface) RETURN i.device_address, i.name, \
                      i.in_pkts, i.out_pkts, i.in_octets, i.out_octets, \
-                     i.in_errors, i.out_errors, i.updated_at",
+                     i.in_errors, i.out_errors, i.updated_at, i.typed_interface_metrics_json",
                     )
                     .map_err(|e| e.to_string())?;
                 for row in rows {
@@ -2399,7 +2399,7 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                 let mut stmt = conn.prepare(
                     "MATCH (i:Interface {device_address: $addr}) RETURN i.device_address, i.name, \
                      i.in_pkts, i.out_pkts, i.in_octets, i.out_octets, \
-                     i.in_errors, i.out_errors, i.updated_at",
+                     i.in_errors, i.out_errors, i.updated_at, i.typed_interface_metrics_json",
                 ).map_err(|e| e.to_string())?;
                 let rows = conn
                     .execute(&mut stmt, vec![("addr", Value::String(device_address))])
@@ -4238,17 +4238,29 @@ fn option_string(value: String) -> Option<String> {
 
 // row-to-proto helpers
 
+fn opt_i64_val(v: &Value) -> Option<i64> {
+    match v {
+        Value::Null(_) => None,
+        Value::Int64(n) => Some(*n),
+        Value::Int32(n) => Some(i64::from(*n)),
+        Value::Int16(n) => Some(i64::from(*n)),
+        Value::Int8(n) => Some(i64::from(*n)),
+        _ => None,
+    }
+}
+
 fn interface_from_row(row: &[Value]) -> Interface {
     Interface {
         device_address: str_val(&row[0]),
         name: str_val(&row[1]),
-        in_pkts: i64_val(&row[2]),
-        out_pkts: i64_val(&row[3]),
-        in_octets: i64_val(&row[4]),
-        out_octets: i64_val(&row[5]),
-        in_errors: i64_val(&row[6]),
-        out_errors: i64_val(&row[7]),
+        in_pkts: opt_i64_val(&row[2]),
+        out_pkts: opt_i64_val(&row[3]),
+        in_octets: opt_i64_val(&row[4]),
+        out_octets: opt_i64_val(&row[5]),
+        in_errors: opt_i64_val(&row[6]),
+        out_errors: opt_i64_val(&row[7]),
         updated_at_ns: ts_val(&row[8]),
+        typed_interface_metrics_json: str_val(&row[9]),
     }
 }
 

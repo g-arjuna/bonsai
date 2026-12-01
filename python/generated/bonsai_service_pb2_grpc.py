@@ -37,6 +37,11 @@ class BonsaiGraphStub(object):
         Args:
             channel: A grpc.Channel.
         """
+        self.GetLeader = channel.unary_unary(
+                '/bonsai.v1.BonsaiGraph/GetLeader',
+                request_serializer=bonsai__service__pb2.GetLeaderRequest.SerializeToString,
+                response_deserializer=bonsai__service__pb2.GetLeaderResponse.FromString,
+                _registered_method=True)
         self.RegisterCollector = channel.unary_stream(
                 '/bonsai.v1.BonsaiGraph/RegisterCollector',
                 request_serializer=bonsai__service__pb2.CollectorIdentity.SerializeToString,
@@ -46,6 +51,16 @@ class BonsaiGraphStub(object):
                 '/bonsai.v1.BonsaiGraph/Heartbeat',
                 request_serializer=bonsai__service__pb2.CollectorStats.SerializeToString,
                 response_deserializer=bonsai__service__pb2.HeartbeatAck.FromString,
+                _registered_method=True)
+        self.PollYangDiscoveryJobs = channel.unary_unary(
+                '/bonsai.v1.BonsaiGraph/PollYangDiscoveryJobs',
+                request_serializer=bonsai__service__pb2.PollYangDiscoveryJobsRequest.SerializeToString,
+                response_deserializer=bonsai__service__pb2.PollYangDiscoveryJobsResponse.FromString,
+                _registered_method=True)
+        self.SubmitYangDiscoveryResult = channel.unary_unary(
+                '/bonsai.v1.BonsaiGraph/SubmitYangDiscoveryResult',
+                request_serializer=bonsai__service__pb2.YangDiscoveryResult.SerializeToString,
+                response_deserializer=bonsai__service__pb2.YangDiscoveryResultAck.FromString,
                 _registered_method=True)
         self.Query = channel.unary_unary(
                 '/bonsai.v1.BonsaiGraph/Query',
@@ -137,6 +152,11 @@ class BonsaiGraphStub(object):
                 request_serializer=bonsai__service__pb2.TelemetryIngestUpdate.SerializeToString,
                 response_deserializer=bonsai__service__pb2.TelemetryIngestResponse.FromString,
                 _registered_method=True)
+        self.SubscriptionLifecycle = channel.stream_unary(
+                '/bonsai.v1.BonsaiGraph/SubscriptionLifecycle',
+                request_serializer=bonsai__service__pb2.SubscriptionLifecycleEvent.SerializeToString,
+                response_deserializer=bonsai__service__pb2.SubscriptionLifecycleResponse.FromString,
+                _registered_method=True)
         self.DetectionIngest = channel.stream_unary(
                 '/bonsai.v1.BonsaiGraph/DetectionIngest',
                 request_serializer=bonsai__service__pb2.DetectionEventIngest.SerializeToString,
@@ -175,6 +195,13 @@ class BonsaiGraphServicer(object):
     ... existing rpcs ...
     """
 
+    def GetLeader(self, request, context):
+        """G3 Session 7: Query current HA leader for collector re-homing
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def RegisterCollector(self, request, context):
         """Bidirectional streaming: collector registers and receives device assignments.
         """
@@ -184,6 +211,27 @@ class BonsaiGraphServicer(object):
 
     def Heartbeat(self, request, context):
         """Unary: periodic heartbeat from collector to core.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def PollYangDiscoveryJobs(self, request, context):
+        """M6E: collector-initiated bounded polling for authenticated remote
+        YANG discovery jobs. Jobs are only delivered to sessions that
+        negotiated the discovery contract; pre-contract collectors receive
+        discovery_supported=false and no executable work.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SubmitYangDiscoveryResult(self, request, context):
+        """M6E: authenticated submission of bounded discovery evidence. Core
+        validates collector principal, job identity/state/deadline,
+        collector/session/authority binding, device assignment and payload
+        bounds before resolving applicability — the collector never
+        approves plans or declares paths authoritative.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -302,6 +350,16 @@ class BonsaiGraphServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def SubscriptionLifecycle(self, request_iterator, context):
+        """Client-streaming: collectors report authoritative subscription
+        lifecycle transitions (M5.2B). Core registers the current session per
+        device only from authenticated, assignment-bound, authority-current
+        lifecycle evidence — telemetry alone can never self-register.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def DetectionIngest(self, request_iterator, context):
         """Client-streaming: collectors push locally-evaluated detections to core.
         """
@@ -347,6 +405,11 @@ class BonsaiGraphServicer(object):
 
 def add_BonsaiGraphServicer_to_server(servicer, server):
     rpc_method_handlers = {
+            'GetLeader': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetLeader,
+                    request_deserializer=bonsai__service__pb2.GetLeaderRequest.FromString,
+                    response_serializer=bonsai__service__pb2.GetLeaderResponse.SerializeToString,
+            ),
             'RegisterCollector': grpc.unary_stream_rpc_method_handler(
                     servicer.RegisterCollector,
                     request_deserializer=bonsai__service__pb2.CollectorIdentity.FromString,
@@ -356,6 +419,16 @@ def add_BonsaiGraphServicer_to_server(servicer, server):
                     servicer.Heartbeat,
                     request_deserializer=bonsai__service__pb2.CollectorStats.FromString,
                     response_serializer=bonsai__service__pb2.HeartbeatAck.SerializeToString,
+            ),
+            'PollYangDiscoveryJobs': grpc.unary_unary_rpc_method_handler(
+                    servicer.PollYangDiscoveryJobs,
+                    request_deserializer=bonsai__service__pb2.PollYangDiscoveryJobsRequest.FromString,
+                    response_serializer=bonsai__service__pb2.PollYangDiscoveryJobsResponse.SerializeToString,
+            ),
+            'SubmitYangDiscoveryResult': grpc.unary_unary_rpc_method_handler(
+                    servicer.SubmitYangDiscoveryResult,
+                    request_deserializer=bonsai__service__pb2.YangDiscoveryResult.FromString,
+                    response_serializer=bonsai__service__pb2.YangDiscoveryResultAck.SerializeToString,
             ),
             'Query': grpc.unary_unary_rpc_method_handler(
                     servicer.Query,
@@ -447,6 +520,11 @@ def add_BonsaiGraphServicer_to_server(servicer, server):
                     request_deserializer=bonsai__service__pb2.TelemetryIngestUpdate.FromString,
                     response_serializer=bonsai__service__pb2.TelemetryIngestResponse.SerializeToString,
             ),
+            'SubscriptionLifecycle': grpc.stream_unary_rpc_method_handler(
+                    servicer.SubscriptionLifecycle,
+                    request_deserializer=bonsai__service__pb2.SubscriptionLifecycleEvent.FromString,
+                    response_serializer=bonsai__service__pb2.SubscriptionLifecycleResponse.SerializeToString,
+            ),
             'DetectionIngest': grpc.stream_unary_rpc_method_handler(
                     servicer.DetectionIngest,
                     request_deserializer=bonsai__service__pb2.DetectionEventIngest.FromString,
@@ -492,6 +570,33 @@ class BonsaiGraph(object):
     """
 
     @staticmethod
+    def GetLeader(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bonsai.v1.BonsaiGraph/GetLeader',
+            bonsai__service__pb2.GetLeaderRequest.SerializeToString,
+            bonsai__service__pb2.GetLeaderResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def RegisterCollector(request,
             target,
             options=(),
@@ -535,6 +640,60 @@ class BonsaiGraph(object):
             '/bonsai.v1.BonsaiGraph/Heartbeat',
             bonsai__service__pb2.CollectorStats.SerializeToString,
             bonsai__service__pb2.HeartbeatAck.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def PollYangDiscoveryJobs(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bonsai.v1.BonsaiGraph/PollYangDiscoveryJobs',
+            bonsai__service__pb2.PollYangDiscoveryJobsRequest.SerializeToString,
+            bonsai__service__pb2.PollYangDiscoveryJobsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SubmitYangDiscoveryResult(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bonsai.v1.BonsaiGraph/SubmitYangDiscoveryResult',
+            bonsai__service__pb2.YangDiscoveryResult.SerializeToString,
+            bonsai__service__pb2.YangDiscoveryResultAck.FromString,
             options,
             channel_credentials,
             insecure,
@@ -1021,6 +1180,33 @@ class BonsaiGraph(object):
             '/bonsai.v1.BonsaiGraph/TelemetryIngest',
             bonsai__service__pb2.TelemetryIngestUpdate.SerializeToString,
             bonsai__service__pb2.TelemetryIngestResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SubscriptionLifecycle(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/bonsai.v1.BonsaiGraph/SubscriptionLifecycle',
+            bonsai__service__pb2.SubscriptionLifecycleEvent.SerializeToString,
+            bonsai__service__pb2.SubscriptionLifecycleResponse.FromString,
             options,
             channel_credentials,
             insecure,

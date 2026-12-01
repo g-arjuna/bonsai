@@ -268,8 +268,9 @@ pub(super) struct LinkJson {
     dst_device: String,
     dst_iface: String,
     /// Combined bytes on this link (sum of both interface in_octets + out_octets) — used for
-    /// link utilisation heatmap. Zero when counter data is unavailable.
-    bytes_total: i64,
+    /// link utilisation heatmap. Null when any contributing counter is unavailable;
+    /// unavailable evidence is never exported as zero.
+    bytes_total: Option<i64>,
     /// True for MGMT_LINK edges (out-of-band management plane). Hidden by default in the UI.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     is_mgmt: bool,
@@ -2576,6 +2577,17 @@ pub(super) fn read_i64(v: &Value) -> i64 {
     match v {
         Value::Int64(n) => *n,
         _ => 0,
+    }
+}
+
+pub(super) fn read_opt_i64(v: &Value) -> Option<i64> {
+    match v {
+        Value::Null(_) => None,
+        Value::Int64(n) => Some(*n),
+        Value::Int32(n) => Some(i64::from(*n)),
+        Value::Int16(n) => Some(i64::from(*n)),
+        Value::Int8(n) => Some(i64::from(*n)),
+        _ => None,
     }
 }
 

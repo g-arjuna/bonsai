@@ -18,7 +18,8 @@ verify them at runtime.
 - `[retention] max_state_change_events` (default 10000) hard-caps total event count.
 - `[event_bus] capacity` (default 512) caps broadcast channel queue depth. Worst-case bound: `capacity × max_message_size × subscriber_count`.
 - `[archive] max_batch_rows` (default 1000) caps in-flight archive buffer.
-- `CounterSummarizer.max_entries` (default 1024) caps summarizer state.
+- `CounterSummarizer.max_entries` (default 1024) caps legacy compatibility summarizer state.
+- `[graph.typed_interface_metrics] max_series` (default 8192) caps live typed interface metric series in the volatile continuity processor; `max_samples_per_series` (default 32) caps same-source event-time reorder state per series. Eviction is explicit coverage loss (`bonsai_interface_metric_series_evictions_total` / `bonsai_interface_metric_sample_evictions_total`), never silent reuse. `max_reorder_ns`, `max_interval_ns`, `max_baseline_age_ns`, and `speed_max_age_ns` bound ordering/freshness decisions and are restart-required startup configuration.
 - Graph-writer debounce map: LruCache, capacity 1024 entries (bounded; pre-v12 was an unbounded HashMap).
 
 **Observable**: `bonsai_memory_rss_bytes` (Prometheus gauge, sampled every 60s).
@@ -103,6 +104,14 @@ max_graph_bytes = 10737418240     # 10 GB
 
 [archive]
 compression_level = 12      # keep at 12; level 22 not worth CPU cost
+
+[graph.typed_interface_metrics]
+max_series = 8192
+max_samples_per_series = 32
+max_reorder_ns = 5000000000
+max_interval_ns = 180000000000
+max_baseline_age_ns = 300000000000
+speed_max_age_ns = 86400000000000
 ```
 
 Memory footprint scales approximately as:

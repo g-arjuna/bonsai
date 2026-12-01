@@ -30,7 +30,7 @@ pub(super) fn schema_components() -> serde_json::Value {
                     "src_iface": { "type": "string" },
                     "dst_device": { "type": "string" },
                     "dst_iface": { "type": "string" },
-                    "bytes_total": { "type": "integer", "description": "Sum of in_octets+out_octets on both ends — used for utilisation heatmap colouring" },
+                    "bytes_total": { "type": ["integer", "null"], "description": "Sum of in_octets+out_octets on both ends when all counters are present; null means unavailable, never fabricated zero" },
                     "is_mgmt": { "type": "boolean", "description": "True for out-of-band management-plane LLDP links" }
                 }
             },

@@ -1105,7 +1105,7 @@ pub(crate) fn extract_bracketed(path: &str, prefix: &str) -> Option<String> {
 
 /// Look up a JSON key, also accepting namespace-prefixed variants (cEOS JSON_IETF
 /// returns keys like `"openconfig-interfaces:in-pkts"` instead of `"in-pkts"`).
-fn json_find<'a>(obj: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+pub(crate) fn json_find<'a>(obj: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
     if let Some(v) = obj.get(key) {
         return Some(v);
     }

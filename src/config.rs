@@ -1751,12 +1751,70 @@ impl Default for ParserSidecarConfig {
 
 // ── Graph database ────────────────────────────────────────────────────────────
 
+#[derive(Deserialize, Clone)]
+pub struct TypedInterfaceMetricsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_metric_max_series")]
+    pub max_series: usize,
+    #[serde(default = "default_metric_max_samples_per_series")]
+    pub max_samples_per_series: usize,
+    #[serde(default = "default_metric_max_reorder_ns")]
+    pub max_reorder_ns: u64,
+    #[serde(default = "default_metric_max_interval_ns")]
+    pub max_interval_ns: u64,
+    #[serde(default = "default_metric_max_baseline_age_ns")]
+    pub max_baseline_age_ns: u64,
+    #[serde(default = "default_metric_speed_max_age_ns")]
+    pub speed_max_age_ns: u64,
+}
+
+impl Default for TypedInterfaceMetricsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_series: default_metric_max_series(),
+            max_samples_per_series: default_metric_max_samples_per_series(),
+            max_reorder_ns: default_metric_max_reorder_ns(),
+            max_interval_ns: default_metric_max_interval_ns(),
+            max_baseline_age_ns: default_metric_max_baseline_age_ns(),
+            speed_max_age_ns: default_metric_speed_max_age_ns(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_metric_max_series() -> usize {
+    8192
+}
+fn default_metric_max_samples_per_series() -> usize {
+    32
+}
+fn default_metric_max_reorder_ns() -> u64 {
+    5_000_000_000
+}
+fn default_metric_max_interval_ns() -> u64 {
+    180_000_000_000
+}
+fn default_metric_max_baseline_age_ns() -> u64 {
+    300_000_000_000
+}
+fn default_metric_speed_max_age_ns() -> u64 {
+    86_400_000_000_000
+}
+
 #[derive(Deserialize, Default)]
 pub struct GraphConfig {
     /// LadybugDB buffer pool size in bytes.
     /// Default: min(2 GiB, 25 % of system RAM) for core; min(256 MiB, 10 %) for collector.
     /// Set explicitly in [graph] to override the auto-detected default.
     pub buffer_pool_bytes: Option<u64>,
+    /// OI-3 typed interface metric processing bounds. Applied at GraphStore
+    /// startup; changing these values requires restart in this implementation.
+    #[serde(default)]
+    pub typed_interface_metrics: TypedInterfaceMetricsConfig,
 }
 
 /// Detect physical RAM size by reading /proc/meminfo on Linux; returns 8 GiB fallback elsewhere.

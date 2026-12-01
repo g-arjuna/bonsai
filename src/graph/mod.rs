@@ -25,6 +25,7 @@ use self::common::{
 };
 use crate::config::{DdosConfig, TargetConfig};
 use crate::correlation_buffer::{CorrelationBuffer, CorrelationKey, semantic_key_for_event};
+use crate::interface_metrics::InterfaceMetricProcessor;
 use crate::signal_filter::{SignalFilter, signal_type_for_path};
 use crate::signals::snmp::SnmpFact;
 use crate::signals::syslog::SyslogFact;
@@ -32,8 +33,7 @@ use crate::store::BonsaiStore;
 use crate::streaming::bgp_ls::BgpLsEvent;
 use crate::streaming::bmp::BmpEvent;
 use crate::telemetry::{
-    TelemetryEvent, TelemetryUpdate, extract_bracketed, json_f64, json_i64, json_i64_multi,
-    json_str,
+    TelemetryEvent, TelemetryUpdate, extract_bracketed, json_f64, json_i64, json_str,
 };
 
 pub const REMEDIATION_TRUST_CUTOFF_ISO: &str = "2026-04-20T09:32:50+00:00";
@@ -365,6 +365,10 @@ pub struct GraphStore {
     /// Never reachable through HTTP APIs — deployment policy comes from
     /// `crate::auth_store::auth_required_by_deployment()`.
     pub auth_enforcement_override: std::sync::atomic::AtomicU8,
+    /// OI-3 bounded typed interface metric continuity/interval processor.
+    /// Volatile by design: it is not the critical receipt journal or a
+    /// historical metrics database. The graph-write lane serializes updates.
+    pub interface_metric_processor: Arc<Mutex<InterfaceMetricProcessor>>,
 }
 
 impl GraphStore {
@@ -437,6 +441,7 @@ impl GraphStore {
             signal_filter: SignalFilter::new(),
             auth_store,
             auth_enforcement_override: std::sync::atomic::AtomicU8::new(0),
+            interface_metric_processor: Arc::new(Mutex::new(InterfaceMetricProcessor::default())),
         };
 
         let t = Instant::now();
@@ -481,6 +486,27 @@ impl GraphStore {
     /// Configured LadybugDB buffer pool cap in bytes (for memory health reporting).
     pub fn buffer_pool_bytes(&self) -> u64 {
         self.buffer_pool_bytes
+    }
+
+    /// Apply the centrally configured typed interface metric bounds at startup.
+    /// This intentionally replaces the processor rather than merging live state:
+    /// changing continuity/ordering bounds is restart-required configuration.
+    pub fn configure_interface_metrics(&self, cfg: &crate::config::TypedInterfaceMetricsConfig) {
+        let processor = InterfaceMetricProcessor::new(
+            crate::interface_metrics::InterfaceMetricProcessorConfig {
+                enabled: cfg.enabled,
+                max_series: cfg.max_series,
+                max_samples_per_series: cfg.max_samples_per_series,
+                max_reorder_ns: cfg.max_reorder_ns,
+                max_interval_ns: cfg.max_interval_ns,
+                max_baseline_age_ns: cfg.max_baseline_age_ns,
+                speed_max_age_ns: cfg.speed_max_age_ns,
+            },
+        );
+        *self
+            .interface_metric_processor
+            .lock()
+            .expect("interface metric processor poisoned") = processor;
     }
 }
 
@@ -1580,6 +1606,17 @@ impl GraphStore {
             "Interface",
             "projection_authority_state",
             "STRING DEFAULT 'legacy'",
+        )?;
+        // OI-3: versioned typed metric evidence. Exact unsigned integers and
+        // event-time/interval qualification live in this JSON document so a
+        // legacy INT64 counter property can never fabricate an unrepresentable
+        // u64 value. Individual metric timestamps inside the document are the
+        // metric freshness authority; the legacy shared updated_at is not.
+        alter_add_column(
+            &conn,
+            "Interface",
+            "typed_interface_metrics_json",
+            "STRING DEFAULT ''",
         )?;
 
         // Migration: add full_address to Location for ServiceNow enrichment.
@@ -4223,6 +4260,7 @@ impl GraphStore {
         let write_lock = Arc::clone(&self.write_lock);
         let corr_buf = Arc::clone(&self.correlation_buffer);
         let sig_filter = self.signal_filter.clone();
+        let metric_processor = Arc::clone(&self.interface_metric_processor);
         let target = update.target.clone();
         tokio::task::spawn_blocking(move || {
             metrics::counter!("bonsai_telemetry_updates_total", "target" => target.clone())
@@ -4240,7 +4278,14 @@ impl GraphStore {
             // their own.
             conn.query("BEGIN TRANSACTION")
                 .context("begin single-write transaction")?;
-            let result = write_blocking(&conn, &update, &event_tx, &corr_buf, &sig_filter);
+            let result = write_blocking(
+                &conn,
+                &update,
+                &event_tx,
+                &corr_buf,
+                &sig_filter,
+                &metric_processor,
+            );
             match result {
                 Ok(()) => {
                     // lbug rolls the whole transaction back on ANY
@@ -4317,6 +4362,7 @@ impl GraphStore {
         let write_lock = Arc::clone(&self.write_lock);
         let corr_buf = Arc::clone(&self.correlation_buffer);
         let sig_filter = self.signal_filter.clone();
+        let metric_processor = Arc::clone(&self.interface_metric_processor);
         tokio::task::spawn_blocking(move || {
             let t0 = Instant::now();
             let _guard = write_lock.lock().expect("write lock poisoned");
@@ -4336,7 +4382,14 @@ impl GraphStore {
             for update in &updates {
                 metrics::counter!("bonsai_telemetry_updates_total", "target" => update.target.clone())
                     .increment(1);
-                if let Err(error) = write_blocking(&conn, &update, &event_tx, &corr_buf, &sig_filter) {
+                if let Err(error) = write_blocking(
+                    &conn,
+                    update,
+                    &event_tx,
+                    &corr_buf,
+                    &sig_filter,
+                    &metric_processor,
+                ) {
                     // Log individual failures but keep processing — a single bad update
                     // from buggy device firmware must not poison the entire batch (C-1).
                     tracing::warn!(
@@ -4357,7 +4410,12 @@ impl GraphStore {
                     // each in its own transaction.
                     for update in failed_updates {
                         retry_update_individually(
-                            &db, update, &event_tx, &corr_buf, &sig_filter,
+                            &db,
+                            update,
+                            &event_tx,
+                            &corr_buf,
+                            &sig_filter,
+                            &metric_processor,
                         );
                     }
                     if errors > 0 {
@@ -4382,7 +4440,12 @@ impl GraphStore {
                         );
                         for update in failed_updates {
                             retry_update_individually(
-                                &db, update, &event_tx, &corr_buf, &sig_filter,
+                                &db,
+                                update,
+                                &event_tx,
+                                &corr_buf,
+                                &sig_filter,
+                                &metric_processor,
                             );
                         }
                     } else {
@@ -4394,7 +4457,12 @@ impl GraphStore {
                         );
                         for update in updates {
                             retry_update_individually(
-                                &db, update, &event_tx, &corr_buf, &sig_filter,
+                                &db,
+                                update,
+                                &event_tx,
+                                &corr_buf,
+                                &sig_filter,
+                                &metric_processor,
                             );
                         }
                     }
@@ -6264,6 +6332,7 @@ fn retry_update_individually(
     event_tx: &broadcast::Sender<BonsaiEvent>,
     corr_buf: &CorrelationBuffer,
     sig_filter: &SignalFilter,
+    metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
 ) {
     let target = update.target.clone();
     let path = update.path.clone();
@@ -6272,7 +6341,14 @@ fn retry_update_individually(
         single_conn
             .query("BEGIN TRANSACTION")
             .context("begin fallback write transaction")?;
-        let write_result = write_blocking(&single_conn, &update, event_tx, corr_buf, sig_filter);
+        let write_result = write_blocking(
+            &single_conn,
+            &update,
+            event_tx,
+            corr_buf,
+            sig_filter,
+            metric_processor,
+        );
         match write_result {
             Ok(()) => single_conn
                 .query("COMMIT")
@@ -6330,6 +6406,7 @@ fn write_blocking(
     event_tx: &broadcast::Sender<BonsaiEvent>,
     corr_buf: &CorrelationBuffer,
     sig_filter: &SignalFilter,
+    metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
 ) -> Result<()> {
     let critical_interface = update
         .critical_observation
@@ -6353,6 +6430,17 @@ fn write_blocking(
         return emit_oper_status_withdrawal(conn, update, &if_name, event_tx, corr_buf);
     }
 
+    // OpenConfig Ethernet operational speed is gauge evidence for the same
+    // canonical Interface entity. It is not an InterfaceStats classifier event,
+    // so handle it before the legacy event dispatch without creating a second
+    // interface authority.
+    if update.path.contains("interfaces/interface[name=")
+        && update.path.contains("/ethernet/state")
+        && !update.path.contains("/subinterface")
+    {
+        return write_interface_metric_evidence_only(conn, update, metric_processor);
+    }
+
     match update.classify() {
         TelemetryEvent::InterfaceStats { if_name } => {
             // Skip interfaces with no data (SR Linux sends empty {} for unconfigured ports)
@@ -6364,7 +6452,7 @@ fn write_blocking(
             {
                 return Ok(());
             }
-            write_interface(conn, update, &if_name)
+            write_interface(conn, update, &if_name, metric_processor)
         }
         TelemetryEvent::InterfaceSummary { if_name } => {
             write_interface_summary(conn, update, &if_name)
@@ -7375,16 +7463,51 @@ fn write_sflow_counters(
     Ok(())
 }
 
+fn summary_counter_max(counters: &JsonValue, aliases: &[&str]) -> LegacyCounterValue {
+    let mut values = Vec::new();
+    let mut invalid = false;
+    for alias in aliases {
+        if let Some(counter) = crate::telemetry::json_find(counters, alias)
+            && let Some(max) = counter.get("max")
+        {
+            let parsed = match max {
+                JsonValue::Number(n) => n.as_u64(),
+                JsonValue::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.starts_with('+') {
+                        None
+                    } else {
+                        trimmed.parse::<u64>().ok()
+                    }
+                }
+                _ => None,
+            };
+            if let Some(value) = parsed {
+                values.push(value);
+            } else {
+                invalid = true;
+            }
+        }
+    }
+    if values.is_empty() {
+        if invalid {
+            LegacyCounterValue::Invalid
+        } else {
+            LegacyCounterValue::Missing
+        }
+    } else if invalid || values.iter().any(|value| *value != values[0]) {
+        LegacyCounterValue::Invalid
+    } else {
+        LegacyCounterValue::Value(values[0])
+    }
+}
+
 fn write_interface_summary(
     conn: &Connection<'_>,
     u: &TelemetryUpdate,
     if_name: &str,
 ) -> Result<()> {
-    let bare = crate::registry::strip_port(&u.target);
-    let id = format!("{}:{}", bare, if_name);
-    let now = ts(u.timestamp_ns);
-
-    upsert_device(conn, &u.target, &u.vendor, &u.hostname, "", "", now.clone())?;
+    let id = upsert_interface_shell(conn, u, if_name)?;
 
     let summary = u
         .value
@@ -7393,92 +7516,106 @@ fn write_interface_summary(
     let counters = summary
         .get("counters")
         .context("missing counters in summary")?;
+    let typed_existing = read_interface_metrics_state(conn, &id)?;
+    let event_time_u64 = u64::try_from(u.timestamp_ns).unwrap_or(0);
 
-    let get_max = |aliases: &[&str]| -> i64 {
-        for &alias in aliases {
-            if let Some(c) = counters.get(alias)
-                && let Some(max) = c.get("max").and_then(|v| v.as_i64())
+    // Legacy wall-clock counter summaries are compatibility evidence only.
+    // They are not typed OI-3 rates and never overwrite newer typed metric
+    // evidence. Missing aggregate fields remain absent rather than zero.
+    let specs: Vec<(&str, &[&str], Option<&str>)> = vec![
+        (
+            "in_pkts",
+            &["in-packets", "input-packets", "in-pkts"],
+            Some(crate::interface_metrics::InterfaceMetric::ReceivePackets.id()),
+        ),
+        (
+            "out_pkts",
+            &["out-packets", "packets-sent", "output-packets", "out-pkts"],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitPackets.id()),
+        ),
+        (
+            "in_octets",
+            &["in-octets", "bytes-received", "input-bytes"],
+            Some(crate::interface_metrics::InterfaceMetric::ReceiveOctets.id()),
+        ),
+        (
+            "out_octets",
+            &["out-octets", "bytes-sent", "output-bytes"],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitOctets.id()),
+        ),
+        (
+            "in_errors",
+            &[
+                "in-error-packets",
+                "input-total-errors",
+                "input-errors",
+                "in-errors",
+            ],
+            Some(crate::interface_metrics::InterfaceMetric::ReceiveErrors.id()),
+        ),
+        (
+            "out_errors",
+            &[
+                "out-error-packets",
+                "output-total-errors",
+                "output-errors",
+                "out-errors",
+            ],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitErrors.id()),
+        ),
+        (
+            "in_discards",
+            &["in-discarded-packets", "in-discards"],
+            Some(crate::interface_metrics::InterfaceMetric::ReceiveDiscards.id()),
+        ),
+        (
+            "out_discards",
+            &["out-discarded-packets", "out-discards"],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitDiscards.id()),
+        ),
+        ("carrier_transitions", &["carrier-transitions"], None),
+    ];
+    let mut observed: Vec<(&str, i64)> = Vec::new();
+    for (column, aliases, metric_id) in specs {
+        if let LegacyCounterValue::Value(value) = summary_counter_max(counters, aliases) {
+            let Ok(value_i64) = i64::try_from(value) else {
+                continue;
+            };
+            if let Some(metric_id) = metric_id
+                && typed_metric_event_time_ns(typed_existing.as_ref(), metric_id)
+                    .is_some_and(|existing_ns| event_time_u64 < existing_ns)
             {
-                return max;
+                continue;
             }
+            observed.push((column, value_i64));
         }
-        0
-    };
-
-    let in_pkts = get_max(&["in-packets", "input-packets", "in-pkts"]);
-    let out_pkts = get_max(&["out-packets", "packets-sent", "output-packets", "out-pkts"]);
-    let in_octets = get_max(&["in-octets", "bytes-received", "input-bytes"]);
-    let out_octets = get_max(&["out-octets", "bytes-sent", "output-bytes"]);
-    let in_errors = get_max(&[
-        "in-error-packets",
-        "input-total-errors",
-        "input-errors",
-        "in-errors",
-    ]);
-    let out_errors = get_max(&[
-        "out-error-packets",
-        "output-total-errors",
-        "output-errors",
-        "out-errors",
-    ]);
-    let carrier = get_max(&["carrier-transitions"]);
-
-    let mut stmt = conn.prepare(
-        "MERGE (n:Interface {id: $id}) \
-         ON CREATE SET \
-           n.device_address = $addr, n.name = $name, \
-           n.in_pkts = $in_p, n.out_pkts = $out_p, \
-           n.in_octets = $in_o, n.out_octets = $out_o, \
-           n.in_errors = $in_e, n.out_errors = $out_e, \
-           n.carrier_transitions = $carrier, \
-           n.updated_at = $ts \
-         ON MATCH SET \
-           n.in_pkts = $in_p, n.out_pkts = $out_p, \
-           n.in_octets = $in_o, n.out_octets = $out_o, \
-           n.in_errors = $in_e, n.out_errors = $out_e, \
-           n.carrier_transitions = $carrier, \
-           n.updated_at = $ts",
-    )?;
-
-    conn.execute(
-        &mut stmt,
-        vec![
+    }
+    if !observed.is_empty() {
+        let assignments = observed
+            .iter()
+            .map(|(column, _)| format!("i.{column} = ${column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query =
+            format!("MATCH (i:Interface {{id: $id}}) SET {assignments}, i.updated_at = $ts");
+        let mut stmt = conn
+            .prepare(&query)
+            .context("prepare interface summary compatibility write")?;
+        let mut params = vec![
             ("id", Value::String(id.clone())),
-            ("addr", Value::String(bare.to_string())),
-            ("name", Value::String(if_name.to_string())),
-            ("in_p", Value::Int64(in_pkts)),
-            ("out_p", Value::Int64(out_pkts)),
-            ("in_o", Value::Int64(in_octets)),
-            ("out_o", Value::Int64(out_octets)),
-            ("in_e", Value::Int64(in_errors)),
-            ("out_e", Value::Int64(out_errors)),
-            ("carrier", Value::Int64(carrier)),
-            ("ts", now),
-        ],
-    )
-    .context("execute interface summary upsert")?;
-
-    // Ensure the Device→Interface edge exists
-    let mut edge_stmt = conn
-        .prepare(
-            "MATCH (d:Device {address: $addr}), (i:Interface {id: $id}) \
-         MERGE (d)-[:HAS_INTERFACE]->(i)",
-        )
-        .context("prepare HAS_INTERFACE merge for summary")?;
-
-    conn.execute(
-        &mut edge_stmt,
-        vec![
-            ("addr", Value::String(bare.to_string())),
-            ("id", Value::String(id.clone())),
-        ],
-    )
-    .context("execute HAS_INTERFACE merge for summary")?;
+            ("ts", ts(u.timestamp_ns)),
+        ];
+        for (column, value) in &observed {
+            params.push((*column, Value::Int64(*value)));
+        }
+        conn.execute(&mut stmt, params)
+            .context("execute interface summary compatibility write")?;
+    }
 
     // Distributed collectors forward counter summaries instead of every raw
     // counter update. Those summaries still create Interface nodes, so they
     // must trigger the same LLDP backfill as the raw interface writer.
-    let _ = backfill_connected_to(conn, bare, if_name);
+    let _ = backfill_connected_to(conn, crate::registry::strip_port(&u.target), if_name);
 
     Ok(())
 }
@@ -7643,124 +7780,111 @@ fn write_remediation_trust_mark(
     Ok(())
 }
 
-fn write_interface(conn: &Connection<'_>, u: &TelemetryUpdate, if_name: &str) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LegacyCounterValue {
+    Missing,
+    Invalid,
+    Value(u64),
+}
+
+pub(crate) fn legacy_counter_value(obj: &JsonValue, aliases: &[&str]) -> LegacyCounterValue {
+    let mut values = Vec::new();
+    let mut invalid = false;
+    for alias in aliases {
+        if let Some(raw) = crate::telemetry::json_find(obj, alias) {
+            let parsed = match raw {
+                JsonValue::Number(n) => n.as_u64(),
+                JsonValue::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.starts_with('+') {
+                        None
+                    } else {
+                        trimmed.parse::<u64>().ok()
+                    }
+                }
+                _ => None,
+            };
+            if let Some(value) = parsed {
+                values.push(value);
+            } else {
+                invalid = true;
+            }
+        }
+    }
+    if values.is_empty() {
+        if invalid {
+            LegacyCounterValue::Invalid
+        } else {
+            LegacyCounterValue::Missing
+        }
+    } else if invalid || values.iter().any(|value| *value != values[0]) {
+        // Contradictory aliases are evidence of an ambiguous observation;
+        // field order must never pick a winner silently.
+        LegacyCounterValue::Invalid
+    } else {
+        LegacyCounterValue::Value(values[0])
+    }
+}
+
+fn typed_metric_event_time_ns(state_json: Option<&JsonValue>, metric_id: &str) -> Option<u64> {
+    state_json?
+        .get("metrics")?
+        .get(metric_id)?
+        .get("event_time_ns")?
+        .as_str()?
+        .parse::<u64>()
+        .ok()
+}
+
+fn read_interface_metrics_state(conn: &Connection<'_>, id: &str) -> Result<Option<JsonValue>> {
+    let mut stmt = conn
+        .prepare("MATCH (i:Interface {id: $id}) RETURN i.typed_interface_metrics_json")
+        .context("prepare typed interface metric state read")?;
+    let mut rows = conn
+        .execute(&mut stmt, vec![("id", Value::String(id.to_string()))])
+        .context("execute typed interface metric state read")?;
+    let Some(row) = rows.next() else {
+        return Ok(None);
+    };
+    let raw = read_str(&row[0]);
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Ok(serde_json::from_str(&raw).ok())
+}
+
+fn upsert_interface_shell(
+    conn: &Connection<'_>,
+    u: &TelemetryUpdate,
+    if_name: &str,
+) -> Result<String> {
     let bare = crate::registry::strip_port(&u.target);
     let id = format!("{}:{}", bare, if_name);
     let now = ts(u.timestamp_ns);
-
-    upsert_device(conn, &u.target, &u.vendor, &u.hostname, "", "", now.clone())?;
-
+    upsert_device(conn, &u.target, &u.vendor, &u.hostname, "", "", now)?;
     let mut stmt = conn
         .prepare(
             "MERGE (i:Interface {id: $id}) \
-         ON CREATE SET \
-           i.device_address = $addr, i.name = $name, \
-           i.in_pkts = $in_pkts, i.out_pkts = $out_pkts, \
-           i.in_octets = $in_octets, i.out_octets = $out_octets, \
-           i.in_errors = $in_errors, i.out_errors = $out_errors, \
-           i.carrier_transitions = $carrier, i.updated_at = $ts \
-         ON MATCH SET \
-           i.in_pkts = $in_pkts, i.out_pkts = $out_pkts, \
-           i.in_octets = $in_octets, i.out_octets = $out_octets, \
-           i.in_errors = $in_errors, i.out_errors = $out_errors, \
-           i.carrier_transitions = $carrier, i.updated_at = $ts",
+             ON CREATE SET i.device_address = $addr, i.name = $name \
+             ON MATCH SET i.name = $name",
         )
-        .context("prepare interface upsert")?;
-
+        .context("prepare interface shell upsert")?;
     conn.execute(
         &mut stmt,
         vec![
             ("id", Value::String(id.clone())),
             ("addr", Value::String(bare.to_string())),
             ("name", Value::String(if_name.to_string())),
-            // Field name priority: SRL native → XR native → Junos native → OC
-            (
-                "in_pkts",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "in-packets",       // SRL native
-                        "packets-received", // XR native (generic-counters)
-                        "input-packets",    // Junos native
-                        "in-pkts",          // OC
-                    ],
-                )),
-            ),
-            (
-                "out_pkts",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "out-packets",    // SRL native
-                        "packets-sent",   // XR native
-                        "output-packets", // Junos native
-                        "out-pkts",       // OC
-                    ],
-                )),
-            ),
-            (
-                "in_octets",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "in-octets",      // SRL native & OC
-                        "bytes-received", // XR native
-                        "input-bytes",    // Junos native
-                    ],
-                )),
-            ),
-            (
-                "out_octets",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "out-octets",   // SRL native & OC
-                        "bytes-sent",   // XR native
-                        "output-bytes", // Junos native
-                    ],
-                )),
-            ),
-            (
-                "in_errors",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "in-error-packets",   // SRL native
-                        "input-total-errors", // XR native
-                        "input-errors",       // Junos native
-                        "in-errors",          // OC
-                    ],
-                )),
-            ),
-            (
-                "out_errors",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "out-error-packets",   // SRL native
-                        "output-total-errors", // XR native
-                        "output-errors",       // Junos native
-                        "out-errors",          // OC
-                    ],
-                )),
-            ),
-            (
-                "carrier",
-                Value::Int64(json_i64(&u.value, "carrier-transitions")),
-            ),
-            ("ts", now.clone()),
         ],
     )
-    .context("execute interface upsert")?;
+    .context("execute interface shell upsert")?;
 
-    // Ensure the Device→Interface edge exists
     let mut edge_stmt = conn
         .prepare(
             "MATCH (d:Device {address: $addr}), (i:Interface {id: $id}) \
-         MERGE (d)-[:HAS_INTERFACE]->(i)",
+             MERGE (d)-[:HAS_INTERFACE]->(i)",
         )
         .context("prepare HAS_INTERFACE merge")?;
-
     conn.execute(
         &mut edge_stmt,
         vec![
@@ -7769,10 +7893,191 @@ fn write_interface(conn: &Connection<'_>, u: &TelemetryUpdate, if_name: &str) ->
         ],
     )
     .context("execute HAS_INTERFACE merge")?;
+    Ok(id)
+}
+
+fn persist_typed_metric_output(
+    conn: &Connection<'_>,
+    id: &str,
+    existing: Option<&JsonValue>,
+    output: &crate::interface_metrics::MetricProcessOutput,
+) -> Result<()> {
+    if output.projections.is_empty() && output.issues.is_empty() && !output.unsupported_subject {
+        return Ok(());
+    }
+    let existing_raw = existing.map(|v| v.to_string());
+    let merged =
+        crate::interface_metrics::merge_metric_output_json(existing_raw.as_deref(), output);
+    let mut stmt = conn
+        .prepare("MATCH (i:Interface {id: $id}) SET i.typed_interface_metrics_json = $metrics_json")
+        .context("prepare typed interface metric evidence write")?;
+    conn.execute(
+        &mut stmt,
+        vec![
+            ("id", Value::String(id.to_string())),
+            ("metrics_json", Value::String(merged)),
+        ],
+    )
+    .context("execute typed interface metric evidence write")?;
+    Ok(())
+}
+
+/// Speed/gauge-only evidence writer. Counter updates use write_interface so
+/// legacy compatibility projection and typed evidence share one read-merge-write
+/// boundary and cannot overwrite newer typed evidence with a late legacy value.
+fn write_interface_metric_evidence_only(
+    conn: &Connection<'_>,
+    u: &TelemetryUpdate,
+    metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
+) -> Result<()> {
+    let output = {
+        metric_processor
+            .lock()
+            .expect("interface metric processor poisoned")
+            .process_update(u)
+    };
+    let Some(if_name) = output.interface_name.clone() else {
+        return Ok(());
+    };
+    let id = upsert_interface_shell(conn, u, &if_name)?;
+    let existing = read_interface_metrics_state(conn, &id)?;
+    persist_typed_metric_output(conn, &id, existing.as_ref(), &output)?;
+    let _ = backfill_connected_to(conn, crate::registry::strip_port(&u.target), &if_name);
+    Ok(())
+}
+
+fn write_interface(
+    conn: &Connection<'_>,
+    u: &TelemetryUpdate,
+    if_name: &str,
+    metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
+) -> Result<()> {
+    // Subinterface counters are structured evidence for a different subject;
+    // never collapse them into the physical parent interface.
+    if u.path.contains("/subinterface") {
+        return Ok(());
+    }
+
+    let output = {
+        metric_processor
+            .lock()
+            .expect("interface metric processor poisoned")
+            .process_update(u)
+    };
+    let id = upsert_interface_shell(conn, u, if_name)?;
+    let typed_existing = read_interface_metrics_state(conn, &id)?;
+    let event_time_u64 = u64::try_from(u.timestamp_ns).unwrap_or(0);
+
+    // Legacy compatibility projection. This loop intentionally preserves the
+    // pre-existing aliases for old consumers, but missing/invalid/unrepresentable
+    // values are now absent rather than zero. The typed OI-3 evidence document
+    // remains the semantic authority for positively supported OC/SRL paths.
+    let specs: Vec<(&str, &[&str], Option<&str>)> = vec![
+        (
+            "in_pkts",
+            &["in-packets", "packets-received", "input-packets", "in-pkts"],
+            Some(crate::interface_metrics::InterfaceMetric::ReceivePackets.id()),
+        ),
+        (
+            "out_pkts",
+            &["out-packets", "packets-sent", "output-packets", "out-pkts"],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitPackets.id()),
+        ),
+        (
+            "in_octets",
+            &["in-octets", "bytes-received", "input-bytes"],
+            Some(crate::interface_metrics::InterfaceMetric::ReceiveOctets.id()),
+        ),
+        (
+            "out_octets",
+            &["out-octets", "bytes-sent", "output-bytes"],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitOctets.id()),
+        ),
+        (
+            "in_errors",
+            &[
+                "in-error-packets",
+                "input-total-errors",
+                "input-errors",
+                "in-errors",
+            ],
+            Some(crate::interface_metrics::InterfaceMetric::ReceiveErrors.id()),
+        ),
+        (
+            "out_errors",
+            &[
+                "out-error-packets",
+                "output-total-errors",
+                "output-errors",
+                "out-errors",
+            ],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitErrors.id()),
+        ),
+        (
+            "in_discards",
+            &["in-discarded-packets", "in-discards"],
+            Some(crate::interface_metrics::InterfaceMetric::ReceiveDiscards.id()),
+        ),
+        (
+            "out_discards",
+            &["out-discarded-packets", "out-discards"],
+            Some(crate::interface_metrics::InterfaceMetric::TransmitDiscards.id()),
+        ),
+        ("carrier_transitions", &["carrier-transitions"], None),
+    ];
+
+    let mut observed: Vec<(&str, i64)> = Vec::new();
+    for (column, aliases, metric_id) in specs {
+        match legacy_counter_value(&u.value, aliases) {
+            LegacyCounterValue::Value(value) => {
+                // INT64 legacy compatibility cannot represent the full u64
+                // range. Leave the legacy property absent/stale and keep the
+                // exact value in typed_interface_metrics_json instead of
+                // clamping, wrapping or fabricating zero.
+                let Ok(value_i64) = i64::try_from(value) else {
+                    continue;
+                };
+                if let Some(metric_id) = metric_id
+                    && typed_metric_event_time_ns(typed_existing.as_ref(), metric_id)
+                        .is_some_and(|existing_ns| event_time_u64 < existing_ns)
+                {
+                    // Late metric evidence must not overwrite a newer current
+                    // legacy compatibility value either.
+                    continue;
+                }
+                observed.push((column, value_i64));
+            }
+            LegacyCounterValue::Invalid | LegacyCounterValue::Missing => {}
+        }
+    }
+
+    if !observed.is_empty() {
+        let assignments = observed
+            .iter()
+            .map(|(column, _)| format!("i.{column} = ${column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query =
+            format!("MATCH (i:Interface {{id: $id}}) SET {assignments}, i.updated_at = $ts");
+        let mut stmt = conn
+            .prepare(&query)
+            .context("prepare partial interface counter compatibility write")?;
+        let mut params = vec![
+            ("id", Value::String(id.clone())),
+            ("ts", ts(u.timestamp_ns)),
+        ];
+        for (column, value) in &observed {
+            params.push((*column, Value::Int64(*value)));
+        }
+        conn.execute(&mut stmt, params)
+            .context("execute partial interface counter compatibility write")?;
+    }
+
+    persist_typed_metric_output(conn, &id, typed_existing.as_ref(), &output)?;
 
     // Retroactively build CONNECTED_TO for any LldpNeighbor rows that arrived
     // before this Interface node was written (LLDP typically precedes stats).
-    let _ = backfill_connected_to(conn, bare, if_name);
+    let _ = backfill_connected_to(conn, crate::registry::strip_port(&u.target), if_name);
 
     debug!(target = %u.target, interface = %if_name, "interface written");
     Ok(())
@@ -12631,6 +12936,163 @@ mod tests {
             .join(format!("bonsai-{}-{}", label, Uuid::new_v4()))
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn interface_metric_update(
+        path: &str,
+        value: serde_json::Value,
+        timestamp_ns: i64,
+    ) -> TelemetryUpdate {
+        TelemetryUpdate {
+            plan_id: "plan-metrics".to_string(),
+            session_id: "session-metrics".to_string(),
+            source_protocol: "gnmi".to_string(),
+            gnmi_path: Vec::new(),
+            is_delete: false,
+            collector_id: "collector-metrics".to_string(),
+            target: "192.0.2.30:57400".to_string(),
+            vendor: "arista_eos".to_string(),
+            hostname: "leaf-metrics".to_string(),
+            role: "leaf".to_string(),
+            site: "dc-a".to_string(),
+            timestamp_ns,
+            path: path.to_string(),
+            value,
+            critical_observation: None,
+        }
+    }
+
+    fn interface_metric_state(store: &GraphStore, id: &str) -> serde_json::Value {
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query(&format!(
+                "MATCH (i:Interface {{id: '{id}'}}) RETURN i.typed_interface_metrics_json"
+            ))
+            .expect("typed metric query")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        serde_json::from_str(&read_str(&rows[0][0])).expect("typed metric evidence json")
+    }
+
+    #[tokio::test]
+    async fn typed_interface_metrics_are_lossless_and_legacy_unrepresentable_values_stay_absent() {
+        let path = temp_graph_path("typed-interface-lossless");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": (u64::MAX - 100).to_string()}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("first exact counter");
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": (u64::MAX - 50).to_string()}),
+                2_000_000_000,
+            ))
+            .await
+            .expect("second exact counter");
+
+        let state = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        let metric = &state["metrics"]["interface.receive_octets.v1"];
+        assert_eq!(metric["value"], (u64::MAX - 50).to_string());
+        assert_eq!(metric["width"], 64);
+        let interval = &state["provisional_intervals"]["interface.receive_octets.v1"];
+        assert_eq!(interval["delta"], "50");
+        assert_eq!(interval["rate"], 400.0);
+
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query("MATCH (i:Interface {id: '192.0.2.30:Ethernet1'}) RETURN i.in_octets")
+            .expect("legacy counter query")
+            .collect::<Vec<_>>();
+        assert!(
+            matches!(&rows[0][0], Value::Null(_)),
+            "u64 values outside INT64 must not wrap into the legacy compatibility column"
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_interface_utilization_uses_bn025_speed_semantics() {
+        let path = temp_graph_path("typed-interface-utilization");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet1]/ethernet/state",
+                serde_json::json!({"negotiated-port-speed": "SPEED_1GB"}),
+                500_000_000,
+            ))
+            .await
+            .expect("speed evidence");
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 0, "out-octets": 0}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("counter baseline");
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 1_250_000_000_u64, "out-octets": 625_000_000_u64}),
+                11_000_000_000,
+            ))
+            .await
+            .expect("counter successor");
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 1_250_000_000_u64, "out-octets": 625_000_000_u64}),
+                21_000_000_000,
+            ))
+            .await
+            .expect("finalizing counter successor");
+
+        let state = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        let speed = &state["metrics"]["interface.operational_speed.v1"];
+        assert_eq!(speed["value"], "1000000000");
+        let rx = &state["intervals"]["interface.receive_octets.v1"];
+        assert_eq!(rx["speed_bps"], "1000000000");
+        assert_eq!(rx["utilization_ratio"], 1.0);
+        let tx = &state["intervals"]["interface.transmit_octets.v1"];
+        assert_eq!(tx["utilization_ratio"], 0.5);
+    }
+
+    #[tokio::test]
+    async fn invalid_interface_counter_is_explicit_and_never_projects_zero() {
+        let path = temp_graph_path("typed-interface-invalid");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet1]/state/counters",
+                serde_json::json!({"in-octets": "junk"}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("invalid evidence write");
+        let state = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        assert!(state["metrics"]["interface.receive_octets.v1"].is_null());
+        assert!(
+            state["issues"]
+                .as_array()
+                .expect("issues array")
+                .iter()
+                .any(|issue| issue["state"] == "invalid_representation")
+        );
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query("MATCH (i:Interface {id: '192.0.2.30:Ethernet1'}) RETURN i.in_octets")
+            .expect("legacy counter query")
+            .collect::<Vec<_>>();
+        assert!(matches!(&rows[0][0], Value::Null(_)));
     }
 
     /// BN-021e helper: serialize a SyslogFact and attach the provisional

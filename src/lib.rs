@@ -39,6 +39,7 @@ pub mod igp_topology;
 pub mod ingest;
 pub mod integrations;
 pub mod interface_facts;
+pub mod interface_metrics;
 pub mod interface_normalizer;
 pub mod interface_relationships;
 pub mod investigation_runtime;

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::graph::BonsaiEvent;
 use crate::graph::common::*;
 use crate::store::BonsaiStore;
-use crate::telemetry::{TelemetryEvent, TelemetryUpdate, json_i64, json_i64_multi, json_str};
+use crate::telemetry::{TelemetryEvent, TelemetryUpdate, json_i64, json_str};
 
 pub struct CollectorGraphStore {
     db: Arc<Database>,
@@ -442,86 +442,82 @@ fn write_interface(conn: &Connection<'_>, u: &TelemetryUpdate, if_name: &str) ->
 
     upsert_device(conn, &u.target, &u.vendor, &u.hostname, "", "", now.clone())?;
 
-    let mut stmt = conn.prepare(
-        "MERGE (i:Interface {id: $id}) \
-         ON CREATE SET \
-           i.device_address = $addr, i.name = $name, \
-           i.in_pkts = $in_pkts, i.out_pkts = $out_pkts, \
-           i.in_octets = $in_octets, i.out_octets = $out_octets, \
-           i.in_errors = $in_errors, i.out_errors = $out_errors, \
-           i.carrier_transitions = $carrier, i.updated_at = $ts \
-         ON MATCH SET \
-           i.in_pkts = $in_pkts, i.out_pkts = $out_pkts, \
-           i.in_octets = $in_octets, i.out_octets = $out_octets, \
-           i.in_errors = $in_errors, i.out_errors = $out_errors, \
-           i.carrier_transitions = $carrier, i.updated_at = $ts",
-    )?;
+    // The collector-local graph is a compatibility mirror, not the typed OI-3
+    // authority. Keep it partial and lossless at the INT64 boundary: absent,
+    // invalid, contradictory and unrepresentable values remain absent rather
+    // than becoming fabricated zero in the local operational view.
+    let specs: Vec<(&str, &[&str])> = vec![
+        (
+            "in_pkts",
+            &["in-packets", "packets-received", "input-packets", "in-pkts"],
+        ),
+        (
+            "out_pkts",
+            &["out-packets", "packets-sent", "output-packets", "out-pkts"],
+        ),
+        ("in_octets", &["in-octets", "bytes-received", "input-bytes"]),
+        ("out_octets", &["out-octets", "bytes-sent", "output-bytes"]),
+        (
+            "in_errors",
+            &[
+                "in-error-packets",
+                "input-total-errors",
+                "input-errors",
+                "in-errors",
+            ],
+        ),
+        (
+            "out_errors",
+            &[
+                "out-error-packets",
+                "output-total-errors",
+                "output-errors",
+                "out-errors",
+            ],
+        ),
+        ("carrier_transitions", &["carrier-transitions"]),
+    ];
+    let mut observed = Vec::new();
+    for (column, aliases) in specs {
+        if let crate::graph::LegacyCounterValue::Value(value) =
+            crate::graph::legacy_counter_value(&u.value, aliases)
+            && let Ok(value_i64) = i64::try_from(value)
+        {
+            observed.push((column, value_i64));
+        }
+    }
 
-    conn.execute(
-        &mut stmt,
-        vec![
-            ("id", Value::String(id.clone())),
-            ("addr", Value::String(bare.to_string())),
-            ("name", Value::String(if_name.to_string())),
-            (
-                "in_pkts",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &["in-packets", "packets-received", "input-packets", "in-pkts"],
-                )),
-            ),
-            (
-                "out_pkts",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &["out-packets", "packets-sent", "output-packets", "out-pkts"],
-                )),
-            ),
-            (
-                "in_octets",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &["in-octets", "bytes-received", "input-bytes"],
-                )),
-            ),
-            (
-                "out_octets",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &["out-octets", "bytes-sent", "output-bytes"],
-                )),
-            ),
-            (
-                "in_errors",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "in-error-packets",
-                        "input-total-errors",
-                        "input-errors",
-                        "in-errors",
-                    ],
-                )),
-            ),
-            (
-                "out_errors",
-                Value::Int64(json_i64_multi(
-                    &u.value,
-                    &[
-                        "out-error-packets",
-                        "output-total-errors",
-                        "output-errors",
-                        "out-errors",
-                    ],
-                )),
-            ),
-            (
-                "carrier",
-                Value::Int64(json_i64(&u.value, "carrier-transitions")),
-            ),
-            ("ts", now),
-        ],
-    )?;
+    let assignments = observed
+        .iter()
+        .map(|(column, _)| format!("i.{column} = ${column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let create_extra = if assignments.is_empty() {
+        String::new()
+    } else {
+        format!(", {assignments}")
+    };
+    let match_clause = if assignments.is_empty() {
+        "i.updated_at = $ts".to_string()
+    } else {
+        format!("{assignments}, i.updated_at = $ts")
+    };
+    let query = format!(
+        "MERGE (i:Interface {{id: $id}}) \
+         ON CREATE SET i.device_address = $addr, i.name = $name{create_extra}, i.updated_at = $ts \
+         ON MATCH SET {match_clause}"
+    );
+    let mut stmt = conn.prepare(&query)?;
+    let mut params = vec![
+        ("id", Value::String(id.clone())),
+        ("addr", Value::String(bare.to_string())),
+        ("name", Value::String(if_name.to_string())),
+        ("ts", now),
+    ];
+    for (column, value) in &observed {
+        params.push((*column, Value::Int64(*value)));
+    }
+    conn.execute(&mut stmt, params)?;
 
     let mut edge_stmt = conn.prepare("MATCH (d:Device {address: $addr}), (i:Interface {id: $id}) MERGE (d)-[:HAS_INTERFACE]->(i)")?;
     conn.execute(
