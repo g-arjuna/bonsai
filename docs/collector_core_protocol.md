@@ -290,6 +290,9 @@ metric kind, lossless unsigned value, semantic unit, direction, counter width,
 source continuity domain, source event time, bounded same-source reorder,
 reset/wrap qualification, interval status and directional utilization are
 represented in the versioned `typed_interface_metrics_json` evidence document.
+Both the structured object form and the explicitly qualified scalar leaf form
+of those same supported counter paths use the production typed metric path;
+scalar support does not broaden the metric-family or NOS profile.
 Exact u64 values and timestamps are decimal strings in that document; legacy
 INT64 graph/API fields are compatibility-only and remain absent when a value
 is missing, invalid, contradictory or unrepresentable.
@@ -304,6 +307,23 @@ therefore cannot update authoritative current typed metric state, although
 non-authoritative raw/compatibility evidence may still be retained. Device
 event time orders samples only inside a verified acquisition domain; it is not
 a substitute for authority ordering.
+
+Persisted typed metric effects share one authority fence: current sample
+replacement/invalidation, finalized and provisional interval mutation,
+eviction tombstones and legacy compatibility updates are each qualified by the
+canonical scoped subject, external device identity, collector binding, source
+session/continuity generation and core-generated authority execution. A merge
+decision of `Keep` is not permission to mutate persisted state, and missing or
+obsolete invalidation authority cannot erase newer evidence. Eviction notices
+are routed by the evicted owner identity rather than the triggering device or
+interface-name collision, and delayed eviction/invalidation cannot invalidate
+a newer continuity generation. Finalized historical intervals are immutable;
+speed establishment, change, withdrawal, contradiction or eviction requalifies
+only current/provisional utilization state and is emitted for graph
+persistence immediately rather than waiting for an unrelated counter sample.
+Legacy counter compatibility follows the accepted typed disposition, so
+suppressed, stale, scoped-colliding or unrepresentable observations cannot
+independently replace or clear compatibility fields.
 
 This is not a general time-series database or universal metric ABI. XR/Junos
 native interface counters remain explicit unsupported typed subjects while
