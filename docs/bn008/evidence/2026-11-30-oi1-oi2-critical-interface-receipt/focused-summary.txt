@@ -1,0 +1,30 @@
+=== critical ===
+rc=0
+running 25 tests
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 1047 filtered out; finished in 6.40s
+wall_seconds=15.53 max_rss_kib=1514048 exit=0
+=== observation_receipt ===
+rc=0
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1069 filtered out; finished in 1.98s
+wall_seconds=10.03 max_rss_kib=120500 exit=0
+=== collector_queue ===
+rc=0
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1070 filtered out; finished in 0.05s
+wall_seconds=10.58 max_rss_kib=120572 exit=0
+=== replay ===
+rc=0
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1057 filtered out; finished in 5.48s
+wall_seconds=14.51 max_rss_kib=1465328 exit=0
+=== projection ===
+rc=0
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 4.68s
+wall_seconds=12.80 max_rss_kib=1224008 exit=0
+=== drain_retains ===
+rc=0
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 1061 filtered out; finished in 3.47s
+wall_seconds=11.74 max_rss_kib=954804 exit=0

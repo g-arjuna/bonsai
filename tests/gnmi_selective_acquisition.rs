@@ -4,7 +4,7 @@
 //! interoperability is claimed; this is contract verification only.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bonsai::config::{AcquisitionMode, SelectedSubscriptionPath, TargetConfig};
@@ -1047,6 +1047,8 @@ async fn stale_session_observation_never_projects_coverage() {
         timestamp_ns: 1,
         path: "interfaces/interface[name=Ethernet1/1]/state/counters/in-octets".to_string(),
         value: serde_json::json!({"in-octets": 42}),
+
+        critical_observation: None,
     };
     publish_bus.publish(stale_update);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1074,6 +1076,8 @@ async fn stale_session_observation_never_projects_coverage() {
         timestamp_ns: 2,
         path: "interfaces/interface[name=Ethernet1/1]/state/counters/in-octets".to_string(),
         value: serde_json::json!({"in-octets": 43}),
+
+        critical_observation: None,
     };
     publish_bus.publish(current.clone());
     // A same-session observation on an unrelated keyed instance must not
@@ -1221,6 +1225,8 @@ async fn delete_evidence_and_sample_freshness_invalidate_coverage() {
             } else {
                 serde_json::json!({"in-octets": ts})
             },
+
+            critical_observation: None,
         }
     }
 
@@ -1394,6 +1400,8 @@ fn gnmi_obs(
         timestamp_ns: 1,
         path: path.to_string(),
         value: serde_json::json!({"leaf": 1}),
+
+        critical_observation: None,
     }
 }
 
@@ -2113,6 +2121,154 @@ fn sync_notification() -> SubscribeResponse {
     }
 }
 
+fn oper_status_path(interface: &str) -> Path {
+    Path {
+        origin: "openconfig".to_string(),
+        elem: vec![
+            PathElem {
+                name: "interfaces".to_string(),
+                key: Default::default(),
+            },
+            PathElem {
+                name: "interface".to_string(),
+                key: [("name".to_string(), interface.to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+            PathElem {
+                name: "state".to_string(),
+                key: Default::default(),
+            },
+            PathElem {
+                name: "oper-status".to_string(),
+                key: Default::default(),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn string_update_notification(path: &Path, value: &str) -> SubscribeResponse {
+    let mut tv = bonsai::proto::gnmi::TypedValue::default();
+    tv.value = Some(typed_value::Value::StringVal(value.to_string()));
+    SubscribeResponse {
+        response: Some(subscribe_response::Response::Update(Notification {
+            timestamp: 1_000,
+            prefix: None,
+            update: vec![Update {
+                path: Some(path.clone()),
+                val: Some(tv),
+                ..Default::default()
+            }],
+            delete: vec![],
+            atomic: false,
+        })),
+        ..Default::default()
+    }
+}
+
+fn delete_notification(path: &Path) -> SubscribeResponse {
+    SubscribeResponse {
+        response: Some(subscribe_response::Response::Update(Notification {
+            timestamp: 1_001,
+            prefix: None,
+            update: vec![],
+            delete: vec![path.clone()],
+            atomic: false,
+        })),
+        ..Default::default()
+    }
+}
+
+struct ControlledCriticalAdmission {
+    failure_target: String,
+    fail_first_update: AtomicBool,
+    fail_first_delete: AtomicBool,
+    admitted: AtomicUsize,
+}
+
+impl bonsai::event_bus::CriticalAdmissionHook for ControlledCriticalAdmission {
+    fn admit_critical(&self, update: &bonsai::telemetry::TelemetryUpdate) -> anyhow::Result<bool> {
+        if !bonsai::observation::is_critical_interface_oper_observation(update) {
+            return Ok(false);
+        }
+        if update.target == self.failure_target
+            && !update.is_delete
+            && self.fail_first_update.swap(false, Ordering::SeqCst)
+        {
+            anyhow::bail!("injected critical update append failure");
+        }
+        if update.target == self.failure_target
+            && update.is_delete
+            && self.fail_first_delete.swap(false, Ordering::SeqCst)
+        {
+            anyhow::bail!("injected critical delete append failure");
+        }
+        self.admitted.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }
+}
+
+async fn send_on_latest_stream(lab: &Lab, response: SubscribeResponse, what: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let sent = {
+            let streams = lab.streams.lock().await;
+            if let Some(tx) = streams.last() {
+                tx.send(Ok(response.clone())).await.is_ok()
+            } else {
+                false
+            }
+        };
+        if sent {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no open subscribe stream for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn wait_subscribe_calls(lab: &Lab, expected: usize, timeout: Duration, what: &str) {
+    let deadline = std::time::Instant::now() + timeout;
+    while lab.subscribe_calls.load(Ordering::SeqCst) < expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: subscribe calls did not reach {expected}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn wait_lifecycle_state(
+    rx: &mut mpsc::Receiver<bonsai::subscription_sessions::SessionLifecycleEvent>,
+    seen: &mut Vec<bonsai::subscription_sessions::SessionLifecycleEvent>,
+    target: &str,
+    state: &str,
+    what: &str,
+) -> bonsai::subscription_sessions::SessionLifecycleEvent {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: lifecycle state {state} not observed for {target}"
+        );
+        match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+            Ok(Some(event)) => {
+                let matches = event.target == target && event.state == state;
+                seen.push(event);
+                if matches {
+                    return seen.last().expect("just recorded").clone();
+                }
+            }
+            Ok(None) => panic!("{what}: lifecycle channel closed"),
+            Err(_) => {}
+        }
+    }
+}
+
 /// Deterministic production-path regression for local (RuntimeMode::All)
 /// acquisition: the subscriber's lifecycle events flow through the same
 /// drain → registry apply → manifest-forward contract as the remote
@@ -2374,4 +2530,264 @@ async fn explicit_mode_still_subscribes_when_capabilities_fail() {
 
     _stx.send(true).unwrap();
     let _ = handle.await;
+}
+
+/// Real mock-gNMI producer-path regression for the journal-first critical
+/// admission boundary: update and delete admission failures terminate only
+/// the affected acquisition session, normal bounded reconnect mints a fresh
+/// session identity, and an unrelated session remains continuously active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn critical_durable_admission_failure_degrades_only_affected_producer_session() {
+    let lab = start_lab(vec!["openconfig-interfaces"]).await;
+    let unrelated_lab = start_lab(vec!["openconfig-interfaces"]).await;
+    let bus = InProcessBus::new(64);
+    let admission = Arc::new(ControlledCriticalAdmission {
+        failure_target: lab.addr.clone(),
+        fail_first_update: AtomicBool::new(true),
+        fail_first_delete: AtomicBool::new(true),
+        admitted: AtomicUsize::new(0),
+    });
+    bus.set_critical_admission_hook(admission.clone());
+
+    let selected = vec![SelectedSubscriptionPath {
+        path: "interfaces/interface[name=Ethernet1]/state/oper-status".to_string(),
+        origin: "openconfig".to_string(),
+        provenance: String::new(),
+        mode: "ON_CHANGE".to_string(),
+        sample_interval_ns: 0,
+        rationale: String::new(),
+        optional: false,
+    }];
+    let (lc_tx, mut lc_rx) = mpsc::channel(128);
+    let mut seen = Vec::new();
+
+    // Each target owns its production-style monotonic execution counter;
+    // counters are deliberately not shared across different target identities.
+    let primary = GnmiSubscriber::new(
+        lab.addr.clone(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        bonsai::gnmi_security::ConnSecurity::plaintext(true),
+        bus.clone(),
+        None,
+        None,
+        selected.clone(),
+        AcquisitionMode::Explicit,
+        Some(bonsai::subscriber::LifecycleHandle {
+            tx: lc_tx.clone(),
+            authority_epoch: 0,
+            assignment_generation: 0,
+            collector_session_generation: 0,
+        }),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    );
+    let unrelated = GnmiSubscriber::new(
+        unrelated_lab.addr.clone(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        bonsai::gnmi_security::ConnSecurity::plaintext(true),
+        bus.clone(),
+        None,
+        None,
+        selected.clone(),
+        AcquisitionMode::Explicit,
+        Some(bonsai::subscriber::LifecycleHandle {
+            tx: lc_tx.clone(),
+            authority_epoch: 0,
+            assignment_generation: 0,
+            collector_session_generation: 0,
+        }),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    );
+    let (primary_shutdown, primary_shutdown_rx) = watch::channel(false);
+    let primary_task = tokio::spawn(async move { primary.run_forever(primary_shutdown_rx).await });
+    let (unrelated_shutdown, unrelated_shutdown_rx) = watch::channel(false);
+    let unrelated_task =
+        tokio::spawn(async move { unrelated.run_forever(unrelated_shutdown_rx).await });
+
+    wait_subscribe_calls(&lab, 1, Duration::from_secs(5), "primary initial subscribe").await;
+    wait_subscribe_calls(
+        &unrelated_lab,
+        1,
+        Duration::from_secs(5),
+        "unrelated initial subscribe",
+    )
+    .await;
+
+    // Establish the unrelated session and leave it continuously subscribed.
+    let oper_path = oper_status_path("Ethernet1");
+    send_on_latest_stream(
+        &unrelated_lab,
+        string_update_notification(&oper_path, "UP"),
+        "unrelated initial oper-state",
+    )
+    .await;
+    send_on_latest_stream(
+        &unrelated_lab,
+        sync_notification(),
+        "unrelated initial sync",
+    )
+    .await;
+    let unrelated_sync = wait_lifecycle_state(
+        &mut lc_rx,
+        &mut seen,
+        &unrelated_lab.addr,
+        "synchronized",
+        "unrelated session",
+    )
+    .await;
+    assert!(!unrelated_sync.session_id.is_empty());
+
+    // First critical positive update: injected durable append failure must
+    // terminate this acquisition session before it can claim synchronized
+    // coverage. The failure is not fanned out as a successful admission.
+    send_on_latest_stream(
+        &lab,
+        string_update_notification(&oper_path, "UP"),
+        "primary failing oper-state update",
+    )
+    .await;
+    let first_failed = wait_lifecycle_state(
+        &mut lc_rx,
+        &mut seen,
+        &lab.addr,
+        "failed",
+        "primary update admission failure",
+    )
+    .await;
+    assert_eq!(
+        first_failed.detail,
+        "critical_observation_durable_admission_failed"
+    );
+    assert!(!first_failed.session_id.is_empty());
+    assert_eq!(
+        unrelated_lab.active_streams.load(Ordering::SeqCst),
+        1,
+        "unrelated acquisition session must remain subscribed"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|event| event.session_id == first_failed.session_id
+                && event.state == "synchronized"),
+        "failed session must not silently claim uninterrupted synchronized coverage"
+    );
+
+    // Existing bounded reconnect behavior applies. The wait is condition-based:
+    // the production initial backoff is five seconds, not an arbitrary sleep.
+    wait_subscribe_calls(&lab, 2, Duration::from_secs(8), "primary first reconnect").await;
+    let second_submitted = wait_lifecycle_state(
+        &mut lc_rx,
+        &mut seen,
+        &lab.addr,
+        "submitted",
+        "primary second session",
+    )
+    .await;
+    assert_ne!(second_submitted.session_id, first_failed.session_id);
+
+    send_on_latest_stream(
+        &lab,
+        string_update_notification(&oper_path, "UP"),
+        "primary recovered oper-state update",
+    )
+    .await;
+    send_on_latest_stream(&lab, sync_notification(), "primary recovered sync").await;
+    let second_sync = wait_lifecycle_state(
+        &mut lc_rx,
+        &mut seen,
+        &lab.addr,
+        "synchronized",
+        "primary recovered session",
+    )
+    .await;
+    assert_eq!(second_sync.session_id, second_submitted.session_id);
+
+    // Explicit delete admission failure follows the same producer-path
+    // degradation contract as a positive update.
+    send_on_latest_stream(
+        &lab,
+        delete_notification(&oper_path),
+        "primary failing delete",
+    )
+    .await;
+    let delete_failed = loop {
+        let event = wait_lifecycle_state(
+            &mut lc_rx,
+            &mut seen,
+            &lab.addr,
+            "failed",
+            "primary delete admission failure",
+        )
+        .await;
+        if event.session_id == second_submitted.session_id {
+            break event;
+        }
+    };
+    assert_eq!(
+        delete_failed.detail,
+        "critical_observation_durable_admission_failed"
+    );
+    assert_eq!(
+        unrelated_lab.active_streams.load(Ordering::SeqCst),
+        1,
+        "delete admission failure must not affect the unrelated session"
+    );
+
+    wait_subscribe_calls(&lab, 3, Duration::from_secs(12), "primary second reconnect").await;
+    let third_submitted = loop {
+        let event = wait_lifecycle_state(
+            &mut lc_rx,
+            &mut seen,
+            &lab.addr,
+            "submitted",
+            "primary third session",
+        )
+        .await;
+        if event.session_id != second_submitted.session_id {
+            break event;
+        }
+    };
+    assert_ne!(third_submitted.session_id, first_failed.session_id);
+    assert_ne!(third_submitted.session_id, second_submitted.session_id);
+    send_on_latest_stream(
+        &lab,
+        string_update_notification(&oper_path, "DOWN"),
+        "primary second recovered oper-state update",
+    )
+    .await;
+    send_on_latest_stream(&lab, sync_notification(), "primary second recovered sync").await;
+    let third_sync = loop {
+        let event = wait_lifecycle_state(
+            &mut lc_rx,
+            &mut seen,
+            &lab.addr,
+            "synchronized",
+            "primary final session",
+        )
+        .await;
+        if event.session_id == third_submitted.session_id {
+            break event;
+        }
+    };
+    assert_eq!(third_sync.session_id, third_submitted.session_id);
+
+    // Exactly the three successful critical observations were admitted: the
+    // unrelated initial update plus the primary update in each recovered
+    // session. Neither injected failure was falsely acknowledged durable.
+    assert_eq!(admission.admitted.load(Ordering::SeqCst), 3);
+    assert_eq!(unrelated_lab.active_streams.load(Ordering::SeqCst), 1);
+
+    let _ = primary_shutdown.send(true);
+    let _ = unrelated_shutdown.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), primary_task).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), unrelated_task).await;
 }

@@ -1,0 +1,46 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test -p bonsai --test bn021g_collector_trust_foundation --offline --profile ci -- --test-threads=1 --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 6m 54s
+     Running tests/bn021g_collector_trust_foundation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021g_collector_trust_foundation-e3b48844d90c0082)
+
+running 35 tests
+test ambiguous_binding_fails_closed ... ok
+test ambiguous_collector_binding_denies_scoped_reads ... ok
+test assignment_stream_disconnect_still_cleans_up_session ... ok
+test assignment_stream_revocation_stops_credential_delivery ... ok
+test authorized_collector_ingests_and_impersonation_is_rejected ... ok
+test canonical_telemetry_requires_assigned_device_and_inventory_metadata ... ok
+test classified_authority_gates_canonical_writers_on_streaming_paths ... ok
+test collector_identity_uniqueness_is_global ... ok
+test concurrent_collector_provisioning_is_serialized ... ok
+test credential_binding_lookups_use_sqlite_indexes ... ok
+test credential_cannot_bind_multiple_collector_identities ... ok
+test credential_rotation_repins_without_impersonation ... ok
+test critical_interface_receipt_denies_unassigned_or_noncanonical_targets ... ok
+test critical_interface_receipt_is_durable_idempotent_and_conflict_safe ... ok
+test critical_receipt_replay_does_not_reacquire_revoked_assignment_authority ... ok
+test detection_ingest_enforces_capability_scope_and_provenance ... ok
+test detection_ingest_requires_verified_nonprovisional_evidence ... ok
+test detection_stream_revocation_stops_authoring_mid_stream ... ok
+test development_compat_mode_permits_plaintext ... ok
+test forged_payload_principal_is_inert ... ok
+test missing_transport_principal_fails_closed ... ok
+test otlp_provisional_app_id_is_renamespaced ... ok
+test per_record_protocol_version_is_verified ... ok
+test plaintext_psk_only_cannot_receive_device_credentials ... ok
+test provisional_payloads_cannot_gain_canonical_authority ... ok
+test provisional_source_identity_is_server_normalized ... ok
+test reconnect_generation_fencing_preserves_new_session ... ok
+test registration_audit_records_real_certificate_fingerprint ... ok
+test replayed_records_cannot_mint_authority ... ok
+test required_mode_denies_plaintext_listener ... ok
+test revocation_stops_ingest_within_ttl ... ok
+test rpc_capability_matrix_scopes_reads_and_denies_exporters ... ok
+test stream_events_revocation_ends_idle_stream ... ok
+test unattested_serialized_principal_is_denied ... ok
+test unbound_certificate_is_denied ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 100.24s
+

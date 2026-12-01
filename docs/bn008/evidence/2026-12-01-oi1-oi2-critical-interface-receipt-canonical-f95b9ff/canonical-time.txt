@@ -1,0 +1,23 @@
+	Command being timed: "scripts/ci/build-lane.sh --dir /home/arjuna/.cache/bonsai-ci/build-lane --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 CARGO_PROFILE=ci GATE_BASE=origin/main PLAYWRIGHT_BROWSERS_PATH=/home/arjuna/.cache/bonsai-ci/ms-playwright scripts/ci/gates.sh l0 l1 l2 l3"
+	User time (seconds): 3328.93
+	System time (seconds): 428.11
+	Percent of CPU this job got: 226%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 27:36.18
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 7594140
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 928
+	Minor (reclaiming a frame) page faults: 99658342
+	Voluntary context switches: 1759503
+	Involuntary context switches: 1267137
+	Swaps: 0
+	File system inputs: 213672
+	File system outputs: 290186960
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

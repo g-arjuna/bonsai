@@ -1496,6 +1496,8 @@ async fn schema_bound_activation_to_revocation_e2e() {
         gnmi_path: vec![bonsai::gnmi_path::parse_path("ta", "/system/hostname").unwrap()],
         is_delete: false,
         collector_id: String::new(),
+
+        critical_observation: None,
     };
     let mut c = fx.collector_client.clone();
     let proto = telemetry_to_ingest_update("e2e-col", &stale_update).unwrap();

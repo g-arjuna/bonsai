@@ -1425,6 +1425,8 @@ fn flow_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: "streaming/netflow/flow".to_string(),
         value,
+
+        critical_observation: None,
     }
 }
 

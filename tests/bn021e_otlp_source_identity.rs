@@ -355,6 +355,8 @@ fn otlp_span_update(source_key: &str, service: &str, peer: &str, extra: Value) -
         timestamp_ns: 1_700_000_000_000_000_000,
         path: "streaming/otlp/span".to_string(),
         value,
+
+        critical_observation: None,
     }
 }
 
@@ -404,6 +406,8 @@ fn otlp_metric_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: "streaming/otlp/metrics".to_string(),
         value,
+
+        critical_observation: None,
     }
 }
 

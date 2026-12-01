@@ -282,6 +282,29 @@ message TelemetryIngestUpdate {
   // value_msgpack is a Null encoding. Only current-session records may
   // invalidate subscription coverage.
   bool is_delete = 16;
+
+  // OI-1/OI-2 immutable transport observation identity. These fields are
+  // populated only for the explicitly selected critical observation classes
+  // (currently "interface.oper_state"). Empty fields mean legacy best-effort
+  // telemetry and must not be reinterpreted as durable evidence.
+  string observation_id = 17;
+  string observation_class = 18;
+  string collector_epoch = 19;
+  uint64 collector_sequence = 20;
+  int64 collector_received_at_ns = 21;
+  // Explicit source-time qualification, e.g. source_reported_unverified or
+  // missing. Receipt time is never relabelled as device event time.
+  string event_time_quality = 22;
+}
+
+// Per-record durable receipt outcome for transports carrying critical
+// observation identity. Legacy records normally have no outcome entry; the
+// aggregate accepted/rejected fields remain the compatibility contract.
+message TelemetryIngestRecordOutcome {
+  string observation_id = 1;
+  // durably_accepted | duplicate_already_durable | terminal_rejection
+  string disposition = 2;
+  string detail = 3;
 }
 
 // Authoritative subscription-lifecycle evidence (M5.2B). Collectors report
@@ -403,6 +426,15 @@ message TelemetryIngestResponse {
   // collector may retire the entire batch. Retryable failures never
   // produce a response: the stream errors and the batch is replayed.
   uint64 rejected = 4;
+  // New disjoint count for records already present in the durable receipt
+  // log with identical immutable identity/content. accepted remains the
+  // legacy volatile-publish count. Duplicate critical records may be
+  // republished internally for projection recovery, but they are not counted
+  // as fresh volatile acceptance.
+  uint64 duplicate_already_durable = 5;
+  // Records newly inserted into the core durable receipt boundary.
+  uint64 durably_accepted = 6;
+  repeated TelemetryIngestRecordOutcome outcomes = 7;
 }
 
 message DetectionEventIngest {

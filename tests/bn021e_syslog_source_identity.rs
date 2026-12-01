@@ -529,6 +529,8 @@ fn syslog_event_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: category_path.to_string(),
         value,
+
+        critical_observation: None,
     }
 }
 
@@ -587,6 +589,8 @@ fn syslog_fact_update(
         timestamp_ns: 1_700_000_000_000_000_000,
         path: format!("signals/syslog_fact/{fact_type}"),
         value: fact,
+
+        critical_observation: None,
     }
 }
 

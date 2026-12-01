@@ -1,0 +1,61 @@
+L2 required integration targets: 38/38 result lines; passed=591 failed=0 ignored=2 filtered=0
+L3 required integration targets: 14/14 result lines; passed=82 failed=0 ignored=1 filtered=0
+Complete bonsai library: passed=1082 failed=0 ignored=12 filtered=0
+Focused igp::tests pre-pass: passed=38 failed=0 ignored=1 filtered/not-run=1055
+Python/browser output: 4 passed in 0.16s
+Python/browser output: 62 passed, 24 skipped in 1.86s
+Python/browser output: 316 passed, 3 skipped, 1 deselected, 8 warnings in 18.51s
+
+Per-target results:
+L2 bmp_rfc_contract: passed=7 failed=0 ignored=0 filtered=0
+L2 config_example: passed=1 failed=0 ignored=0 filtered=0
+L2 ownership_compatibility: passed=3 failed=0 ignored=0 filtered=0
+L2 ownership_mapping: passed=3 failed=0 ignored=0 filtered=0
+L2 b07_vendor_registry: passed=4 failed=0 ignored=0 filtered=0
+L2 b08_feature_gating: passed=3 failed=0 ignored=0 filtered=0
+L2 b09_peer_and_correlation: passed=3 failed=0 ignored=0 filtered=0
+L2 bn001_executor_crash_recovery: passed=8 failed=0 ignored=0 filtered=0
+L2 bn002_key_lifecycle_and_provenance: passed=6 failed=0 ignored=0 filtered=0
+L2 bn004_production_investigator_wiring: passed=6 failed=0 ignored=0 filtered=0
+L2 bn005_closeout: passed=11 failed=0 ignored=0 filtered=0
+L2 bn021b_trusted_identity: passed=13 failed=0 ignored=0 filtered=0
+L2 bn021c_exporter_isolation: passed=17 failed=0 ignored=0 filtered=0
+L2 bn021d_flow_exporter_isolation: passed=15 failed=0 ignored=0 filtered=0
+L2 bn021e_otlp_source_identity: passed=14 failed=0 ignored=0 filtered=0
+L2 bn021e_sflow_exporter_isolation: passed=7 failed=0 ignored=0 filtered=0
+L2 bn021e_snmp_source_identity: passed=11 failed=0 ignored=0 filtered=0
+L2 bn021e_syslog_source_identity: passed=10 failed=0 ignored=0 filtered=0
+L2 bn021f_authenticated_ingress: passed=9 failed=0 ignored=0 filtered=0
+L2 bn021f_hardening: passed=9 failed=0 ignored=0 filtered=0
+L2 bn021g_collector_trust_foundation: passed=42 failed=0 ignored=0 filtered=0
+L2 bn022_graph_read_boundary: passed=5 failed=0 ignored=0 filtered=0
+L2 bn022_auth_storage: passed=12 failed=0 ignored=0 filtered=0
+L2 bn022_auth_closure: passed=49 failed=0 ignored=0 filtered=0
+L2 bn022_sec19_sec20: passed=13 failed=0 ignored=0 filtered=0
+L2 bn02404_native_interface_api: passed=22 failed=0 ignored=1 filtered=0
+L2 m3_syslog_tcp_availability: passed=9 failed=0 ignored=0 filtered=0
+L2 gnmi_selective_acquisition: passed=22 failed=0 ignored=0 filtered=0
+L2 gnmi_security_connectivity: passed=11 failed=0 ignored=0 filtered=0
+L2 bn006_native_routes: passed=24 failed=0 ignored=0 filtered=0
+L2 bn024_lldp_operational: passed=10 failed=0 ignored=0 filtered=0
+L2 bn027_igp_operational: passed=29 failed=0 ignored=0 filtered=0
+L2 gnmi_assignment_lifecycle: passed=15 failed=0 ignored=0 filtered=0
+L2 wp65a_embedding_lifecycle: passed=12 failed=0 ignored=0 filtered=0
+L2 yang_catalogue: passed=76 failed=0 ignored=0 filtered=0
+L2 yang_device_applicability: passed=41 failed=0 ignored=1 filtered=0
+L2 yang_schema_bound_acquisition: passed=6 failed=0 ignored=0 filtered=0
+L2 yang_remote_collector_discovery: passed=33 failed=0 ignored=0 filtered=0
+L3 a03_investigation_terminal_states: passed=4 failed=0 ignored=0 filtered=0
+L3 a04_a09_b22_prefix_investigator: passed=5 failed=0 ignored=0 filtered=0
+L3 a10_a11_a12_operator_and_scenario_pack: passed=3 failed=0 ignored=0 filtered=0
+L3 a13_a20_change_assurance_and_executor: passed=20 failed=0 ignored=0 filtered=0
+L3 b11_b12_b13_routing_workflow: passed=3 failed=0 ignored=0 filtered=0
+L3 b16_b17_b18_b19_m3_release_gates: passed=3 failed=0 ignored=0 filtered=0
+L3 bn005_deployment_and_scope_hardening: passed=13 failed=0 ignored=0 filtered=0
+L3 bn006_collection_wiring: passed=3 failed=0 ignored=1 filtered=0
+L3 bn006_native_nos_adapter: passed=15 failed=0 ignored=0 filtered=0
+L3 bn006_reconnect_projection: passed=2 failed=0 ignored=0 filtered=0
+L3 bn015_u1_inventory_browser: passed=1 failed=0 ignored=0 filtered=0
+L3 bn016_u1_topology_browser: passed=1 failed=0 ignored=0 filtered=0
+L3 r01_r04_routing_history_recovery: passed=7 failed=0 ignored=0 filtered=0
+L3 r05_r06_runtime_wiring_and_scope: passed=2 failed=0 ignored=0 filtered=0

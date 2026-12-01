@@ -495,6 +495,24 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
         tokio::sync::watch::channel(std::sync::Arc::clone(&init_snmp_extractor));
     let snmp_pattern_tx = std::sync::Arc::new(snmp_pattern_tx);
 
+    // Projection-completion bookkeeping is attached after the registry opens.
+    // The graph-writer task uses this shared slot so volatile bus enqueue is
+    // never mistaken for durable graph projection.
+    let critical_projection_store: std::sync::Arc<
+        std::sync::Mutex<Option<std::sync::Arc<bonsai::sqlite_store::SqliteStore>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let critical_projection_registry: std::sync::Arc<
+        std::sync::Mutex<Option<std::sync::Arc<bonsai::registry::ApiRegistry>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let critical_projection_manager: std::sync::Arc<
+        std::sync::Mutex<Option<std::sync::Arc<bonsai::assignment::CollectorManager>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    // The registry is process-local and cheap to create before the writer;
+    // sharing one instance here keeps admission-time and execution-time
+    // qualification on the same authority state.
+    let session_registry =
+        std::sync::Arc::new(bonsai::subscription_sessions::SubscriptionSessionRegistry::new());
+
     let coordinator = if let Some(Store::Core(ref s)) = store {
         let playbook_library = (cfg.remediation.auto_propose || auto_investigate).then(|| {
             bonsai::playbook::PlaybookLibrary::load_dir(&cfg.remediation.playbook_library_dir)
@@ -504,6 +522,9 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
             playbook_library,
             auto_propose: cfg.remediation.auto_propose,
             investigation_tx: auto_investigate.then_some(investigation_tx),
+            critical_authority_registry: Some(std::sync::Arc::clone(&critical_projection_registry)),
+            critical_authority_manager: Some(std::sync::Arc::clone(&critical_projection_manager)),
+            critical_session_registry: Some(std::sync::Arc::clone(&session_registry)),
             ..Default::default()
         };
         Some(std::sync::Arc::new(
@@ -519,6 +540,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
 
     if let Some(ref coordinator) = coordinator {
         let coordinator = std::sync::Arc::clone(coordinator);
+        let projection_store_slot = std::sync::Arc::clone(&critical_projection_store);
         let (sub, mut rx) = bonsai::event_bus::MpscSubscriber::new(
             "graph_writer",
             cfg.event_bus.capacity.max(4096),
@@ -528,10 +550,101 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
 
         tokio::spawn(async move {
             while let Some(arc_update) = rx.recv().await {
-                if let Err(error) = coordinator
-                    .submit(bonsai::write_coordinator::WriteRequest::Telemetry(
-                        std::sync::Arc::unwrap_or_clone(arc_update),
-                    ))
+                let update = std::sync::Arc::unwrap_or_clone(arc_update);
+                let critical_id = update
+                    .critical_observation
+                    .as_ref()
+                    .filter(|m| {
+                        m.observation_class == bonsai::observation::CLASS_INTERFACE_OPER_STATE
+                            && !m.observation_id.is_empty()
+                    })
+                    .map(|m| m.observation_id.clone());
+
+                if let Some(observation_id) = critical_id {
+                    let receipt_is_historical =
+                        update
+                            .critical_observation
+                            .as_ref()
+                            .is_some_and(|metadata| {
+                                metadata.lifecycle
+                                    == bonsai::observation::ObservationLifecycle::StaleEvidence
+                                        .as_str()
+                            });
+                    if receipt_is_historical {
+                        if let Some(store) = projection_store_slot.lock().unwrap().clone() {
+                            let _ = store.mark_observation_projection(
+                                &observation_id,
+                                "historical_not_current",
+                                "receipt was classified as historical evidence at durable admission",
+                            );
+                        }
+                        continue;
+                    }
+                    let (reply_to, reply) = tokio::sync::oneshot::channel();
+                    if let Err(error) = coordinator
+                        .submit(bonsai::write_coordinator::WriteRequest::CriticalTelemetry {
+                            update,
+                            reply_to,
+                        })
+                        .await
+                    {
+                        warn!(%error, %observation_id, "failed to submit critical telemetry to write coordinator");
+                        continue;
+                    }
+                    let outcome = reply.await;
+                    let store = projection_store_slot.lock().unwrap().clone();
+                    if let Some(store) = store {
+                        match outcome {
+                            Ok(Ok(bonsai::write_coordinator::CriticalProjectionDisposition::Applied)) => {
+                                if let Err(error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "projected",
+                                    "",
+                                ) {
+                                    warn!(%error, %observation_id, "failed to mark critical observation projected");
+                                }
+                            }
+                            Ok(Ok(bonsai::write_coordinator::CriticalProjectionDisposition::AuthoritySuppressed)) => {
+                                if let Err(error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "authority_suppressed",
+                                    "current assignment/scope/session authority does not authorize projection, or the canonical subject conflicts",
+                                ) {
+                                    warn!(%error, %observation_id, "failed to mark critical observation authority suppressed");
+                                }
+                            }
+                            Ok(Ok(bonsai::write_coordinator::CriticalProjectionDisposition::HistoricalNotCurrent)) => {
+                                if let Err(error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "historical_not_current",
+                                    "newer authoritative evidence owns current projection",
+                                ) {
+                                    warn!(%error, %observation_id, "failed to mark critical observation historical");
+                                }
+                            }
+                            Ok(Err(error)) => {
+                                let detail = error.to_string();
+                                if let Err(mark_error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "projection_failed",
+                                    &detail,
+                                ) {
+                                    warn!(%mark_error, %observation_id, "failed to record critical projection failure");
+                                }
+                            }
+                            Err(error) => {
+                                if let Err(mark_error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "projection_failed",
+                                    &format!("graph write acknowledgement dropped: {error}"),
+                                ) {
+                                    warn!(%mark_error, %observation_id, "failed to record critical projection acknowledgement loss");
+                                }
+                            }
+                        }
+                    }
+                } else if let Err(error) = coordinator
+                    .submit(bonsai::write_coordinator::WriteRequest::Telemetry(update))
                     .await
                 {
                     warn!(%error, "failed to submit telemetry to write coordinator");
@@ -980,6 +1093,76 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     let registry_path = registry_path_for_graph_path(&cfg.graph_path);
     info!(path = %registry_path.display(), "opening API registry");
     let registry = std::sync::Arc::new(ApiRegistry::open(&registry_path, cfg.target.clone())?);
+    *critical_projection_store.lock().unwrap() = registry.sqlite_store();
+    *critical_projection_registry.lock().unwrap() = Some(std::sync::Arc::clone(&registry));
+
+    // OI-1/OI-2: restore the narrow durable critical interface receipt
+    // journal after the graph-writer subscriber exists but before the ingest
+    // service is opened. Only one bounded page is attempted synchronously;
+    // remaining rows are recovered concurrently by the periodic pass. This is
+    // not a completed-before-live-admission boundary: authority-qualified
+    // source fencing is the correctness mechanism when live evidence races replay.
+    if run_core && let Some(receipt_store) = registry.sqlite_store() {
+        let replay = ingest::replay_critical_observation_receipts(
+            &receipt_store,
+            &registry,
+            &bus,
+            bonsai::observation::MAX_CRITICAL_RECEIPT_ROWS as usize,
+        )
+        .context("failed to replay durable critical observation receipts")?;
+        if replay.rows_read > 0 {
+            info!(
+                rows_read = replay.rows_read,
+                republished = replay.republished,
+                authority_suppressed = replay.authority_suppressed,
+                "critical operational observation receipts replayed"
+            );
+        }
+
+        // Startup-only replay cannot recover a projection failure in an
+        // otherwise healthy long-running core. Reuse the same replay seam and
+        // the single graph writer for a bounded pending-projection retry loop.
+        // Rows become terminally ineligible only after the write coordinator's
+        // synchronous graph commit acknowledgement establishes an applied or
+        // historical disposition; bus enqueue or writer-queue insertion never
+        // advances this state.
+        let periodic_store = receipt_store.clone();
+        let periodic_registry = std::sync::Arc::clone(&registry);
+        let periodic_bus = std::sync::Arc::clone(&bus);
+        let mut periodic_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Consume the immediate first tick; startup replay above is the
+            // initial recovery pass. Subsequent ticks cover long-running
+            // writer failures and authority restoration.
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        match ingest::replay_critical_observation_receipts(
+                            &periodic_store,
+                            &periodic_registry,
+                            &periodic_bus,
+                            1_000,
+                        ) {
+                            Ok(replay) if replay.rows_read > 0 => {
+                                info!(
+                                    rows_read = replay.rows_read,
+                                    republished = replay.republished,
+                                    authority_suppressed = replay.authority_suppressed,
+                                    "pending critical operational observations replayed"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(error) => warn!(%error, "pending critical observation replay failed"),
+                        }
+                    }
+                    _ = periodic_shutdown.changed() => break,
+                }
+            }
+        });
+    }
     info!(path = %registry_path.display(), "API registry opened");
     info!(
         path = %cfg.credentials.path,
@@ -1019,11 +1202,9 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
         required_sidecar_kinds,
     ));
 
-    // M5.2B: authoritative subscription-session registry shared by the
-    // collector manager (disconnect retirement), the gRPC lifecycle
-    // ingress, the local acquisition path and the subscription verifier.
-    let session_registry =
-        std::sync::Arc::new(bonsai::subscription_sessions::SubscriptionSessionRegistry::new());
+    // M5.2B: the authoritative subscription-session registry was created with
+    // the write coordinator so admission-time and projection-time qualification
+    // share one process-local authority state.
 
     // M6-CR-05: the assignment boundary resolves each device's effective
     // schema (explicit selection or global active catalogue) before a
@@ -1056,6 +1237,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     } else {
         None
     };
+    *critical_projection_manager.lock().unwrap() = collector_manager.clone();
 
     // M6E restart reconciliation: durable discovery jobs stamped under a
     // superseded authority epoch or past their deadline are closed
@@ -1482,6 +1664,21 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     };
 
     if run_collector && !run_core {
+        // OI-1/OI-2: install the journal-first critical interface admission
+        // boundary before any device-facing subscriber can publish. Failure
+        // is startup-fatal for collector mode: silently falling back to the
+        // lossy bus handoff would violate the advertised receipt contract.
+        let critical_queue = std::sync::Arc::new(
+            ingest::CollectorQueue::open(cfg.collector.queue.clone())
+                .context("failed to open collector disk queue")?,
+        );
+        ingest::CriticalObservationAdmission::install(
+            &bus,
+            std::sync::Arc::clone(&critical_queue),
+            &cfg.runtime.collector_id,
+        )
+        .context("failed to install critical observation durable admission")?;
+
         let queue_depth_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let queue_bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let queue_max_bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1519,6 +1716,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                 core_endpoint,
                 collector_id,
                 collector_config,
+                critical_queue,
                 tls_config,
                 forwarder_shutdown,
                 forwarder_counter,

@@ -1,0 +1,12 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test -p bonsai --lib --offline --profile ci collector_queue -- --test-threads=2
+    Finished `ci` profile [optimized] target(s) in 0.39s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 2 tests
+test ingest::tests::collector_queue_retention_drops_expired_and_oversized_records ... ok
+test ingest::tests::collector_queue_replays_after_restart_and_ack ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1070 filtered out; finished in 0.05s
+

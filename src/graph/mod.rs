@@ -1540,6 +1540,47 @@ impl GraphStore {
         let _ = conn.query("ALTER TABLE Interface ADD if_index INT64 DEFAULT 0");
         let _ = conn.query("ALTER TABLE Interface ADD in_discards INT64 DEFAULT 0");
         let _ = conn.query("ALTER TABLE Interface ADD out_discards INT64 DEFAULT 0");
+        // OI-1/OI-2: projection fencing position for durably received critical
+        // interface observations. Empty/zero means projected by legacy telemetry
+        // before source-position metadata existed.
+        alter_add_column(&conn, "Interface", "observation_epoch", "STRING DEFAULT ''")?;
+        alter_add_column(
+            &conn,
+            "Interface",
+            "observation_sequence",
+            "INT64 DEFAULT 0",
+        )?;
+        alter_add_column(&conn, "Interface", "observation_id", "STRING DEFAULT ''")?;
+        alter_add_column(&conn, "Interface", "device_identity", "STRING DEFAULT ''")?;
+        alter_add_column(&conn, "Interface", "observation_scope", "STRING DEFAULT ''")?;
+        // Authority-qualified execution rank. These are schema columns (not
+        // dynamic per-node optional properties) so a legacy graph is migrated
+        // explicitly: all-zero values mean pre-authority/unpositioned evidence,
+        // while partially populated non-zero metadata is invalid and fails closed.
+        alter_add_column(&conn, "Interface", "authority_epoch", "INT64 DEFAULT 0")?;
+        alter_add_column(&conn, "Interface", "authority_instance", "INT64 DEFAULT 0")?;
+        alter_add_column(
+            &conn,
+            "Interface",
+            "collector_session_generation",
+            "INT64 DEFAULT 0",
+        )?;
+        alter_add_column(
+            &conn,
+            "Interface",
+            "execution_generation",
+            "INT64 DEFAULT 0",
+        )?;
+        // Distinguish a migrated pre-authority row from a row whose authority
+        // fence was deliberately established. Zero may be a meaningful legacy
+        // compatibility value in other parts of the assignment protocol, so
+        // zero-valued ranks alone are not sufficient evidence of migration.
+        alter_add_column(
+            &conn,
+            "Interface",
+            "projection_authority_state",
+            "STRING DEFAULT 'legacy'",
+        )?;
 
         // Migration: add full_address to Location for ServiceNow enrichment.
         let _ = conn.query("ALTER TABLE Location ADD full_address STRING DEFAULT ''");
@@ -4233,6 +4274,42 @@ impl GraphStore {
         .context("spawn_blocking panicked")?
     }
 
+    /// Inspect the canonical interface's durable projection ownership after
+    /// the critical graph write completes in the single write-coordinator
+    /// lane. A stale/fenced write is a successful graph no-op, so the write
+    /// result alone cannot distinguish application, historical suppression,
+    /// or an unsupported same-address scoped-subject conflict.
+    pub async fn critical_interface_projection_state(
+        &self,
+        target: &str,
+        if_name: &str,
+    ) -> Result<CriticalInterfaceProjectionState> {
+        let db = Arc::clone(&self.db);
+        let id = format!("{}:{}", crate::registry::strip_port(target), if_name);
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::new(&db).context("critical projection lookup connection")?;
+            let mut stmt = conn
+                .prepare(
+                    "MATCH (i:Interface {id: $id})                      RETURN i.observation_id, i.device_identity, i.observation_scope",
+                )
+                .context("prepare critical projection ownership lookup")?;
+            let rows = conn
+                .execute(&mut stmt, vec![("id", Value::String(id))])
+                .context("execute critical projection ownership lookup")?
+                .collect::<Vec<_>>();
+            Ok(rows.first().map_or_else(
+                CriticalInterfaceProjectionState::default,
+                |row| CriticalInterfaceProjectionState {
+                    observation_id: read_str(&row[0]),
+                    device_identity: read_str(&row[1]),
+                    observation_scope: read_str(&row[2]),
+                },
+            ))
+        })
+        .await
+        .context("spawn_blocking panicked")?
+    }
+
     /// Write a batch of telemetry updates to the graph using a single block.
     pub async fn write_batch(&self, updates: Vec<TelemetryUpdate>) -> Result<()> {
         let db = Arc::clone(&self.db);
@@ -6234,7 +6311,10 @@ fn alter_add_column(
         Ok(_) => Ok(()),
         Err(e) => {
             let msg = e.to_string();
-            if msg.contains("already has property") {
+            if msg.contains("already has property")
+                || msg.contains("already exists")
+                || msg.contains("duplicate column")
+            {
                 debug!(table, column, "schema column already present");
                 Ok(())
             } else {
@@ -6251,10 +6331,28 @@ fn write_blocking(
     corr_buf: &CorrelationBuffer,
     sig_filter: &SignalFilter,
 ) -> Result<()> {
+    let critical_interface = update
+        .critical_observation
+        .as_ref()
+        .is_some_and(|m| m.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE);
     let signal_type = signal_type_for_path(&update.path);
-    if !sig_filter.is_allowed(&update.target, &update.site, &update.role, signal_type) {
+    // Durable critical evidence must not become a silent successful no-op
+    // through the best-effort signal policy surface. Authorization has already
+    // been enforced at authenticated ingest; bypassing the filter here keeps
+    // the synchronous projection acknowledgement truthful for this narrow
+    // family. Ordinary telemetry retains the pre-existing policy behavior.
+    if !critical_interface
+        && !sig_filter.is_allowed(&update.target, &update.site, &update.role, signal_type)
+    {
         return Ok(());
     }
+    if update.is_delete
+        && critical_interface
+        && let Some(if_name) = crate::observation::interface_name(update)
+    {
+        return emit_oper_status_withdrawal(conn, update, &if_name, event_tx, corr_buf);
+    }
+
     match update.classify() {
         TelemetryEvent::InterfaceStats { if_name } => {
             // Skip interfaces with no data (SR Linux sends empty {} for unconfigured ports)
@@ -11953,6 +12051,155 @@ fn environment_from_row(row: Vec<Value>) -> EnvironmentRecord {
     }
 }
 
+/// Current ownership markers on the canonical interface projection.
+/// Empty fields mean no authority-qualified projection exists.
+#[derive(Debug, Clone, Default)]
+pub struct CriticalInterfaceProjectionState {
+    pub observation_id: String,
+    pub device_identity: String,
+    pub observation_scope: String,
+}
+
+struct InterfaceOperProjection {
+    oper_status: Option<String>,
+    observation_epoch: String,
+    observation_sequence: i64,
+    observation_id: String,
+    authority_epoch: i64,
+    authority_instance: i64,
+    collector_session_generation: i64,
+    execution_generation: i64,
+    device_identity: String,
+    observation_scope: String,
+    projection_authority_state: String,
+}
+
+impl Default for InterfaceOperProjection {
+    fn default() -> Self {
+        Self {
+            oper_status: None,
+            observation_epoch: String::new(),
+            observation_sequence: 0,
+            observation_id: String::new(),
+            authority_epoch: 0,
+            authority_instance: 0,
+            collector_session_generation: 0,
+            execution_generation: 0,
+            device_identity: String::new(),
+            observation_scope: String::new(),
+            projection_authority_state: "legacy".to_string(),
+        }
+    }
+}
+
+fn critical_projection_is_stale(
+    projection: &InterfaceOperProjection,
+    metadata: &crate::telemetry::CriticalObservationMetadata,
+) -> bool {
+    // Durable evidence classified stale at admission is historical regardless
+    // of whether any positioned graph fence exists. Absence of a fence must
+    // never promote it into authoritative current state.
+    if metadata.lifecycle == crate::observation::ObservationLifecycle::StaleEvidence.as_str() {
+        return true;
+    }
+    if projection.observation_epoch.is_empty() {
+        return false;
+    }
+    // A different canonical device may share a legacy management-address key
+    // only when the graph schema cannot represent both scoped subjects. Never
+    // let that unsupported second subject overwrite the existing authoritative
+    // entity; suppress it explicitly instead of creating a parallel identity.
+    if !projection.device_identity.is_empty()
+        && !metadata.device_identity.is_empty()
+        && (projection.device_identity != metadata.device_identity
+            || projection.observation_scope != metadata.scope)
+    {
+        return true;
+    }
+    let incoming: crate::observation::AuthorityPosition = (
+        metadata.authority_epoch,
+        metadata.authority_instance,
+        metadata.collector_session_generation,
+        metadata.execution_generation,
+        metadata.collector_epoch.clone(),
+        metadata.collector_sequence,
+    );
+    let current: crate::observation::AuthorityPosition = (
+        projection.authority_epoch.max(0) as u64,
+        projection.authority_instance.max(0) as u64,
+        projection.collector_session_generation.max(0) as u64,
+        projection.execution_generation.max(0) as u64,
+        projection.observation_epoch.clone(),
+        projection.observation_sequence.max(0) as u64,
+    );
+    crate::observation::authority_position_cmp(&incoming, &current) != std::cmp::Ordering::Greater
+}
+
+fn observation_write_params(
+    metadata: Option<&crate::telemetry::CriticalObservationMetadata>,
+) -> Vec<(&'static str, Value)> {
+    if let Some(m) = metadata {
+        vec![
+            ("obs_epoch", Value::String(m.collector_epoch.clone())),
+            ("obs_seq", Value::Int64(m.collector_sequence as i64)),
+            ("obs_id", Value::String(m.observation_id.clone())),
+            ("obs_device", Value::String(m.device_identity.clone())),
+            ("obs_scope", Value::String(m.scope.clone())),
+            ("auth_epoch", Value::Int64(m.authority_epoch as i64)),
+            ("auth_instance", Value::Int64(m.authority_instance as i64)),
+            (
+                "session_gen",
+                Value::Int64(m.collector_session_generation as i64),
+            ),
+            ("exec_gen", Value::Int64(m.execution_generation as i64)),
+            ("auth_state", Value::String("positioned".to_string())),
+        ]
+    } else {
+        vec![
+            ("obs_epoch", Value::String(String::new())),
+            ("obs_seq", Value::Int64(0)),
+            ("obs_id", Value::String(String::new())),
+            ("obs_device", Value::String(String::new())),
+            ("obs_scope", Value::String(String::new())),
+            ("auth_epoch", Value::Int64(0)),
+            ("auth_instance", Value::Int64(0)),
+            ("session_gen", Value::Int64(0)),
+            ("exec_gen", Value::Int64(0)),
+        ]
+    }
+}
+
+fn critical_observation_positioned(
+    conn: &Connection<'_>,
+    id: &str,
+    u: &TelemetryUpdate,
+) -> Result<(InterfaceOperProjection, bool)> {
+    let projection = read_interface_oper_projection(conn, id)?;
+    let stale = if u.critical_observation.is_none() {
+        // Once a subject carries positioned critical evidence, an unpositioned
+        // legacy/best-effort update must not silently overwrite it and leave
+        // the newer critical fence in place. Such an update is lower-authority
+        // evidence, not a same-domain replay.
+        !projection.observation_epoch.is_empty()
+    } else {
+        u.critical_observation
+            .as_ref()
+            .is_some_and(|m| critical_projection_is_stale(&projection, m))
+    };
+    Ok((projection, stale))
+}
+
+fn interface_projection_id(_u: &TelemetryUpdate, bare: &str, if_name: &str) -> String {
+    // One canonical interface entity is shared by ordinary, native and
+    // critical evidence. Critical observations augment that entity and use
+    // authority/source-position fencing for freshness; they never create a
+    // parallel `crit-if` graph identity. The existing graph schema has no
+    // namespace dimension beyond the registry's canonical-address uniqueness;
+    // unsupported cross-scope subject conflicts are suppressed by the fence
+    // rather than silently represented as duplicate competing nodes.
+    format!("{}:{}", bare, if_name)
+}
+
 fn emit_oper_status_event(
     conn: &Connection<'_>,
     u: &TelemetryUpdate,
@@ -11962,9 +12209,15 @@ fn emit_oper_status_event(
     corr_buf: &CorrelationBuffer,
 ) -> Result<()> {
     let bare = crate::registry::strip_port(&u.target);
-    let id = format!("{}:{}", bare, if_name);
+    let id = interface_projection_id(u, bare, if_name);
     let normalized_oper_status = oper_status.to_ascii_lowercase();
-    let previous_oper_status = read_interface_oper_status(conn, &id)?;
+    let (projection, stale) = critical_observation_positioned(conn, &id, u)?;
+    if stale {
+        metrics::counter!("bonsai_critical_projection_stale_suppressed_total", "kind" => "interface_oper_state").increment(1);
+        debug!(target=%u.target, if_name, "stale critical interface projection suppressed");
+        return Ok(());
+    }
+    let previous_oper_status = projection.oper_status;
 
     upsert_device(
         conn,
@@ -11976,32 +12229,56 @@ fn emit_oper_status_event(
         ts(u.timestamp_ns),
     )?;
 
-    let mut stmt = conn
-        .prepare(
-            "MERGE (i:Interface {id: $id}) \
+    let has_observation_position = u.critical_observation.is_some();
+    let query = if has_observation_position {
+        "MERGE (i:Interface {id: $id}) \
+         ON CREATE SET \
+           i.device_address = $addr, i.name = $name, \
+           i.oper_status = $oper_status, i.updated_at = $ts, \
+           i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
+           i.observation_id = $obs_id, i.device_identity = $obs_device, \
+           i.observation_scope = $obs_scope, \
+           i.authority_epoch = $auth_epoch, i.authority_instance = $auth_instance, \
+           i.collector_session_generation = $session_gen, \
+           i.execution_generation = $exec_gen, \
+           i.projection_authority_state = $auth_state \
+         ON MATCH SET \
+           i.oper_status = $oper_status, i.updated_at = $ts, \
+           i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
+           i.observation_id = $obs_id, i.device_identity = $obs_device, \
+           i.observation_scope = $obs_scope, \
+           i.authority_epoch = $auth_epoch, i.authority_instance = $auth_instance, \
+           i.collector_session_generation = $session_gen, \
+           i.execution_generation = $exec_gen, \
+           i.projection_authority_state = $auth_state"
+    } else {
+        "MERGE (i:Interface {id: $id}) \
          ON CREATE SET \
            i.device_address = $addr, i.name = $name, \
            i.oper_status = $oper_status, i.updated_at = $ts \
          ON MATCH SET \
-           i.oper_status = $oper_status, i.updated_at = $ts",
-        )
+           i.oper_status = $oper_status, i.updated_at = $ts"
+    };
+    let mut stmt = conn
+        .prepare(query)
         .context("prepare interface oper-status upsert")?;
-    conn.execute(
-        &mut stmt,
-        vec![
-            ("id", Value::String(id.clone())),
-            ("addr", Value::String(bare.to_string())),
-            ("name", Value::String(if_name.to_string())),
-            ("oper_status", Value::String(normalized_oper_status.clone())),
-            ("ts", ts(u.timestamp_ns)),
-        ],
-    )
-    .context("execute interface oper-status upsert")?;
+    let mut params = vec![
+        ("id", Value::String(id.clone())),
+        ("addr", Value::String(bare.to_string())),
+        ("name", Value::String(if_name.to_string())),
+        ("oper_status", Value::String(normalized_oper_status.clone())),
+        ("ts", ts(u.timestamp_ns)),
+    ];
+    if has_observation_position {
+        params.extend(observation_write_params(u.critical_observation.as_ref()));
+    }
+    conn.execute(&mut stmt, params)
+        .context("execute interface oper-status upsert")?;
 
     let mut edge_stmt = conn
         .prepare(
             "MATCH (d:Device {address: $addr}), (i:Interface {id: $id}) \
-         MERGE (d)-[:HAS_INTERFACE]->(i)",
+             MERGE (d)-[:HAS_INTERFACE]->(i)",
         )
         .context("prepare device-interface edge")?;
     conn.execute(
@@ -12013,12 +12290,24 @@ fn emit_oper_status_event(
     )
     .context("execute device-interface edge")?;
 
-    if previous_oper_status.as_deref() == Some(normalized_oper_status.as_str()) {
+    let lifecycle = u
+        .critical_observation
+        .as_ref()
+        .map(|m| m.lifecycle.as_str())
+        .unwrap_or_default();
+    let transition_witnessed = u
+        .critical_observation
+        .as_ref()
+        .is_none_or(|m| m.lifecycle.is_empty() || m.lifecycle == "observed_transition");
+    if previous_oper_status.as_deref() == Some(normalized_oper_status.as_str())
+        || !transition_witnessed
+    {
         debug!(
             target = %u.target,
             if_name,
             oper_status = %normalized_oper_status,
-            "interface oper-status unchanged; event suppressed"
+            lifecycle,
+            "interface oper-status transition event suppressed"
         );
         return Ok(());
     }
@@ -12051,18 +12340,239 @@ fn emit_oper_status_event(
     Ok(())
 }
 
-fn read_interface_oper_status(conn: &Connection<'_>, id: &str) -> Result<Option<String>> {
+/// Project an explicit gNMI delete for the critical interface oper-state
+/// family. The interface is not erased: its current oper evidence becomes the
+/// explicit unknown/withdrawn state and the durable receipt journal retains
+/// the original tombstone. Source-position fencing makes replay idempotent.
+fn emit_oper_status_withdrawal(
+    conn: &Connection<'_>,
+    u: &TelemetryUpdate,
+    if_name: &str,
+    event_tx: &broadcast::Sender<BonsaiEvent>,
+    corr_buf: &CorrelationBuffer,
+) -> Result<()> {
+    let bare = crate::registry::strip_port(&u.target);
+    let id = interface_projection_id(u, bare, if_name);
+    let (projection, stale) = critical_observation_positioned(conn, &id, u)?;
+    if stale {
+        metrics::counter!("bonsai_critical_projection_stale_suppressed_total", "kind" => "interface_oper_state_delete").increment(1);
+        return Ok(());
+    }
+    let previous_oper_status = projection.oper_status;
+
+    upsert_device(
+        conn,
+        &u.target,
+        &u.vendor,
+        &u.hostname,
+        "",
+        "",
+        ts(u.timestamp_ns),
+    )?;
     let mut stmt = conn
-        .prepare("MATCH (i:Interface {id: $id}) RETURN i.oper_status")
+        .prepare(
+            "MERGE (i:Interface {id: $id}) \
+             ON CREATE SET \
+               i.device_address = $addr, i.name = $name, \
+               i.oper_status = 'unknown', i.updated_at = $ts, \
+               i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
+               i.observation_id = $obs_id, i.device_identity = $obs_device, \
+               i.observation_scope = $obs_scope, \
+               i.authority_epoch = $auth_epoch, i.authority_instance = $auth_instance, \
+               i.collector_session_generation = $session_gen, \
+               i.execution_generation = $exec_gen, \
+               i.projection_authority_state = $auth_state \
+             ON MATCH SET \
+               i.oper_status = 'unknown', i.updated_at = $ts, \
+               i.observation_epoch = $obs_epoch, i.observation_sequence = $obs_seq, \
+               i.observation_id = $obs_id, i.device_identity = $obs_device, \
+               i.observation_scope = $obs_scope, \
+               i.authority_epoch = $auth_epoch, i.authority_instance = $auth_instance, \
+               i.collector_session_generation = $session_gen, \
+               i.execution_generation = $exec_gen, \
+               i.projection_authority_state = $auth_state",
+        )
+        .context("prepare interface withdrawal upsert")?;
+    let mut params = vec![
+        ("id", Value::String(id.clone())),
+        ("addr", Value::String(bare.to_string())),
+        ("name", Value::String(if_name.to_string())),
+        ("ts", ts(u.timestamp_ns)),
+    ];
+    params.extend(observation_write_params(u.critical_observation.as_ref()));
+    conn.execute(&mut stmt, params)
+        .context("execute interface withdrawal upsert")?;
+
+    let mut edge_stmt = conn
+        .prepare(
+            "MATCH (d:Device {address: $addr}), (i:Interface {id: $id}) \
+             MERGE (d)-[:HAS_INTERFACE]->(i)",
+        )
+        .context("prepare device-interface withdrawal edge")?;
+    conn.execute(
+        &mut edge_stmt,
+        vec![
+            ("addr", Value::String(bare.to_string())),
+            ("id", Value::String(id)),
+        ],
+    )
+    .context("execute device-interface withdrawal edge")?;
+
+    if previous_oper_status.as_deref() == Some("unknown") {
+        return Ok(());
+    }
+    let detail = serde_json::json!({
+        "if_name": if_name,
+        "interface_name": if_name,
+        "old_state": previous_oper_status.unwrap_or_default(),
+        "new_state": "unknown",
+        "withdrawal": true,
+    })
+    .to_string();
+    write_state_change_event(
+        conn,
+        &u.target,
+        "interface_oper_status_withdrawn",
+        &detail,
+        "gnmi",
+        ts(u.timestamp_ns),
+        u.timestamp_ns,
+        event_tx,
+        corr_buf,
+    )?;
+    Ok(())
+}
+
+fn read_projection_i64(value: &Value, field: &str, id: &str) -> Result<i64> {
+    match value {
+        Value::Int64(n) => Ok(*n),
+        Value::Null(_) => Ok(0),
+        other => anyhow::bail!(
+            "interface projection '{id}' has unexpected type for required authority field {field}: {other:?}"
+        ),
+    }
+}
+
+fn read_projection_string(value: &Value, field: &str, id: &str) -> Result<String> {
+    match value {
+        Value::String(s) => Ok(s.clone()),
+        Value::Null(_) => Ok(String::new()),
+        other => anyhow::bail!(
+            "interface projection '{id}' has unexpected type for required projection field {field}: {other:?}"
+        ),
+    }
+}
+
+/// Validate the authority shape read from the canonical interface. The four
+/// zero values produced by the schema migration are the explicit legacy
+/// pre-authority shape and are interpreted as an unpositioned projection.
+/// A mixture of populated and absent rank fields — or position markers without
+/// their required counterparts — is contradictory metadata and must fail
+/// closed rather than letting older evidence overwrite current state.
+fn validate_interface_oper_projection(
+    id: &str,
+    projection: &mut InterfaceOperProjection,
+) -> Result<()> {
+    let ranks = [
+        projection.authority_epoch,
+        projection.authority_instance,
+        projection.collector_session_generation,
+        projection.execution_generation,
+    ];
+    if ranks.iter().any(|rank| *rank < 0) || projection.observation_sequence < 0 {
+        anyhow::bail!("interface projection '{id}' has negative authority/source metadata");
+    }
+    let any_rank = ranks.iter().any(|rank| *rank != 0);
+    let all_ranks = ranks.iter().all(|rank| *rank != 0);
+    let has_position_marker = !projection.observation_epoch.is_empty()
+        || projection.observation_sequence != 0
+        || !projection.observation_id.is_empty();
+
+    match projection.projection_authority_state.as_str() {
+        // Rows present before authority-qualified projection existed are the
+        // only legacy no-fence shape. Their partial source/order markers are
+        // evidence metadata, not authority over a verified replacement.
+        "legacy" => {
+            if any_rank {
+                anyhow::bail!(
+                    "interface projection '{id}' has legacy state with populated authority metadata"
+                );
+            }
+            if has_position_marker {
+                projection.observation_epoch.clear();
+                projection.observation_sequence = 0;
+                projection.observation_id.clear();
+                projection.device_identity.clear();
+                projection.observation_scope.clear();
+            }
+        }
+        // Once the fence is established, all authority rank fields and the
+        // complete source position are required. Zeroed or partially populated
+        // metadata is corruption/incomplete migration state and fails closed.
+        "positioned" => {
+            if !all_ranks {
+                anyhow::bail!("interface projection '{id}' has incomplete authority metadata");
+            }
+            if projection.observation_epoch.is_empty()
+                || projection.observation_sequence <= 0
+                || projection.observation_id.is_empty()
+            {
+                anyhow::bail!(
+                    "interface projection '{id}' has authority metadata without complete source position"
+                );
+            }
+        }
+        other => anyhow::bail!(
+            "interface projection '{id}' has unknown projection authority state '{other}'"
+        ),
+    }
+    Ok(())
+}
+
+fn read_interface_oper_projection(
+    conn: &Connection<'_>,
+    id: &str,
+) -> Result<InterfaceOperProjection> {
+    let mut stmt = conn
+        .prepare(
+            "MATCH (i:Interface {id: $id}) \
+             RETURN i.oper_status, i.observation_epoch, i.observation_sequence,
+                    i.observation_id, i.authority_epoch, i.authority_instance,
+                    i.collector_session_generation, i.execution_generation,
+                    i.device_identity, i.observation_scope, i.projection_authority_state",
+        )
         .context("prepare interface oper-status lookup")?;
     let rows = conn
         .execute(&mut stmt, vec![("id", Value::String(id.to_string()))])
         .context("execute interface oper-status lookup")?
         .collect::<Vec<_>>();
-    Ok(rows
-        .first()
-        .map(|row| read_str(&row[0]))
-        .filter(|v| !v.is_empty()))
+    let mut projection = if let Some(row) = rows.first() {
+        InterfaceOperProjection {
+            oper_status: Some(read_str(&row[0])).filter(|v| !v.is_empty()),
+            observation_epoch: read_projection_string(&row[1], "observation_epoch", id)?,
+            observation_sequence: read_projection_i64(&row[2], "observation_sequence", id)?,
+            observation_id: read_projection_string(&row[3], "observation_id", id)?,
+            authority_epoch: read_projection_i64(&row[4], "authority_epoch", id)?,
+            authority_instance: read_projection_i64(&row[5], "authority_instance", id)?,
+            collector_session_generation: read_projection_i64(
+                &row[6],
+                "collector_session_generation",
+                id,
+            )?,
+            execution_generation: read_projection_i64(&row[7], "execution_generation", id)?,
+            device_identity: read_projection_string(&row[8], "device_identity", id)?,
+            observation_scope: read_projection_string(&row[9], "observation_scope", id)?,
+            projection_authority_state: read_projection_string(
+                &row[10],
+                "projection_authority_state",
+                id,
+            )?,
+        }
+    } else {
+        InterfaceOperProjection::default()
+    };
+    validate_interface_oper_projection(id, &mut projection)?;
+    Ok(projection)
 }
 
 // ── diagnostic query (callable from main after startup) ──────────────────────
@@ -12150,6 +12660,516 @@ mod tests {
         })
     }
 
+    fn critical_oper_update(state: &str, sequence: u64, timestamp_ns: i64) -> TelemetryUpdate {
+        TelemetryUpdate {
+            plan_id: "plan-a".to_string(),
+            session_id: "session-a".to_string(),
+            source_protocol: "gnmi".to_string(),
+            gnmi_path: Vec::new(),
+            is_delete: false,
+            collector_id: "collector-a".to_string(),
+            target: "192.0.2.20:57400".to_string(),
+            vendor: "nokia_srl".to_string(),
+            hostname: "leaf-a".to_string(),
+            role: "leaf".to_string(),
+            site: "dc-a".to_string(),
+            timestamp_ns,
+            path: "srl_nokia-interfaces:interface[name=ethernet-1/1]".to_string(),
+            value: serde_json::json!({"oper-state": state}),
+            critical_observation: Some(crate::telemetry::CriticalObservationMetadata {
+                observation_id: format!("obs-{sequence}"),
+                observation_class: crate::observation::CLASS_INTERFACE_OPER_STATE.to_string(),
+                collector_epoch: "00000000000000000001".to_string(),
+                collector_sequence: sequence,
+                collector_received_at_ns: timestamp_ns + 1,
+                event_time_quality: "source_reported_unverified".to_string(),
+                device_identity: String::new(),
+                scope: String::new(),
+                collector_id: "collector-a".to_string(),
+                authority_epoch: 1,
+                authority_instance: 1,
+                collector_session_generation: 1,
+                execution_generation: 1,
+                lifecycle: String::new(),
+                recovery_replay: false,
+            }),
+        }
+    }
+
+    fn unpositioned_oper_update(state: &str, timestamp_ns: i64) -> TelemetryUpdate {
+        let mut update = critical_oper_update(state, 99, timestamp_ns);
+        update.critical_observation = None;
+        update
+    }
+
+    fn interface_oper_row(db: &Database, id: &str) -> (String, String, i64) {
+        let conn = Connection::new(db).expect("connection");
+        let rows = conn
+            .query(&format!(
+                "MATCH (i:Interface {{id: '{id}'}}) RETURN i.oper_status, i.observation_epoch, i.observation_sequence"
+            ))
+            .expect("interface query")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        (
+            read_str(&rows[0][0]),
+            read_str(&rows[0][1]),
+            read_i64(&rows[0][2]),
+        )
+    }
+
+    #[tokio::test]
+    async fn critical_interface_replay_is_idempotent_by_source_position() {
+        let path = temp_graph_path("critical-interface-replay");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let seq1 = critical_oper_update("up", 1, 101);
+        let seq2 = critical_oper_update("down", 2, 102);
+        let seq3 = critical_oper_update("up", 3, 103);
+
+        for update in [seq1.clone(), seq2.clone(), seq3.clone()] {
+            store.write(update).await.expect("initial projection");
+        }
+        let initial = store
+            .read_events_history(
+                Some("gnmi".to_string()),
+                Some("192.0.2.20".to_string()),
+                None,
+                20,
+            )
+            .await
+            .expect("initial events");
+        assert_eq!(initial.len(), 3);
+
+        // Startup replay uses the same immutable source positions. Even though
+        // the persisted graph already contains the final state, replaying the
+        // historical up→down→up series must not emit a second semantic series.
+        for update in [seq1, seq2, seq3] {
+            store.write(update).await.expect("replay projection");
+        }
+        let replayed = store
+            .read_events_history(
+                Some("gnmi".to_string()),
+                Some("192.0.2.20".to_string()),
+                None,
+                20,
+            )
+            .await
+            .expect("replayed events");
+        assert_eq!(replayed.len(), 3);
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
+            ("up".to_string(), "00000000000000000001".to_string(), 3)
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_critical_interface_observation_cannot_overwrite_newer_projection() {
+        let path = temp_graph_path("critical-interface-stale");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(critical_oper_update("up", 3, 103))
+            .await
+            .expect("newest projection");
+        store
+            .write(critical_oper_update("down", 2, 102))
+            .await
+            .expect("stale replay accepted as no-op");
+        let events = store
+            .read_events_history(
+                Some("gnmi".to_string()),
+                Some("192.0.2.20".to_string()),
+                None,
+                20,
+            )
+            .await
+            .expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "interface_up");
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1").0,
+            "up"
+        );
+    }
+
+    #[tokio::test]
+    async fn critical_interface_delete_projects_explicit_withdrawal() {
+        let path = temp_graph_path("critical-interface-withdrawal");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(critical_oper_update("up", 1, 101))
+            .await
+            .expect("initial projection");
+        let mut delete = critical_oper_update("down", 2, 102);
+        delete.is_delete = true;
+        delete.value = serde_json::Value::Null;
+        store.write(delete).await.expect("withdrawal projection");
+
+        let events = store
+            .read_events_history(
+                Some("gnmi".to_string()),
+                Some("192.0.2.20".to_string()),
+                None,
+                20,
+            )
+            .await
+            .expect("events");
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type == "interface_oper_status_withdrawn")
+        );
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
+            ("unknown".to_string(), "00000000000000000001".to_string(), 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn unpositioned_legacy_update_cannot_overwrite_positioned_critical_projection() {
+        let path = temp_graph_path("critical-interface-lower-authority");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(critical_oper_update("up", 3, 103))
+            .await
+            .expect("critical projection");
+        store
+            .write(unpositioned_oper_update("down", 104))
+            .await
+            .expect("lower-authority update accepted as no-op");
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
+            ("up".to_string(), "00000000000000000001".to_string(), 3)
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_cross_scope_critical_identity_cannot_capture_shared_management_interface()
+    {
+        let path = temp_graph_path("critical-interface-scope-isolation");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+
+        let mut first = critical_oper_update("up", 1, 101);
+        let first_meta = first.critical_observation.as_mut().unwrap();
+        first_meta.device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        first_meta.scope = "scope-a".to_string();
+
+        let mut second = critical_oper_update("down", 1, 101);
+        let second_meta = second.critical_observation.as_mut().unwrap();
+        second_meta.observation_id = "obs-other-device".to_string();
+        second_meta.device_identity = "inventory:dc-b:device:rtr-b".to_string();
+        second_meta.scope = "scope-b".to_string();
+
+        store.write(first).await.expect("first scoped projection");
+        store.write(second).await.expect("second scoped projection");
+
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query(
+                "MATCH (i:Interface) WHERE i.device_identity <> '' \
+                 RETURN i.device_identity, i.observation_scope, i.oper_status",
+            )
+            .expect("scoped interface query")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.len(),
+            1,
+            "the unified canonical graph must not create a parallel scoped interface node"
+        );
+        let mut states: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}|{}|{}",
+                    read_str(&row[0]),
+                    read_str(&row[1]),
+                    read_str(&row[2])
+                )
+            })
+            .collect();
+        states.sort();
+        assert_eq!(
+            states,
+            vec!["inventory:dc-a:device:rtr-a|scope-a|up".to_string()],
+            "a different canonical device sharing the legacy management address is suppressed rather than capturing the interface"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_receipt_lifecycle_cannot_establish_current_state_on_empty_graph() {
+        let path = temp_graph_path("critical-interface-stale-empty-graph");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut stale = critical_oper_update("down", 1, 101);
+        stale.critical_observation.as_mut().unwrap().lifecycle =
+            crate::observation::ObservationLifecycle::StaleEvidence
+                .as_str()
+                .to_string();
+        store
+            .write(stale)
+            .await
+            .expect("historical evidence is a successful graph no-op");
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query("MATCH (i:Interface {id: '192.0.2.20:ethernet-1/1'}) RETURN count(i)")
+            .expect("interface count")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            read_i64(&rows[0][0]),
+            0,
+            "historical-only receipt evidence must not mutate current state merely because no graph fence exists"
+        );
+    }
+
+    #[tokio::test]
+    async fn same_device_identity_in_different_scope_is_suppressed_as_scoped_collision() {
+        let path = temp_graph_path("critical-interface-same-device-scope-collision");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let identity = "inventory:shared:device:rtr-a";
+        let mut first = critical_oper_update("up", 1, 101);
+        first.critical_observation.as_mut().unwrap().device_identity = identity.to_string();
+        first.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        let mut second = critical_oper_update("down", 2, 102);
+        second.critical_observation.as_mut().unwrap().observation_id =
+            "obs-scope-migration-collision".to_string();
+        second
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = identity.to_string();
+        second.critical_observation.as_mut().unwrap().scope = "scope-b".to_string();
+        store.write(first).await.expect("first scope projection");
+        store
+            .write(second)
+            .await
+            .expect("conflicting scope suppressed");
+        let projection = store
+            .critical_interface_projection_state("192.0.2.20:57400", "ethernet-1/1")
+            .await
+            .expect("projection ownership");
+        assert_eq!(projection.device_identity, identity);
+        assert_eq!(projection.observation_scope, "scope-a");
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1").0,
+            "up",
+            "scoped canonical-subject collisions must not silently merge or migrate current state"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_zero_authority_is_unpositioned_but_incomplete_metadata_fails_closed() {
+        let path = temp_graph_path("critical-interface-authority-shape");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(critical_oper_update("up", 1, 101))
+            .await
+            .expect("initial critical projection");
+
+        // A pre-authority row migrated into the new schema has all rank
+        // columns zero. That exact legacy shape is explicitly unpositioned,
+        // so the first verified authority-qualified observation may establish
+        // the fence instead of being rejected by unusable legacy metadata.
+        {
+            let db = store.db();
+            let conn = Connection::new(&db).expect("connection");
+            conn.query(
+                "MATCH (i:Interface {id: '192.0.2.20:ethernet-1/1'}) \
+                 SET i.authority_epoch = 0, i.authority_instance = 0, \
+                     i.collector_session_generation = 0, i.execution_generation = 0, \
+                     i.projection_authority_state = 'legacy'",
+            )
+            .expect("simulate migrated pre-authority row");
+        }
+        store
+            .write(critical_oper_update("down", 2, 102))
+            .await
+            .expect("legacy zero-authority row must not block first authoritative projection");
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
+            ("down".to_string(), "00000000000000000001".to_string(), 2)
+        );
+
+        // Partially initialized authority metadata is not the legacy shape.
+        // The projection must fail closed rather than allowing older/current
+        // evidence to overwrite a subject whose fence cannot be read.
+        {
+            let db = store.db();
+            let conn = Connection::new(&db).expect("connection");
+            conn.query(
+                "MATCH (i:Interface {id: '192.0.2.20:ethernet-1/1'}) \
+                 SET i.execution_generation = 0",
+            )
+            .expect("simulate incomplete authority metadata");
+        }
+        let error = store
+            .write(critical_oper_update("up", 3, 103))
+            .await
+            .expect_err("incomplete authority metadata must fail closed");
+        assert!(
+            format!("{error:#}").contains("incomplete authority metadata"),
+            "{error:#}"
+        );
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
+            ("down".to_string(), "00000000000000000001".to_string(), 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn preexisting_unpositioned_interface_evidence_shares_entity_and_accepts_first_critical_fence()
+     {
+        let path = temp_graph_path("critical-interface-preexisting-ordinary");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        store
+            .write(unpositioned_oper_update("up", 100))
+            .await
+            .expect("ordinary oper projection");
+        let mut critical = critical_oper_update("down", 4, 104);
+        critical
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        critical.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        store.write(critical).await.expect("critical projection");
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query("MATCH (i:Interface) WHERE i.id = '192.0.2.20:ethernet-1/1' RETURN count(i)")
+            .expect("interface count query")
+            .collect::<Vec<_>>();
+        assert_eq!(read_i64(&rows[0][0]), 1);
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1"),
+            ("down".to_string(), "00000000000000000001".to_string(), 4)
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_baseline_and_reconnect_states_do_not_emit_false_transitions() {
+        let path = temp_graph_path("critical-interface-lifecycle-events");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut baseline = critical_oper_update("down", 1, 101);
+        baseline.critical_observation.as_mut().unwrap().lifecycle =
+            "baseline_observation".to_string();
+        store.write(baseline).await.expect("baseline projection");
+        let events = store
+            .read_events_history(
+                Some("gnmi".to_string()),
+                Some("192.0.2.20".to_string()),
+                None,
+                20,
+            )
+            .await
+            .expect("events");
+        assert!(
+            events.is_empty(),
+            "baseline current-DOWN evidence must not claim a witnessed failure transition"
+        );
+
+        let mut transition = critical_oper_update("up", 2, 102);
+        transition.critical_observation.as_mut().unwrap().lifecycle =
+            "observed_transition".to_string();
+        store
+            .write(transition)
+            .await
+            .expect("transition projection");
+        let events = store
+            .read_events_history(
+                Some("gnmi".to_string()),
+                Some("192.0.2.20".to_string()),
+                None,
+                20,
+            )
+            .await
+            .expect("events after transition");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, "interface_up");
+    }
+
+    #[tokio::test]
+    async fn ordinary_and_critical_interface_evidence_share_one_graph_entity() {
+        let path = temp_graph_path("critical-interface-shared-identity");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut ordinary = unpositioned_oper_update("up", 100);
+        ordinary.path = "srl_nokia-interfaces:interface[name=ethernet-1/1]/statistics".to_string();
+        ordinary.value = serde_json::json!({"in-octets": 10});
+        store
+            .write(ordinary)
+            .await
+            .expect("ordinary statistics projection");
+        let mut critical = critical_oper_update("down", 4, 104);
+        critical
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        critical.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        store.write(critical).await.expect("critical projection");
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query("MATCH (i:Interface) WHERE i.id = '192.0.2.20:ethernet-1/1' RETURN count(i)")
+            .expect("interface count query")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(read_i64(&rows[0][0]), 1);
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1").0,
+            "down"
+        );
+    }
+
+    #[tokio::test]
+    async fn physical_and_subinterface_names_remain_distinct_critical_subjects() {
+        let path = temp_graph_path("critical-interface-subinterface");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut physical = critical_oper_update("up", 1, 101);
+        physical
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        physical.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        let mut subinterface = critical_oper_update("down", 2, 102);
+        subinterface.path = "srl_nokia-interfaces:interface[name=ethernet-1/1.100]".to_string();
+        subinterface.value = serde_json::json!({"oper-state": "down"});
+        subinterface
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = "inventory:dc-a:device:rtr-a".to_string();
+        subinterface.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        store.write(physical).await.expect("physical projection");
+        store
+            .write(subinterface)
+            .await
+            .expect("subinterface projection");
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query(
+                "MATCH (i:Interface) WHERE i.device_identity = 'inventory:dc-a:device:rtr-a' \
+                 RETURN i.name, i.oper_status",
+            )
+            .expect("interface query")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2);
+        let mut states: Vec<_> = rows
+            .iter()
+            .map(|row| format!("{}|{}", read_str(&row[0]), read_str(&row[1])))
+            .collect();
+        states.sort();
+        assert_eq!(
+            states,
+            vec![
+                "ethernet-1/1.100|down".to_string(),
+                "ethernet-1/1|up".to_string()
+            ]
+        );
+    }
+
     const SYSLOG_SRC_KEY: &str = "syslogsrc/default/udp/127.0.0.1:5514";
 
     #[tokio::test]
@@ -12178,6 +13198,8 @@ mod tests {
                     "peer-as": 65101,
                     "established-transitions": 4,
                 }),
+
+                critical_observation: None,
             })
             .await
             .expect("seed BGP neighbor");
@@ -12220,6 +13242,8 @@ mod tests {
                     },
                     unique_candidate("leaf1"),
                 ),
+
+                critical_observation: None,
             })
             .await
             .expect("write syslog fact");
@@ -12301,6 +13325,8 @@ mod tests {
                     },
                     serde_json::json!({"status": "unresolved", "hostname": "leaf2"}),
                 ),
+
+                critical_observation: None,
             })
             .await
             .expect("write syslog fact");
@@ -12344,7 +13370,9 @@ mod tests {
                     "remote-address": "10.2.0.1",
                     "local-address": "10.2.0.2",
                 }),
-            })
+
+    critical_observation: None,
+})
             .await
             .expect("seed BFD session");
 
@@ -12386,6 +13414,8 @@ mod tests {
                     },
                     unique_candidate("leaf3"),
                 ),
+
+                critical_observation: None,
             })
             .await
             .expect("write bfd syslog fact");
@@ -12458,6 +13488,8 @@ mod tests {
                     },
                     unique_candidate("leaf4"),
                 ),
+
+                critical_observation: None,
             })
             .await
             .expect("write bfd orphan syslog fact");
@@ -12524,7 +13556,9 @@ mod tests {
                     },
                     serde_json::json!({"status": "unresolved", "hostname": "spine1"}),
                 ),
-            })
+
+    critical_observation: None,
+})
             .await
             .expect("write ospf syslog fact");
 
@@ -12584,6 +13618,8 @@ mod tests {
                     },
                     unique_candidate("spine2"),
                 ),
+
+                critical_observation: None,
             })
             .await
             .expect("write isis syslog fact");
@@ -13752,6 +14788,8 @@ mod tests {
                 "session-state": state,
                 "peer-as": peer_as,
             }),
+
+            critical_observation: None,
         }
     }
 
@@ -13791,6 +14829,8 @@ mod tests {
                 "route_entries": [],
                 "raw_len": 64,
             }),
+
+            critical_observation: None,
         }
     }
 
@@ -14214,6 +15254,8 @@ mod tests {
             timestamp_ns: ts_ns,
             path: format!("interface[name={if_name}]/statistics"),
             value: serde_json::json!({"in-octets": 1000, "out-octets": 2000}),
+
+            critical_observation: None,
         }
     }
 
@@ -14255,6 +15297,8 @@ mod tests {
                 "route_entries": [],
                 "raw_len": 64,
             }),
+
+            critical_observation: None,
         }
     }
 
@@ -14524,6 +15568,8 @@ mod tests {
                         "network-instance[name={ni}]/protocols/bgp/neighbor[peer-address=10.9.9.9]"
                     ),
                     value: serde_json::json!({"session-state": state, "peer-as": 65001}),
+
+                    critical_observation: None,
                 })
                 .await
                 .expect("write ni session");
@@ -14580,6 +15626,8 @@ mod tests {
                     "network-instance[name=default]/protocols/bgp/neighbor[peer-address=10.9.9.9]"
                         .to_string(),
                 value: serde_json::json!({"session-state": "down"}),
+
+                critical_observation: None,
             })
             .await
             .expect("down without peer-as");

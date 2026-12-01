@@ -136,3 +136,4 @@ docs/test_results/
 logs/
 screenshots/
 *.log
+!docs/bn008/evidence/**/*.log

@@ -1,0 +1,34 @@
+Superseded attempts observed during this corrective session
+============================================================
+
+1. Focused library filter `critical_interface`, pre-freeze working tree:
+   1 passed / 3 failed. The failures were
+   `critical_interface_replay_is_idempotent_by_source_position`,
+   `critical_interface_delete_projects_explicit_withdrawal`, and
+   `stale_critical_interface_observation_cannot_overwrite_newer_projection`.
+   They failed closed with `unknown projection authority state ''` because
+   the no-row projection default was empty rather than the explicit legacy
+   shape. The source correction was to make the absent-row default explicitly
+   `legacy` while keeping incomplete/contradictory persisted metadata
+   fail-closed. The original complete failure log was overwritten by the
+   subsequent passing log in the temporary evidence directory and is not
+   reconstructed here.
+
+2. Focused library filter `replay`, pre-freeze working tree:
+   15 passed / 1 failed. `projection_completion_controls_replay_eligibility`
+   failed with `Wrong number of parameters passed to query. Got 5, needed 4`.
+   The correction made the retry bound constant SQL text so the parameter
+   list is invariant across projection states. The original complete failure
+   log was overwritten by the subsequent passing log and is not reconstructed
+   here.
+
+3. Full `gnmi_selective_acquisition`, implementation commit 86b4fbe:
+   21 passed / 1 failed. The new producer regression timed out waiting for
+   the third subscribe because the test deadline was shorter than the
+   production exponential reconnect backoff. The test deadline was corrected
+   in commit 1a7f4b4; the original complete failure log was overwritten by
+   the subsequent passing full-binary log and is not reconstructed here.
+
+No fabricated or reconstructed original log is substituted for these failed
+attempts. The final passing logs in this directory are the authoritative
+verification artifacts for the frozen candidate.

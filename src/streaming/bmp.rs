@@ -262,6 +262,8 @@ fn publish_event(
         timestamp_ns: now_ns(),
         path: path.to_string(),
         value,
+
+        critical_observation: None,
     });
 }
 

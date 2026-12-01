@@ -72,6 +72,8 @@ impl HealthEmitter {
             timestamp_ns: ts,
             path: "health_event".to_string(),
             value: serde_json::Value::String(event_json),
+
+            critical_observation: None,
         };
         self.bus.publish(update);
     }

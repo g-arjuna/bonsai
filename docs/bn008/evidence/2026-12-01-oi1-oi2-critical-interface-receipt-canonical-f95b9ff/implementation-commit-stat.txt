@@ -1,0 +1,13 @@
+f95b9ff BN-008: close critical receipt semantic residuals
+ docs/collector_core_protocol.md            |  69 +++-
+ src/api.rs                                 | 240 +++++++++---
+ src/assignment.rs                          |  28 ++
+ src/graph/mod.rs                           |  79 +++-
+ src/ingest.rs                              |  47 ++-
+ src/server_startup.rs                      |  54 +--
+ src/sqlite_store.rs                        | 150 +++++++-
+ src/subscription_sessions.rs               |  15 +-
+ src/telemetry.rs                           |   6 +
+ src/write_coordinator.rs                   | 599 +++++++++++++++++++++++++----
+ tests/bn021g_collector_trust_foundation.rs | 579 ++++++++++++++++++++++++++--
+ 11 files changed, 1667 insertions(+), 199 deletions(-)

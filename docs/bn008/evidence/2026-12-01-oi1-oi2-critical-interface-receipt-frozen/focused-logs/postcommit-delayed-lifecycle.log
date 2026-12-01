@@ -1,0 +1,6 @@
+
+running 1 test
+test sqlite_store::tests::delayed_stale_sequence_does_not_redefine_lifecycle_predecessor ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1087 filtered out; finished in 0.99s
+

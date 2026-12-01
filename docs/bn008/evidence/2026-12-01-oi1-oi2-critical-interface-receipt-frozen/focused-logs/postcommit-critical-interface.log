@@ -1,0 +1,9 @@
+
+running 4 tests
+test graph::tests::critical_interface_delete_projects_explicit_withdrawal ... ok
+test graph::tests::critical_interface_replay_is_idempotent_by_source_position ... ok
+test graph::tests::stale_critical_interface_observation_cannot_overwrite_newer_projection ... ok
+test graph::tests::ordinary_and_critical_interface_evidence_share_one_graph_entity ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1084 filtered out; finished in 7.59s
+

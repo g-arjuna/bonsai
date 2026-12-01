@@ -57,6 +57,7 @@ pub mod neighbor_normalizer;
 pub mod neighbor_reconciliation;
 pub mod normalizer_registry;
 pub mod nos_features;
+pub mod observation;
 pub mod output;
 pub mod parser_chain;
 pub mod platform_registry;

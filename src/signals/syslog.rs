@@ -805,6 +805,8 @@ async fn handle_frame(
             serde_json::to_value(&event).unwrap_or_else(|_| json!({ "raw": raw })),
             &identity_json,
         ),
+
+        critical_observation: None,
     });
 
     for fact in facts {
@@ -827,6 +829,8 @@ async fn handle_frame(
                     .unwrap_or_else(|_| json!({ "message": event.message, "raw": raw })),
                 &identity_json,
             ),
+
+            critical_observation: None,
         });
     }
 }

@@ -1,0 +1,30 @@
+Superseded and failed pre-freeze attempts
+=========================================
+
+1. BN-021g integration compile started before the final scoped-collision,
+   duplicate-recovery and explicit stale-boundary corrections were complete.
+   It finished successfully in 469 s, but its binary was superseded for final
+   validation purposes by subsequent source edits. Focused tests executed from
+   that binary are not counted as final evidence.
+
+2. First write-coordinator compile/test cycle after the residual corrections:
+   compilation succeeded in 348 s. Four write-coordinator tests passed and the
+   first version of scoped_identity_collision_returns_authority_suppressed_without_merging_state
+   failed because the test fixture tried to bind the same collector identity in
+   a second scope even though exporter identity is unique across scopes. That
+   was a test-fixture defect, not a production failure. The regression was
+   corrected to model a replacement collector authorized in the second scope;
+   the final regression passes.
+
+3. A combined library/BN-021g ci-profile compile completed in 592 s before the
+   small explicit stale-admission-boundary consolidation was added. Focused
+   test results from that binary are retained as pre-freeze focused evidence
+   because the final consolidation makes the already transaction-computed
+   stale lifecycle explicit without changing the intended outcome; the exact
+   frozen SHA is separately compiled and exhaustively exercised by canonical
+   L0-L3 in this same evidence directory.
+
+4. First canonical preflight failed environment checks only: this worktree did
+   not yet have .venv or tests/ui_driver/node_modules provisioned. No source or
+   test failure occurred. The Python environment and locked Playwright driver
+   were provisioned, and the rerun preflight passed with preflight_failures=0.

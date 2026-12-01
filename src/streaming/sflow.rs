@@ -552,6 +552,8 @@ fn publish_flow(
         timestamp_ns: now_ns,
         path: "streaming/sflow/flow".to_string(),
         value,
+
+        critical_observation: None,
     });
 }
 
@@ -606,6 +608,8 @@ fn publish_counters(
         timestamp_ns: now_ns,
         path: "streaming/sflow/counters".to_string(),
         value,
+
+        critical_observation: None,
     });
 }
 

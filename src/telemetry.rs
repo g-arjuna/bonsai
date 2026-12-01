@@ -1,5 +1,49 @@
 use serde_json::Value as JsonValue;
 
+/// Transport/receipt metadata for the narrowly selected critical
+/// operational-observation family. This metadata is not a semantic fact and
+/// does not replace `TypedFact::fact_id`; it preserves the immutable
+/// collector-assigned observation position across durable receipt, replay and
+/// projection so replayed evidence can be fenced idempotently.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CriticalObservationMetadata {
+    pub observation_id: String,
+    pub observation_class: String,
+    /// Authenticated collector identity established at the trusted ingest boundary.
+    /// Empty for legacy/directly constructed non-durable observations.
+    pub collector_id: String,
+    pub collector_epoch: String,
+    pub collector_sequence: u64,
+    pub collector_received_at_ns: i64,
+    pub event_time_quality: String,
+    /// Canonical inventory identity and authorization scope resolved at the
+    /// core admission boundary. These are intentionally absent from the
+    /// collector-assigned transport identity: collectors provide evidence
+    /// about a target, while the trusted core registry decides which canonical
+    /// scoped subject that evidence may affect. Empty means legacy/unscoped
+    /// test or pre-admission data and must not be treated as cross-scope
+    /// authority.
+    pub device_identity: String,
+    pub scope: String,
+    /// Core-owned assignment/execution ordering established at admission.
+    /// These are not collector transport clocks: collector epoch/sequence are
+    /// compared only after this authority rank is equal.
+    pub authority_epoch: u64,
+    pub authority_instance: u64,
+    pub collector_session_generation: u64,
+    pub execution_generation: u64,
+    /// Durable receipt lifecycle classification assigned at atomic admission.
+    /// Empty means legacy/directly constructed data that has no durable
+    /// classification and must not be treated as witnessed transition evidence.
+    pub lifecycle: String,
+    /// Internal core-only marker for bounded recovery republication. Replay is
+    /// allowed to requalify against current registry/binding authority without
+    /// requiring the original pre-restart session to remain open; live queued
+    /// telemetry does not receive that allowance. This flag is never accepted
+    /// from collector wire input.
+    pub recovery_replay: bool,
+}
+
 /// A single decoded gNMI update forwarded from any subscriber task.
 #[derive(Debug, Clone)]
 pub struct TelemetryUpdate {
@@ -48,6 +92,10 @@ pub struct TelemetryUpdate {
     /// must equal the current session's owning collector for the
     /// observation to satisfy subscription coverage.
     pub collector_id: String,
+    /// Present only for the selected critical durable-receipt observation
+    /// family. Legacy/best-effort telemetry leaves this absent and follows
+    /// the pre-existing volatile projection semantics.
+    pub critical_observation: Option<CriticalObservationMetadata>,
 }
 
 /// Classified form of a TelemetryUpdate after path parsing.
@@ -1024,6 +1072,8 @@ mod tests {
             gnmi_path: vec![],
             is_delete: false,
             collector_id: String::new(),
+
+            critical_observation: None,
         };
         let TelemetryEvent::LldpNeighbor { state_value, .. } = update.classify() else {
             panic!("XR native detail must classify as LLDP neighbor");
