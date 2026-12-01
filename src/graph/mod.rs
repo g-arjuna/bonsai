@@ -503,6 +503,7 @@ impl GraphStore {
                 speed_max_age_ns: cfg.speed_max_age_ns,
                 max_duplicate_ids_per_series: cfg.max_duplicate_ids_per_series,
                 max_invalid_interval_ids_per_series: cfg.max_invalid_interval_ids_per_series,
+                max_pending_eviction_notices: cfg.max_pending_eviction_notices,
                 max_retained_bytes: cfg.max_retained_bytes,
             },
         );
@@ -6460,6 +6461,23 @@ fn write_blocking(
         return write_interface_metric_evidence_only(conn, update, metric_processor);
     }
 
+    // Structured scalar counter leaves are positively supported by the typed
+    // extractor even though they are not object-shaped legacy InterfaceStats.
+    // Route them through the same production writer instead of dropping them
+    // in the legacy empty/non-object guard below.
+    if (update.path.contains("interfaces/interface[name=")
+        || update.path.contains("interface[name="))
+        && (update.path.contains("/state/counters") || update.path.contains("/statistics"))
+        && !update.path.contains("/subinterface")
+    {
+        let extraction = crate::interface_metrics::extract_interface_metrics(update);
+        if let Some(if_name) = extraction.interface_name
+            && (!extraction.samples.is_empty() || !extraction.invalidations.is_empty())
+        {
+            return write_interface(conn, update, &if_name, metric_processor);
+        }
+    }
+
     match update.classify() {
         TelemetryEvent::InterfaceStats { if_name } => {
             // Skip interfaces with no data (SR Linux sends empty {} for unconfigured ports)
@@ -7601,8 +7619,11 @@ fn write_interface_summary(
                 continue;
             };
             if let Some(metric_id) = metric_id
-                && typed_metric_event_time_ns(typed_existing.as_ref(), metric_id)
-                    .is_some_and(|existing_ns| event_time_u64 < existing_ns)
+                && (crate::interface_metrics::typed_metric_has_qualified_authority(
+                    typed_existing.as_ref(),
+                    metric_id,
+                ) || typed_metric_event_time_ns(typed_existing.as_ref(), metric_id)
+                    .is_some_and(|existing_ns| event_time_u64 < existing_ns))
             {
                 continue;
             }
@@ -7948,6 +7969,96 @@ fn upsert_interface_shell(
     Ok(id)
 }
 
+fn interface_exists(conn: &Connection<'_>, id: &str) -> Result<bool> {
+    let mut stmt = conn
+        .prepare("MATCH (i:Interface {id: $id}) RETURN i.id")
+        .context("prepare interface existence lookup")?;
+    let mut rows = conn
+        .execute(&mut stmt, vec![("id", Value::String(id.to_string()))])
+        .context("execute interface existence lookup")?;
+    Ok(rows.next().is_some())
+}
+
+fn owner_interface_id(target: &str, interface_name: &str) -> String {
+    format!("{}:{}", crate::registry::strip_port(target), interface_name)
+}
+
+/// Persist eviction tombstones against the interface/device identity that
+/// owns the evicted series. The triggering telemetry update is deliberately
+/// not used for foreign owners: identical interface names on different devices
+/// (or different interfaces on one device) must not route a tombstone through
+/// the triggering device's shell. Missing owner shells are not created merely
+/// to write a tombstone; absent persisted evidence has no current measurement
+/// that needs invalidating.
+fn persist_foreign_metric_eviction_notices(
+    conn: &Connection<'_>,
+    triggering_update: &TelemetryUpdate,
+    current_interface: Option<&str>,
+    output: &mut crate::interface_metrics::MetricProcessOutput,
+) -> Result<()> {
+    if output.eviction_notices.is_empty() {
+        return Ok(());
+    }
+    let triggering_owner = crate::registry::strip_port(&triggering_update.target);
+    let mut foreign: BTreeMap<(String, String), Vec<_>> = BTreeMap::new();
+    let mut own = Vec::new();
+    for notice in output.eviction_notices.drain(..) {
+        let is_own = current_interface.is_some_and(|if_name| {
+            notice.interface_name == if_name
+                && crate::registry::strip_port(&notice.target) == triggering_owner
+        });
+        if is_own {
+            own.push(notice);
+        } else {
+            foreign
+                .entry((notice.target.clone(), notice.interface_name.clone()))
+                .or_default()
+                .push(notice);
+        }
+    }
+    output.eviction_notices = own;
+
+    for ((target, interface_name), notices) in foreign {
+        let owner_id = owner_interface_id(&target, &interface_name);
+        if !interface_exists(conn, &owner_id)? {
+            continue;
+        }
+        let existing = read_interface_metrics_state(conn, &owner_id)?;
+        let notice_output = crate::interface_metrics::MetricProcessOutput {
+            interface_name: Some(interface_name),
+            projections: BTreeMap::new(),
+            issues: Vec::new(),
+            unsupported_subject: false,
+            compatibility_only: false,
+            eviction_notices: notices,
+        };
+        persist_typed_metric_output(conn, &owner_id, existing.as_ref(), &notice_output)?;
+        for notice in &notice_output.eviction_notices {
+            if crate::interface_metrics::typed_eviction_effect_wins(
+                existing.as_ref(),
+                notice.metric_id.as_str(),
+                notice,
+            ) {
+                clear_legacy_counter_column(conn, &owner_id, notice.metric_id.as_str())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn acknowledge_metric_eviction_notices(
+    metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
+    notices: &[crate::interface_metrics::SeriesEvictionNotice],
+) {
+    if notices.is_empty() {
+        return;
+    }
+    metric_processor
+        .lock()
+        .expect("interface metric processor poisoned")
+        .acknowledge_eviction_notices(notices);
+}
+
 fn persist_typed_metric_output(
     conn: &Connection<'_>,
     id: &str,
@@ -7986,19 +8097,74 @@ fn write_interface_metric_evidence_only(
     u: &TelemetryUpdate,
     metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
 ) -> Result<()> {
-    let output = {
+    let mut output = {
         metric_processor
             .lock()
             .expect("interface metric processor poisoned")
             .process_update(u)
     };
+    let eviction_notices_to_ack = output.eviction_notices.clone();
+    let output_interface_name = output.interface_name.clone();
+    persist_foreign_metric_eviction_notices(
+        conn,
+        u,
+        output_interface_name.as_deref(),
+        &mut output,
+    )?;
     let Some(if_name) = output.interface_name.clone() else {
+        acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
         return Ok(());
     };
     let id = upsert_interface_shell(conn, u, &if_name)?;
     let existing = read_interface_metrics_state(conn, &id)?;
+    for notice in &output.eviction_notices {
+        if crate::interface_metrics::typed_eviction_effect_wins(
+            existing.as_ref(),
+            notice.metric_id.as_str(),
+            notice,
+        ) {
+            clear_legacy_counter_column(conn, &id, notice.metric_id.as_str())?;
+        }
+    }
     persist_typed_metric_output(conn, &id, existing.as_ref(), &output)?;
+    acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
     let _ = backfill_connected_to(conn, crate::registry::strip_port(&u.target), &if_name);
+    Ok(())
+}
+
+#[cfg(test)]
+static METRIC_WRITE_FAULTS: std::sync::Mutex<Vec<(String, String, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn inject_metric_write_fault_for_test(target: &str, path: &str, count: u64) {
+    METRIC_WRITE_FAULTS
+        .lock()
+        .expect("metric fault injector poisoned")
+        .push((target.to_string(), path.to_string(), count));
+}
+
+#[cfg(test)]
+fn consume_metric_write_fault_for_test(update: &TelemetryUpdate) -> Result<()> {
+    let mut faults = METRIC_WRITE_FAULTS
+        .lock()
+        .expect("metric fault injector poisoned");
+    if let Some(position) = faults.iter().position(|(target, path, remaining)| {
+        *remaining > 0 && target == &update.target && path == &update.path
+    }) {
+        faults[position].2 -= 1;
+        if faults[position].2 == 0 {
+            faults.remove(position);
+        }
+        return Err(anyhow::anyhow!(
+            "deterministic test fault after typed metric processing, before graph persistence"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn consume_metric_write_fault_for_test(_update: &TelemetryUpdate) -> Result<()> {
     Ok(())
 }
 
@@ -8021,53 +8187,21 @@ fn write_interface(
             .process_update(u)
     };
 
-    // Eviction notices belong to the evicted series' interface, which is not
-    // necessarily the interface carried by the update that triggered the
-    // eviction. Persist those tombstones against their owning interface shells;
-    // otherwise an evicted Ethernet1 rate could remain current merely because
-    // the notice arrived while processing Ethernet2.
-    if !output.eviction_notices.is_empty() {
-        let mut foreign_notices: BTreeMap<String, Vec<_>> = BTreeMap::new();
-        let mut own_notices = Vec::new();
-        for notice in output.eviction_notices.drain(..) {
-            if notice.interface_name == if_name {
-                own_notices.push(notice);
-            } else {
-                foreign_notices
-                    .entry(notice.interface_name.clone())
-                    .or_default()
-                    .push(notice);
-            }
-        }
-        output.eviction_notices = own_notices;
-        for (evicted_interface, notices) in foreign_notices {
-            let evicted_id = upsert_interface_shell(conn, u, &evicted_interface)?;
-            let evicted_existing = read_interface_metrics_state(conn, &evicted_id)?;
-            let notice_output = crate::interface_metrics::MetricProcessOutput {
-                interface_name: Some(evicted_interface),
-                projections: BTreeMap::new(),
-                issues: Vec::new(),
-                unsupported_subject: false,
-                compatibility_only: false,
-                eviction_notices: notices,
-            };
-            persist_typed_metric_output(
-                conn,
-                &evicted_id,
-                evicted_existing.as_ref(),
-                &notice_output,
-            )?;
-            for notice in &notice_output.eviction_notices {
-                clear_legacy_counter_column(conn, &evicted_id, notice.metric_id.as_str())?;
-            }
-        }
-    }
+    consume_metric_write_fault_for_test(u)?;
+    let eviction_notices_to_ack = output.eviction_notices.clone();
+    persist_foreign_metric_eviction_notices(conn, u, Some(if_name), &mut output)?;
 
     let id = upsert_interface_shell(conn, u, if_name)?;
-    for notice in &output.eviction_notices {
-        clear_legacy_counter_column(conn, &id, notice.metric_id.as_str())?;
-    }
     let typed_existing = read_interface_metrics_state(conn, &id)?;
+    for notice in &output.eviction_notices {
+        if crate::interface_metrics::typed_eviction_effect_wins(
+            typed_existing.as_ref(),
+            notice.metric_id.as_str(),
+            notice,
+        ) {
+            clear_legacy_counter_column(conn, &id, notice.metric_id.as_str())?;
+        }
+    }
     let event_time_u64 = u64::try_from(u.timestamp_ns).unwrap_or(0);
 
     // Legacy compatibility projection. This loop intentionally preserves the
@@ -8131,26 +8265,85 @@ fn write_interface(
     let mut observed: Vec<(&str, i64)> = Vec::new();
     let mut cleared: Vec<&str> = Vec::new();
     for (column, aliases, metric_id) in specs {
-        let typed_invalidated = metric_id.is_some_and(|metric_id| {
+        let typed_projection = metric_id.and_then(|metric_id| {
             output
                 .projections
                 .iter()
                 .find(|(metric, _)| metric.id() == metric_id)
-                .is_some_and(|(_, projection)| {
-                    projection.sample_disposition
-                        == crate::interface_metrics::ProjectionDisposition::InvalidateCurrent
-                })
+                .map(|(_, projection)| projection)
         });
-        match legacy_counter_value(&u.value, aliases) {
-            LegacyCounterValue::Value(value) => {
-                if typed_invalidated {
-                    cleared.push(column);
+        let persisted_typed_authority = metric_id.is_some_and(|metric_id| {
+            crate::interface_metrics::typed_metric_has_qualified_authority(
+                typed_existing.as_ref(),
+                metric_id,
+            )
+        });
+        let typed_effect_wins = metric_id.is_some_and(|metric_id| {
+            typed_projection.is_some_and(|projection| {
+                crate::interface_metrics::typed_sample_effect_wins(
+                    typed_existing.as_ref(),
+                    metric_id,
+                    projection,
+                )
+            })
+        });
+
+        if let Some(projection) = typed_projection {
+            match projection.sample_disposition {
+                crate::interface_metrics::ProjectionDisposition::InvalidateCurrent => {
+                    // Only an invalidation that survives the same authority
+                    // fence used for typed persistence may clear compatibility
+                    // state. Rejected/obsolete invalidations mutate nothing.
+                    if typed_effect_wins {
+                        cleared.push(column);
+                    }
                     continue;
                 }
+                crate::interface_metrics::ProjectionDisposition::ReplaceCurrent => {
+                    if !projection.source_accepted || !typed_effect_wins {
+                        continue;
+                    }
+                    let Some(sample) = projection.sample.as_ref() else {
+                        continue;
+                    };
+                    let accepted_value = if u.value.is_object() {
+                        match legacy_counter_value(&u.value, aliases) {
+                            LegacyCounterValue::Value(value) if value == sample.value => {
+                                Some(value)
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        // A scalar structured leaf is the exact observation the
+                        // extractor qualified; there is no object alias to parse.
+                        Some(sample.value)
+                    };
+                    if let Some(value) = accepted_value {
+                        let Ok(value_i64) = i64::try_from(value) else {
+                            cleared.push(column);
+                            continue;
+                        };
+                        observed.push((column, value_i64));
+                    }
+                    continue;
+                }
+                crate::interface_metrics::ProjectionDisposition::NoChange => continue,
+            }
+        }
+
+        // Once qualified typed authority exists for a metric, unverified,
+        // obsolete, scoped-colliding, summary or otherwise unprojected legacy
+        // evidence cannot mutate that metric's compatibility representation.
+        if persisted_typed_authority {
+            continue;
+        }
+
+        match legacy_counter_value(&u.value, aliases) {
+            LegacyCounterValue::Value(value) => {
                 // INT64 legacy compatibility cannot represent the full u64
-                // range. A valid exact typed value that cannot be represented
-                // must clear the compatibility property rather than leaving an
-                // older representable value looking current.
+                // range. A valid exact value that cannot be represented must
+                // clear the compatibility property rather than leaving an older
+                // representable value looking current.
                 let Ok(value_i64) = i64::try_from(value) else {
                     cleared.push(column);
                     continue;
@@ -8159,25 +8352,14 @@ fn write_interface(
                     && typed_metric_event_time_ns(typed_existing.as_ref(), metric_id)
                         .is_some_and(|existing_ns| event_time_u64 < existing_ns)
                 {
-                    // Late metric evidence must not overwrite a newer current
-                    // legacy compatibility value either.
                     continue;
                 }
                 observed.push((column, value_i64));
             }
             LegacyCounterValue::Invalid => {
-                // Invalid/contradictory evidence makes the current value unknown;
-                // retaining an older INT64 would falsely present it as current.
                 cleared.push(column);
             }
-            LegacyCounterValue::Missing => {
-                // Partial omission preserves independent metric state. Explicit
-                // typed invalidation/withdrawal is not omission and does clear
-                // the compatibility value for the affected metric.
-                if typed_invalidated {
-                    cleared.push(column);
-                }
-            }
+            LegacyCounterValue::Missing => {}
         }
     }
 
@@ -8217,6 +8399,7 @@ fn write_interface(
     }
 
     persist_typed_metric_output(conn, &id, typed_existing.as_ref(), &output)?;
+    acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
 
     // Retroactively build CONNECTED_TO for any LldpNeighbor rows that arrived
     // before this Interface node was written (LLDP typically precedes stats).
@@ -13167,6 +13350,18 @@ mod tests {
         }
     }
 
+    fn retarget_metric_update(
+        mut update: TelemetryUpdate,
+        target: &str,
+        device_identity: &str,
+    ) -> TelemetryUpdate {
+        update.target = target.to_string();
+        if let Some(authority) = update.metric_authority.as_mut() {
+            authority.device_identity = device_identity.to_string();
+        }
+        update
+    }
+
     fn interface_metric_state(store: &GraphStore, id: &str) -> serde_json::Value {
         let db = store.db();
         let conn = Connection::new(&db).expect("connection");
@@ -13307,6 +13502,208 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typed_interface_structured_scalar_counter_leaf_uses_production_metric_path() {
+        let path = temp_graph_path("typed-interface-scalar-leaf");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut update = interface_metric_update(
+            "/interfaces/interface[name=Ethernet1]/state/counters/in-octets",
+            serde_json::json!(100_u64),
+            1_000_000_000,
+        );
+        update.gnmi_path = vec![metric_test_path("Ethernet1", false, "in-octets")];
+        store
+            .write(update)
+            .await
+            .expect("scalar counter leaf write");
+        let id = "192.0.2.30:Ethernet1";
+        let state = interface_metric_state(&store, id);
+        assert_eq!(
+            state["metrics"]["interface.receive_octets.v1"]["value"],
+            "100"
+        );
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(100)
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_interface_persisted_authority_fence_survives_processor_restart() {
+        let path = temp_graph_path("typed-interface-restart-authority-fence");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        let id = "192.0.2.30:Ethernet1";
+        let mut authoritative = interface_metric_update(
+            counter_path,
+            serde_json::json!({"in-octets": 200_u64}),
+            10_000_000_000,
+        );
+        authoritative
+            .metric_authority
+            .as_mut()
+            .expect("authority")
+            .execution_generation = 2;
+        store
+            .write(authoritative)
+            .await
+            .expect("authoritative typed sample");
+
+        // Replacing the processor is the test-local representation of the
+        // volatile-processor restart boundary: the persisted document alone must
+        // still fence an obsolete invalidation, even when that invalidation has
+        // a newer device event timestamp.
+        store.configure_interface_metrics(&crate::config::TypedInterfaceMetricsConfig::default());
+        let delete_path = "/interfaces/interface[name=Ethernet1]/state/counters/in-octets";
+        let mut obsolete =
+            interface_metric_update(delete_path, serde_json::Value::Null, 20_000_000_000);
+        obsolete.is_delete = true;
+        obsolete.gnmi_path = vec![metric_test_path("Ethernet1", false, "in-octets")];
+        store
+            .write(obsolete)
+            .await
+            .expect("obsolete post-restart invalidation write");
+        let state = interface_metric_state(&store, id);
+        let metric = &state["metrics"]["interface.receive_octets.v1"];
+        assert_eq!(metric["value"], "200");
+        assert_eq!(metric["lifecycle"], "current");
+        assert_eq!(metric["authority"]["execution_generation"], "2");
+
+        // A different scoped external subject is never ordered against this
+        // interface merely by authority rank or device timestamp. Its
+        // invalidation is suppressed as a scoped-subject collision.
+        let mut scoped =
+            interface_metric_update(delete_path, serde_json::Value::Null, 30_000_000_000);
+        scoped.is_delete = true;
+        scoped.gnmi_path = vec![metric_test_path("Ethernet1", false, "in-octets")];
+        {
+            let authority = scoped.metric_authority.as_mut().expect("authority");
+            authority.scope = "dc-b".to_string();
+            authority.execution_generation = 3;
+        }
+        store
+            .write(scoped)
+            .await
+            .expect("scoped invalidation write");
+        let state = interface_metric_state(&store, id);
+        let metric = &state["metrics"]["interface.receive_octets.v1"];
+        assert_eq!(metric["value"], "200");
+        assert_eq!(metric["lifecycle"], "current");
+        assert_eq!(metric["authority"]["execution_generation"], "2");
+    }
+
+    #[tokio::test]
+    async fn typed_interface_legacy_compatibility_follows_accepted_typed_authority() {
+        let path = temp_graph_path("typed-interface-legacy-authority");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        let id = "192.0.2.30:Ethernet1";
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 100_u64}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("authoritative typed baseline");
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(100)
+        );
+
+        // Unverified compatibility evidence with a newer device timestamp is
+        // not permitted to overwrite or clear authoritative typed evidence.
+        let mut unverified = interface_metric_update(
+            counter_path,
+            serde_json::json!({"in-octets": 200_u64}),
+            2_000_000_000,
+        );
+        unverified.metric_authority = None;
+        store
+            .write(unverified)
+            .await
+            .expect("unverified newer evidence");
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(100)
+        );
+        let mut invalid_unverified = interface_metric_update(
+            counter_path,
+            serde_json::json!({"in-octets": "junk"}),
+            3_000_000_000,
+        );
+        invalid_unverified.metric_authority = None;
+        store
+            .write(invalid_unverified)
+            .await
+            .expect("invalid unverified evidence");
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(100)
+        );
+
+        // Scoped-subject collision also cannot mutate compatibility state for
+        // the persisted scoped authority.
+        let mut collision = interface_metric_update(
+            counter_path,
+            serde_json::json!({"in-octets": 300_u64}),
+            4_000_000_000,
+        );
+        collision
+            .metric_authority
+            .as_mut()
+            .expect("authority")
+            .scope = "dc-b".to_string();
+        store.write(collision).await.expect("scoped collision");
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(100)
+        );
+
+        // Collector summary compatibility evidence is likewise subordinate to
+        // qualified typed authority.
+        let summary = interface_metric_update(
+            &format!("{counter_path}/summary"),
+            serde_json::json!({"interface_summary": {"window_secs": 60, "counters": {"in-octets": {"max": 999}}}}),
+            5_000_000_000,
+        );
+        store
+            .write(summary)
+            .await
+            .expect("summary compatibility evidence");
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(100)
+        );
+
+        // A higher-ranking authoritative session wins even when the device
+        // clock rolls backwards; the compatibility field follows that accepted
+        // typed effect rather than raw event-time order.
+        let mut replacement = interface_metric_update(
+            counter_path,
+            serde_json::json!({"in-octets": 50_u64}),
+            500_000_000,
+        );
+        replacement
+            .metric_authority
+            .as_mut()
+            .expect("authority")
+            .execution_generation = 2;
+        store
+            .write(replacement)
+            .await
+            .expect("authority replacement");
+        assert_eq!(
+            legacy_interface_counter(&store, id, "in_octets"),
+            Value::Int64(50)
+        );
+        let state = interface_metric_state(&store, id);
+        assert_eq!(
+            state["metrics"]["interface.receive_octets.v1"]["authority"]["execution_generation"],
+            "2"
+        );
+    }
+
+    #[tokio::test]
     async fn typed_interface_processor_eviction_invalidates_persisted_owner_series() {
         let path = temp_graph_path("typed-interface-eviction-persistence");
         let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
@@ -13425,6 +13822,396 @@ mod tests {
         assert_eq!(rx["utilization_ratio"], 1.0);
         let tx = &state["intervals"]["interface.transmit_octets.v1"];
         assert_eq!(tx["utilization_ratio"], 0.5);
+    }
+
+    #[tokio::test]
+    async fn typed_interface_cross_device_eviction_uses_evicted_owner_identity() {
+        let path = temp_graph_path("typed-interface-cross-device-eviction");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        {
+            let mut processor = store
+                .interface_metric_processor
+                .lock()
+                .expect("metric processor lock");
+            let mut config = crate::interface_metrics::InterfaceMetricProcessorConfig::default();
+            config.max_series = 1;
+            processor.set_config_for_test(config);
+        }
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        let device_a_update = interface_metric_update(
+            counter_path,
+            serde_json::json!({"in-octets": 100_u64}),
+            1_000_000_000,
+        );
+        store
+            .write(device_a_update)
+            .await
+            .expect("device A baseline");
+
+        // Device B has the identical external interface name. Its observation
+        // evicts Device A's series and must tombstone 192.0.2.30:Ethernet1,
+        // never treat the notice as belonging to 192.0.2.31 merely because the
+        // interface names collide.
+        let device_b_update = retarget_metric_update(
+            interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 10_u64}),
+                2_000_000_000,
+            ),
+            "192.0.2.31:57400",
+            "test:device:leaf-metrics-b",
+        );
+        store
+            .write(device_b_update)
+            .await
+            .expect("device B evicting sample");
+
+        let evicted = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        assert_eq!(
+            evicted["metrics"]["interface.receive_octets.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+        assert_eq!(
+            evicted["metrics"]["interface.receive_octets.v1"]["authority"]["device_identity"],
+            "test:device:leaf-metrics"
+        );
+        let owner = interface_metric_state(&store, "192.0.2.31:Ethernet1");
+        assert_eq!(
+            owner["metrics"]["interface.receive_octets.v1"]["lifecycle"],
+            "current"
+        );
+        assert_eq!(
+            owner["metrics"]["interface.receive_octets.v1"]["authority"]["device_identity"],
+            "test:device:leaf-metrics-b"
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_interface_multi_device_eviction_scope_collision_and_rebaseline() {
+        let path = temp_graph_path("typed-interface-multi-device-eviction");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        {
+            let mut processor = store
+                .interface_metric_processor
+                .lock()
+                .expect("metric processor lock");
+            let mut config = crate::interface_metrics::InterfaceMetricProcessorConfig::default();
+            config.max_series = 1;
+            processor.set_config_for_test(config);
+        }
+        let update_for =
+            |target: &str, device_identity: &str, interface: &str, value: u64, ts: i64| {
+                retarget_metric_update(
+                    interface_metric_update(
+                        &format!("/interfaces/interface[name={interface}]/state/counters"),
+                        serde_json::json!({"in-octets": value}),
+                        ts,
+                    ),
+                    target,
+                    device_identity,
+                )
+            };
+
+        // Device A Ethernet1 is evicted by Device B Ethernet2: neither the
+        // target nor the external interface name matches the triggering update.
+        let device_a = "192.0.2.240:57400";
+        let device_b = "192.0.2.241:57400";
+        let device_c = "192.0.2.242:57400";
+        store
+            .write(update_for(
+                device_a,
+                "test:device:metrics-a",
+                "Ethernet1",
+                100,
+                1_000_000_000,
+            ))
+            .await
+            .expect("device A baseline");
+        store
+            .write(update_for(
+                device_b,
+                "test:device:metrics-b",
+                "Ethernet2",
+                10,
+                2_000_000_000,
+            ))
+            .await
+            .expect("device B Ethernet2 evicts A Ethernet1");
+        let evicted_a = interface_metric_state(&store, "192.0.2.240:Ethernet1");
+        assert_eq!(
+            evicted_a["metrics"]["interface.receive_octets.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+        let owner_b = interface_metric_state(&store, "192.0.2.241:Ethernet2");
+        assert_eq!(
+            owner_b["metrics"]["interface.receive_octets.v1"]["value"],
+            "10"
+        );
+
+        // A third device evicts the second series, exercising eviction routing
+        // across several device owners rather than a single foreign-device case.
+        store
+            .write(update_for(
+                device_c,
+                "test:device:metrics-c",
+                "Ethernet1",
+                20,
+                3_000_000_000,
+            ))
+            .await
+            .expect("device C evicts device B");
+        let evicted_b = interface_metric_state(&store, "192.0.2.241:Ethernet2");
+        assert_eq!(
+            evicted_b["metrics"]["interface.receive_octets.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+        assert_eq!(
+            interface_metric_state(&store, "192.0.2.242:Ethernet1")["metrics"]["interface.receive_octets.v1"]
+                ["value"],
+            "20"
+        );
+
+        // A new authoritative baseline after eviction replaces the tombstone in
+        // its exact continuity rather than leaving the owner permanently stale.
+        store
+            .write(update_for(
+                device_a,
+                "test:device:metrics-a",
+                "Ethernet1",
+                400,
+                4_000_000_000,
+            ))
+            .await
+            .expect("device A post-eviction baseline");
+        let rebaselined_a = interface_metric_state(&store, "192.0.2.240:Ethernet1");
+        assert_eq!(
+            rebaselined_a["metrics"]["interface.receive_octets.v1"]["lifecycle"],
+            "current"
+        );
+        assert_eq!(
+            rebaselined_a["metrics"]["interface.receive_octets.v1"]["value"],
+            "400"
+        );
+        let evicted_c = interface_metric_state(&store, "192.0.2.242:Ethernet1");
+        assert_eq!(
+            evicted_c["metrics"]["interface.receive_octets.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+
+        // Scope collision during eviction: the scoped foreign sample may evict
+        // processor memory, but it cannot use the shared graph interface shell
+        // to replace or reinterpret the persisted scoped subject.
+        let mut collision = update_for(
+            device_a,
+            "test:device:metrics-a",
+            "Ethernet1",
+            500,
+            5_000_000_000,
+        );
+        collision
+            .metric_authority
+            .as_mut()
+            .expect("authority")
+            .scope = "dc-b".to_string();
+        store
+            .write(collision)
+            .await
+            .expect("scope-colliding eviction/sample");
+        let scoped = interface_metric_state(&store, "192.0.2.240:Ethernet1");
+        let metric = &scoped["metrics"]["interface.receive_octets.v1"];
+        assert_eq!(metric["invalidation_kind"], "processor_series_evicted");
+        assert_eq!(metric["authority"]["scope"], "dc-a");
+        assert_ne!(metric["value"], "500");
+    }
+
+    #[tokio::test]
+    async fn typed_interface_counter_and_speed_evictions_use_owner_identity_in_both_directions() {
+        let path = temp_graph_path("typed-interface-mixed-series-eviction");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        {
+            let mut processor = store
+                .interface_metric_processor
+                .lock()
+                .expect("metric processor lock");
+            let mut config = crate::interface_metrics::InterfaceMetricProcessorConfig::default();
+            config.max_series = 1;
+            processor.set_config_for_test(config);
+        }
+
+        // Speed evidence evicts the older counter series. The speed-only writer
+        // uses the same owner-aware eviction persistence path as counter writes.
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet1]/state/counters",
+                serde_json::json!({"in-octets": 100_u64}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("counter before speed eviction");
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet1]/ethernet/state",
+                serde_json::json!({"negotiated-port-speed": "SPEED_1GB"}),
+                2_000_000_000,
+            ))
+            .await
+            .expect("speed evicts counter");
+        let counter_evicted = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        assert_eq!(
+            counter_evicted["metrics"]["interface.receive_octets.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+        assert_eq!(
+            counter_evicted["metrics"]["interface.operational_speed.v1"]["lifecycle"],
+            "current"
+        );
+
+        // A counter observation on another interface then evicts the speed
+        // series. The tombstone belongs to Ethernet1 even though Ethernet2
+        // triggered the resource decision.
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet2]/state/counters",
+                serde_json::json!({"in-octets": 10_u64}),
+                3_000_000_000,
+            ))
+            .await
+            .expect("counter evicts speed");
+        let speed_owner = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        assert_eq!(
+            speed_owner["metrics"]["interface.operational_speed.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+        let triggering = interface_metric_state(&store, "192.0.2.30:Ethernet2");
+        assert_eq!(
+            triggering["metrics"]["interface.receive_octets.v1"]["lifecycle"],
+            "current"
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_interface_speed_changes_reach_graph_without_waiting_for_counter() {
+        let path = temp_graph_path("typed-interface-speed-immediate-graph");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 100_u64}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("counter baseline");
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 200_u64}),
+                2_000_000_000,
+            ))
+            .await
+            .expect("counter successor");
+        let before = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        assert!(
+            before["provisional_intervals"]["interface.receive_octets.v1"]["utilization_ratio"]
+                .is_null()
+        );
+
+        // Late-but-valid speed evidence inside the correction horizon must
+        // immediately requalify the already-persisted provisional interval.
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet1]/ethernet/state",
+                serde_json::json!({"negotiated-port-speed": "SPEED_1GB"}),
+                500_000_000,
+            ))
+            .await
+            .expect("late speed evidence");
+        let qualified = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        let rx = &qualified["provisional_intervals"]["interface.receive_octets.v1"];
+        assert_eq!(rx["speed_bps"], "1000000000");
+        assert_eq!(rx["utilization_ratio"], 0.0000008);
+
+        // SPEED_UNKNOWN is explicit evidence and must immediately remove the
+        // positive current qualification without waiting for another counter.
+        store
+            .write(interface_metric_update(
+                "/interfaces/interface[name=Ethernet1]/ethernet/state",
+                serde_json::json!({"negotiated-port-speed": "SPEED_UNKNOWN"}),
+                2_500_000_000,
+            ))
+            .await
+            .expect("speed unknown evidence");
+        let unknown = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        let rx = &unknown["provisional_intervals"]["interface.receive_octets.v1"];
+        assert!(rx["speed_bps"].is_null());
+        assert!(rx["utilization_ratio"].is_null());
+        assert_ne!(rx["utilization_qualification"], "qualified");
+    }
+
+    #[tokio::test]
+    async fn typed_interface_metric_write_failure_retry_repairs_projection_and_eviction_notice() {
+        let path = temp_graph_path("typed-interface-metric-write-retry");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        {
+            let mut processor = store
+                .interface_metric_processor
+                .lock()
+                .expect("metric processor lock");
+            let mut config = crate::interface_metrics::InterfaceMetricProcessorConfig::default();
+            config.max_series = 1;
+            processor.set_config_for_test(config);
+        }
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        // Use retry-test-specific device targets. Other graph tests intentionally
+        // run in parallel with the same canonical test target/path; fault injection
+        // must be deterministic for this test rather than consumed by a neighbor test.
+        let first = retarget_metric_update(
+            interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 100_u64}),
+                1_000_000_000,
+            ),
+            "192.0.2.230:57400",
+            "test:device:leaf-metrics-retry-a",
+        );
+        inject_metric_write_fault_for_test(&first.target, &first.path, 1);
+        store
+            .write_batch(vec![first.clone()])
+            .await
+            .expect("batch fallback returns after retry");
+        let repaired = interface_metric_state(&store, "192.0.2.230:Ethernet1");
+        assert_eq!(
+            repaired["metrics"]["interface.receive_octets.v1"]["value"],
+            "100"
+        );
+
+        // The eviction-triggering update itself fails after the processor has
+        // consumed state. Retry must still deliver both the replacement sample
+        // and the pending owner-aware eviction tombstone.
+        let evicting = retarget_metric_update(
+            interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 10_u64}),
+                2_000_000_000,
+            ),
+            "192.0.2.231:57400",
+            "test:device:leaf-metrics-retry-b",
+        );
+        inject_metric_write_fault_for_test(&evicting.target, &evicting.path, 1);
+        store
+            .write_batch(vec![evicting])
+            .await
+            .expect("evicting batch fallback returns after retry");
+        let evicted = interface_metric_state(&store, "192.0.2.230:Ethernet1");
+        assert_eq!(
+            evicted["metrics"]["interface.receive_octets.v1"]["invalidation_kind"],
+            "processor_series_evicted"
+        );
+        let replacement = interface_metric_state(&store, "192.0.2.231:Ethernet1");
+        assert_eq!(
+            replacement["metrics"]["interface.receive_octets.v1"]["value"],
+            "10"
+        );
     }
 
     #[tokio::test]

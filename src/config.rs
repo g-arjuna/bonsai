@@ -1771,6 +1771,8 @@ pub struct TypedInterfaceMetricsConfig {
     pub max_duplicate_ids_per_series: usize,
     #[serde(default = "default_metric_max_invalid_interval_ids_per_series")]
     pub max_invalid_interval_ids_per_series: usize,
+    #[serde(default = "default_metric_max_pending_eviction_notices")]
+    pub max_pending_eviction_notices: usize,
     #[serde(default = "default_metric_max_retained_bytes")]
     pub max_retained_bytes: usize,
 }
@@ -1788,6 +1790,7 @@ impl Default for TypedInterfaceMetricsConfig {
             max_duplicate_ids_per_series: default_metric_max_duplicate_ids_per_series(),
             max_invalid_interval_ids_per_series: default_metric_max_invalid_interval_ids_per_series(
             ),
+            max_pending_eviction_notices: default_metric_max_pending_eviction_notices(),
             max_retained_bytes: default_metric_max_retained_bytes(),
         }
     }
@@ -1819,6 +1822,9 @@ fn default_metric_max_duplicate_ids_per_series() -> usize {
 }
 fn default_metric_max_invalid_interval_ids_per_series() -> usize {
     128
+}
+fn default_metric_max_pending_eviction_notices() -> usize {
+    1024
 }
 fn default_metric_max_retained_bytes() -> usize {
     32 * 1024 * 1024

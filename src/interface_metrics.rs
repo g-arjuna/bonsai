@@ -1346,6 +1346,9 @@ pub struct DerivedInterval {
     pub utilization_ratio: Option<f64>,
     pub utilization_qualification: Option<String>,
     pub authority: Option<MetricAuthorityMetadata>,
+    pub canonical_subject: String,
+    pub continuity_domain: String,
+    pub session_id: String,
 }
 
 impl DerivedInterval {
@@ -1379,6 +1382,7 @@ pub struct SeriesProjection {
     pub interval: Option<DerivedInterval>,
     pub interval_disposition: ProjectionDisposition,
     pub provisional_interval: Option<DerivedInterval>,
+    pub provisional_disposition: ProjectionDisposition,
     pub duplicate_count: u64,
     pub late_count: u64,
     pub invalid_interval_count: u64,
@@ -1402,6 +1406,7 @@ impl Default for SeriesProjection {
             interval: None,
             interval_disposition: ProjectionDisposition::NoChange,
             provisional_interval: None,
+            provisional_disposition: ProjectionDisposition::NoChange,
             duplicate_count: 0,
             late_count: 0,
             invalid_interval_count: 0,
@@ -1421,6 +1426,10 @@ pub struct SeriesEvictionNotice {
     pub canonical_subject: String,
     pub scope: String,
     pub device_identity: String,
+    pub continuity_domain: String,
+    pub authority: Option<MetricAuthorityMetadata>,
+    pub evicted_through_event_time_ns: u64,
+    pub eviction_generation: u64,
     pub reason: String,
 }
 
@@ -1445,6 +1454,10 @@ pub struct InterfaceMetricProcessorConfig {
     pub speed_max_age_ns: u64,
     pub max_duplicate_ids_per_series: usize,
     pub max_invalid_interval_ids_per_series: usize,
+    /// Maximum retained undelivered series-eviction tombstones. These notices
+    /// are important correctness evidence, but they are still volatile
+    /// processor memory and therefore have their own explicit bound.
+    pub max_pending_eviction_notices: usize,
     pub max_retained_bytes: usize,
 }
 
@@ -1460,6 +1473,7 @@ impl Default for InterfaceMetricProcessorConfig {
             speed_max_age_ns: 86_400_000_000_000,
             max_duplicate_ids_per_series: 64,
             max_invalid_interval_ids_per_series: 128,
+            max_pending_eviction_notices: 1024,
             max_retained_bytes: 32 * 1024 * 1024,
         }
     }
@@ -1474,6 +1488,7 @@ impl InterfaceMetricProcessorConfig {
         self.max_duplicate_ids_per_series = self.max_duplicate_ids_per_series.clamp(2, 4096);
         self.max_invalid_interval_ids_per_series =
             self.max_invalid_interval_ids_per_series.clamp(2, 8192);
+        self.max_pending_eviction_notices = self.max_pending_eviction_notices.clamp(2, 8192);
         self.max_retained_bytes = self.max_retained_bytes.clamp(64 * 1024, 512 * 1024 * 1024);
         self.max_reorder_ns = self.max_reorder_ns.min(3_600_000_000_000);
         self.max_interval_ns = self.max_interval_ns.max(1);
@@ -1530,12 +1545,17 @@ impl BoundedIds {
 
 #[derive(Clone)]
 struct CounterSeriesState {
+    metric: InterfaceMetric,
     continuity_domain: String,
     authority_rank: (u64, u64, u64, u64),
+    authority: MetricAuthorityMetadata,
     subject_key: String,
     scope: String,
     device_identity: String,
     target: String,
+    collector_id: String,
+    plan_id: String,
+    session_id: String,
     interface_name: String,
     samples: BTreeMap<u64, SampleSlot>,
     newest_seen_ns: u64,
@@ -1551,6 +1571,7 @@ struct CounterSeriesState {
     eviction_count: u64,
     current_sample_invalidated: bool,
     current_interval_invalidated: bool,
+    lifecycle_invalidation: Option<MetricInvalidation>,
     last_outcome: String,
 }
 
@@ -1558,12 +1579,17 @@ impl CounterSeriesState {
     fn new(sample: &TypedMetricSample, config: &InterfaceMetricProcessorConfig) -> Self {
         let authority = sample.authority.clone().unwrap_or_default();
         Self {
+            metric: sample.metric,
             continuity_domain: sample.continuity_domain.clone(),
             authority_rank: authority.rank(),
+            authority: authority.clone(),
             subject_key: sample.canonical_subject_key(),
             scope: authority.scope,
             device_identity: authority.device_identity,
             target: sample.target.clone(),
+            collector_id: sample.collector_id.clone(),
+            plan_id: sample.plan_id.clone(),
+            session_id: sample.session_id.clone(),
             interface_name: sample.interface_name.clone(),
             samples: BTreeMap::new(),
             newest_seen_ns: 0,
@@ -1582,6 +1608,7 @@ impl CounterSeriesState {
             // explicit invalidation until a fresh finalized interval exists.
             current_sample_invalidated: false,
             current_interval_invalidated: true,
+            lifecycle_invalidation: None,
             last_outcome: "initial".to_string(),
         }
     }
@@ -1602,6 +1629,7 @@ impl CounterSeriesState {
                 speed_max_age_ns: 1,
                 max_duplicate_ids_per_series: config_duplicate_capacity,
                 max_invalid_interval_ids_per_series: config_invalid_capacity,
+                max_pending_eviction_notices: 2,
                 max_retained_bytes: 64 * 1024,
             },
         );
@@ -1629,12 +1657,17 @@ impl GaugeEvidence {
 
 #[derive(Clone)]
 struct GaugeSeriesState {
+    metric: InterfaceMetric,
     continuity_domain: String,
     authority_rank: (u64, u64, u64, u64),
+    authority: MetricAuthorityMetadata,
     subject_key: String,
     scope: String,
     device_identity: String,
     target: String,
+    collector_id: String,
+    plan_id: String,
+    session_id: String,
     interface_name: String,
     evidence: BTreeMap<u64, GaugeEvidence>,
     newest_seen_ns: u64,
@@ -1643,6 +1676,7 @@ struct GaugeSeriesState {
     late_count: u64,
     eviction_count: u64,
     current_sample_invalidated: bool,
+    lifecycle_invalidation: Option<MetricInvalidation>,
     last_outcome: String,
 }
 
@@ -1650,12 +1684,17 @@ impl GaugeSeriesState {
     fn new(sample: &TypedMetricSample, config: &InterfaceMetricProcessorConfig) -> Self {
         let authority = sample.authority.clone().unwrap_or_default();
         Self {
+            metric: sample.metric,
             continuity_domain: sample.continuity_domain.clone(),
             authority_rank: authority.rank(),
+            authority: authority.clone(),
             subject_key: sample.canonical_subject_key(),
             scope: authority.scope,
             device_identity: authority.device_identity,
             target: sample.target.clone(),
+            collector_id: sample.collector_id.clone(),
+            plan_id: sample.plan_id.clone(),
+            session_id: sample.session_id.clone(),
             interface_name: sample.interface_name.clone(),
             evidence: BTreeMap::new(),
             newest_seen_ns: 0,
@@ -1664,6 +1703,7 @@ impl GaugeSeriesState {
             late_count: 0,
             eviction_count: 0,
             current_sample_invalidated: false,
+            lifecycle_invalidation: None,
             last_outcome: "initial".to_string(),
         }
     }
@@ -1683,6 +1723,7 @@ impl GaugeSeriesState {
                 speed_max_age_ns: 1,
                 max_duplicate_ids_per_series: duplicate_capacity,
                 max_invalid_interval_ids_per_series: 2,
+                max_pending_eviction_notices: 2,
                 max_retained_bytes: 64 * 1024,
             },
         );
@@ -1737,7 +1778,8 @@ pub struct InterfaceMetricProcessor {
     config: InterfaceMetricProcessorConfig,
     counters: HashMap<String, CounterSeriesState>,
     gauges: HashMap<String, GaugeSeriesState>,
-    pending_eviction_notices: Vec<SeriesEvictionNotice>,
+    pending_eviction_notices: VecDeque<SeriesEvictionNotice>,
+    dropped_eviction_notices_total: u64,
     series_eviction_total: u64,
 }
 
@@ -1753,7 +1795,8 @@ impl InterfaceMetricProcessor {
             config: config.sanitized(),
             counters: HashMap::new(),
             gauges: HashMap::new(),
-            pending_eviction_notices: Vec::new(),
+            pending_eviction_notices: VecDeque::new(),
+            dropped_eviction_notices_total: 0,
             series_eviction_total: 0,
         }
     }
@@ -1815,6 +1858,10 @@ impl InterfaceMetricProcessor {
             .sum()
     }
 
+    pub fn dropped_eviction_notice_count(&self) -> u64 {
+        self.dropped_eviction_notices_total
+    }
+
     pub fn retained_bytes_estimate(&self) -> usize {
         let counter_bytes = self
             .counters
@@ -1856,7 +1903,21 @@ impl InterfaceMetricProcessor {
                         .sum::<usize>()
             })
             .sum::<usize>();
-        counter_bytes + gauge_bytes
+        let notice_bytes = self
+            .pending_eviction_notices
+            .iter()
+            .map(|notice| {
+                256 + notice.metric_id.len()
+                    + notice.interface_name.len()
+                    + notice.target.len()
+                    + notice.canonical_subject.len()
+                    + notice.scope.len()
+                    + notice.device_identity.len()
+                    + notice.continuity_domain.len()
+                    + notice.reason.len()
+            })
+            .sum::<usize>();
+        counter_bytes + gauge_bytes + notice_bytes
     }
 
     fn series_id_for_parts(
@@ -1900,6 +1961,10 @@ impl InterfaceMetricProcessor {
             canonical_subject: state.subject_key.clone(),
             scope: state.scope.clone(),
             device_identity: state.device_identity.clone(),
+            continuity_domain: state.continuity_domain.clone(),
+            authority: Some(state.authority.clone()),
+            evicted_through_event_time_ns: state.newest_seen_ns,
+            eviction_generation: state.eviction_count,
             reason: reason.to_string(),
         }
     }
@@ -1916,7 +1981,20 @@ impl InterfaceMetricProcessor {
             canonical_subject: state.subject_key.clone(),
             scope: state.scope.clone(),
             device_identity: state.device_identity.clone(),
+            continuity_domain: state.continuity_domain.clone(),
+            authority: Some(state.authority.clone()),
+            evicted_through_event_time_ns: state.newest_seen_ns,
+            eviction_generation: state.eviction_count,
             reason: reason.to_string(),
+        }
+    }
+
+    fn trim_pending_eviction_notices(&mut self) {
+        while self.pending_eviction_notices.len() > self.config.max_pending_eviction_notices {
+            self.pending_eviction_notices.pop_front();
+            self.dropped_eviction_notices_total =
+                self.dropped_eviction_notices_total.saturating_add(1);
+            metrics::counter!("bonsai_interface_metric_eviction_notice_drops_total").increment(1);
         }
     }
 
@@ -1942,10 +2020,16 @@ impl InterfaceMetricProcessor {
             if let Some(mut state) = self.counters.remove(&key) {
                 state.eviction_count = state.eviction_count.saturating_add(1);
                 let metric_id = key.rsplit('\u{0}').next().unwrap_or("unknown");
-                self.pending_eviction_notices
-                    .push(Self::eviction_notice_for_counter(&state, metric_id, reason));
-                metrics::counter!("bonsai_interface_metric_series_evictions_total").increment(1);
                 self.series_eviction_total = self.series_eviction_total.saturating_add(1);
+                let mut notice = Self::eviction_notice_for_counter(&state, metric_id, reason);
+                // The acknowledgement key must distinguish repeated eviction of
+                // the same re-created continuity. Per-series eviction_count restarts
+                // at zero after re-creation, so use the processor-wide monotonic
+                // eviction position as the notice generation.
+                notice.eviction_generation = self.series_eviction_total;
+                self.pending_eviction_notices.push_back(notice);
+                self.trim_pending_eviction_notices();
+                metrics::counter!("bonsai_interface_metric_series_evictions_total").increment(1);
                 return true;
             }
         } else {
@@ -1953,10 +2037,12 @@ impl InterfaceMetricProcessor {
             if let Some(mut state) = self.gauges.remove(&key) {
                 state.eviction_count = state.eviction_count.saturating_add(1);
                 let metric_id = key.rsplit('\u{0}').next().unwrap_or("unknown");
-                self.pending_eviction_notices
-                    .push(Self::eviction_notice_for_gauge(&state, metric_id, reason));
-                metrics::counter!("bonsai_interface_metric_series_evictions_total").increment(1);
                 self.series_eviction_total = self.series_eviction_total.saturating_add(1);
+                let mut notice = Self::eviction_notice_for_gauge(&state, metric_id, reason);
+                notice.eviction_generation = self.series_eviction_total;
+                self.pending_eviction_notices.push_back(notice);
+                self.trim_pending_eviction_notices();
+                metrics::counter!("bonsai_interface_metric_series_evictions_total").increment(1);
                 return true;
             }
         }
@@ -1974,13 +2060,90 @@ impl InterfaceMetricProcessor {
                 break;
             }
         }
-        let mut guard = 0usize;
-        while self.retained_bytes_estimate() > self.config.max_retained_bytes && guard < 1024 {
-            if !self.evict_one_series("retained_byte_bound") {
-                break;
+        // Every iteration makes finite progress: while any series is live one
+        // series is removed; once no series remains, undeliverable eviction
+        // notices themselves are discarded as explicit coverage loss. There is
+        // therefore no arbitrary retry guard that can leave the configured byte
+        // ceiling silently unenforced.
+        while self.retained_bytes_estimate() > self.config.max_retained_bytes {
+            if self.evict_one_series("retained_byte_bound") {
+                continue;
             }
-            guard += 1;
+            if !self.pending_eviction_notices.is_empty() {
+                self.pending_eviction_notices.pop_front();
+                self.dropped_eviction_notices_total =
+                    self.dropped_eviction_notices_total.saturating_add(1);
+                metrics::counter!("bonsai_interface_metric_eviction_notice_drops_total")
+                    .increment(1);
+                continue;
+            }
+            break;
         }
+    }
+
+    pub fn acknowledge_eviction_notices(&mut self, notices: &[SeriesEvictionNotice]) {
+        if notices.is_empty() {
+            return;
+        }
+        let acknowledged: HashSet<(String, String, String, u64)> = notices
+            .iter()
+            .map(|notice| {
+                (
+                    notice.metric_id.clone(),
+                    notice.canonical_subject.clone(),
+                    notice.continuity_domain.clone(),
+                    notice.eviction_generation,
+                )
+            })
+            .collect();
+        self.pending_eviction_notices.retain(|notice| {
+            !acknowledged.contains(&(
+                notice.metric_id.clone(),
+                notice.canonical_subject.clone(),
+                notice.continuity_domain.clone(),
+                notice.eviction_generation,
+            ))
+        });
+    }
+
+    fn counter_invalidation_context(state: &CounterSeriesState) -> MetricInvalidation {
+        state
+            .lifecycle_invalidation
+            .clone()
+            .unwrap_or_else(|| MetricInvalidation {
+                metric: state.metric,
+                interface_name: state.interface_name.clone(),
+                state: MetricValueState::CollectionDiscontinuity,
+                reason: state.last_outcome.clone(),
+                event_time_ns: state.newest_seen_ns,
+                continuity_domain: state.continuity_domain.clone(),
+                collector_id: state.collector_id.clone(),
+                plan_id: state.plan_id.clone(),
+                session_id: state.session_id.clone(),
+                target: state.target.clone(),
+                source_path: String::new(),
+                authority: Some(state.authority.clone()),
+            })
+    }
+
+    fn gauge_invalidation_context(state: &GaugeSeriesState) -> MetricInvalidation {
+        state
+            .lifecycle_invalidation
+            .clone()
+            .unwrap_or_else(|| MetricInvalidation {
+                metric: state.metric,
+                interface_name: state.interface_name.clone(),
+                state: MetricValueState::CollectionDiscontinuity,
+                reason: state.last_outcome.clone(),
+                event_time_ns: state.newest_seen_ns,
+                continuity_domain: state.continuity_domain.clone(),
+                collector_id: state.collector_id.clone(),
+                plan_id: state.plan_id.clone(),
+                session_id: state.session_id.clone(),
+                target: state.target.clone(),
+                source_path: String::new(),
+                authority: Some(state.authority.clone()),
+            })
     }
 
     fn gauge_projection(state: &GaugeSeriesState, source_accepted: bool) -> SeriesProjection {
@@ -1999,103 +2162,141 @@ impl InterfaceMetricProcessor {
             late_count: state.late_count,
             eviction_count: state.eviction_count,
             last_outcome: state.last_outcome.clone(),
+            invalidation: if state.current_sample_invalidated {
+                Some(Self::gauge_invalidation_context(state))
+            } else {
+                None
+            },
             source_accepted,
             ..Default::default()
         }
     }
 
-    fn observe_gauge(&mut self, sample: TypedMetricSample) -> SeriesProjection {
+    fn resource_rejection_projection() -> SeriesProjection {
+        SeriesProjection {
+            last_outcome: "resource_bound_evicted_current_series".to_string(),
+            eviction_count: 1,
+            source_accepted: false,
+            ..Default::default()
+        }
+    }
+
+    fn observe_gauge(
+        &mut self,
+        sample: TypedMetricSample,
+    ) -> (
+        SeriesProjection,
+        BTreeMap<InterfaceMetric, SeriesProjection>,
+    ) {
         let key = Self::series_id(&sample);
         self.enforce_bounds(!self.gauges.contains_key(&key));
         let config = self.config;
-        let state = self
-            .gauges
-            .entry(key.clone())
-            .or_insert_with(|| GaugeSeriesState::new(&sample, &config));
         let mut source_accepted = false;
-        if state.continuity_domain != sample.continuity_domain {
-            let new_rank = sample.authority_rank().unwrap_or_default();
-            if new_rank > state.authority_rank {
-                state.reset_for_domain(&sample, "source_replacement_fresh_baseline");
-            } else {
-                state.late_count = state.late_count.saturating_add(1);
-                state.last_outcome = if new_rank == state.authority_rank {
-                    "authority_identity_conflict".to_string()
-                } else {
-                    "obsolete_lower_authority_evidence".to_string()
-                };
-                return Self::gauge_projection(state, false);
-            }
-        }
-        if state.duplicate_ids.contains(&sample.semantic_fingerprint) {
-            state.duplicate_count = state.duplicate_count.saturating_add(1);
-            state.last_outcome = "duplicate_sample".to_string();
-            return Self::gauge_projection(state, true);
-        }
-        if sample.event_time_ns == 0 {
-            state.last_outcome = "missing_event_time".to_string();
-            return Self::gauge_projection(state, false);
-        }
-        if state.newest_seen_ns > 0
-            && sample
-                .event_time_ns
-                .saturating_add(self.config.max_reorder_ns)
-                < state.newest_seen_ns
         {
-            state.late_count = state.late_count.saturating_add(1);
-            state.last_outcome = "late_evidence_beyond_reorder_bound".to_string();
-            return Self::gauge_projection(state, false);
+            let state = self
+                .gauges
+                .entry(key.clone())
+                .or_insert_with(|| GaugeSeriesState::new(&sample, &config));
+            if state.continuity_domain != sample.continuity_domain {
+                let new_rank = sample.authority_rank().unwrap_or_default();
+                if new_rank > state.authority_rank {
+                    state.reset_for_domain(&sample, "source_replacement_fresh_baseline");
+                } else {
+                    state.late_count = state.late_count.saturating_add(1);
+                    state.last_outcome = if new_rank == state.authority_rank {
+                        "authority_identity_conflict".to_string()
+                    } else {
+                        "obsolete_lower_authority_evidence".to_string()
+                    };
+                    return (Self::gauge_projection(state, false), BTreeMap::new());
+                }
+            }
+            if state.duplicate_ids.contains(&sample.semantic_fingerprint) {
+                state.duplicate_count = state.duplicate_count.saturating_add(1);
+                state.last_outcome = "duplicate_sample".to_string();
+                return (Self::gauge_projection(state, true), BTreeMap::new());
+            }
+            if sample.event_time_ns == 0 {
+                state.last_outcome = "missing_event_time".to_string();
+                return (Self::gauge_projection(state, false), BTreeMap::new());
+            }
+            if state.newest_seen_ns > 0
+                && sample
+                    .event_time_ns
+                    .saturating_add(self.config.max_reorder_ns)
+                    < state.newest_seen_ns
+            {
+                state.late_count = state.late_count.saturating_add(1);
+                state.last_outcome = "late_evidence_beyond_reorder_bound".to_string();
+                return (Self::gauge_projection(state, false), BTreeMap::new());
+            }
+
+            let evidence = GaugeEvidence {
+                sample: Some(sample.clone()),
+                invalid_reason: None,
+                fingerprint: sample.semantic_fingerprint.clone(),
+            };
+            match state.evidence.get_mut(&sample.event_time_ns) {
+                Some(existing) => {
+                    if existing.fingerprint == sample.semantic_fingerprint {
+                        state.duplicate_count = state.duplicate_count.saturating_add(1);
+                        state.last_outcome = "duplicate_sample".to_string();
+                        return (Self::gauge_projection(state, true), BTreeMap::new());
+                    }
+                    *existing = GaugeEvidence {
+                        sample: None,
+                        invalid_reason: Some(
+                            "contradictory same-timestamp speed evidence".to_string(),
+                        ),
+                        fingerprint: stable_hash(&[
+                            "contradictory-speed",
+                            &sample.event_time_ns.to_string(),
+                            &sample.continuity_domain,
+                        ]),
+                    };
+                    state.current_sample_invalidated = true;
+                    state.lifecycle_invalidation = None;
+                    state.last_outcome = "contradictory_same_timestamp_evidence".to_string();
+                }
+                None => {
+                    state.evidence.insert(sample.event_time_ns, evidence);
+                    state
+                        .duplicate_ids
+                        .insert(sample.semantic_fingerprint.clone());
+                    source_accepted = true;
+                    state.current_sample_invalidated = false;
+                    state.lifecycle_invalidation = None;
+                    state.last_outcome = "observed".to_string();
+                }
+            }
+            state.newest_seen_ns = state.newest_seen_ns.max(sample.event_time_ns);
+            while state.evidence.len() > self.config.max_samples_per_series {
+                if state.evidence.pop_first().is_some() {
+                    state.eviction_count = state.eviction_count.saturating_add(1);
+                    state.last_outcome = "gauge_evidence_evicted_coverage_loss".to_string();
+                    metrics::counter!("bonsai_interface_metric_sample_evictions_total")
+                        .increment(1);
+                }
+            }
         }
 
-        let evidence = GaugeEvidence {
-            sample: Some(sample.clone()),
-            invalid_reason: None,
-            fingerprint: sample.semantic_fingerprint.clone(),
-        };
-        match state.evidence.get_mut(&sample.event_time_ns) {
-            Some(existing) => {
-                if existing.fingerprint == sample.semantic_fingerprint {
-                    state.duplicate_count = state.duplicate_count.saturating_add(1);
-                    state.last_outcome = "duplicate_sample".to_string();
-                    return Self::gauge_projection(state, true);
-                }
-                *existing = GaugeEvidence {
-                    sample: None,
-                    invalid_reason: Some("contradictory same-timestamp speed evidence".to_string()),
-                    fingerprint: stable_hash(&[
-                        "contradictory-speed",
-                        &sample.event_time_ns.to_string(),
-                        &sample.continuity_domain,
-                    ]),
-                };
-                state.current_sample_invalidated = true;
-                state.last_outcome = "contradictory_same_timestamp_evidence".to_string();
-            }
-            None => {
-                state.evidence.insert(sample.event_time_ns, evidence);
-                state
-                    .duplicate_ids
-                    .insert(sample.semantic_fingerprint.clone());
-                source_accepted = true;
-                state.current_sample_invalidated = false;
-                state.last_outcome = "observed".to_string();
-            }
-        }
-        state.newest_seen_ns = state.newest_seen_ns.max(sample.event_time_ns);
-        while state.evidence.len() > self.config.max_samples_per_series {
-            if state.evidence.pop_first().is_some() {
-                state.eviction_count = state.eviction_count.saturating_add(1);
-                state.last_outcome = "gauge_evidence_evicted_coverage_loss".to_string();
-                metrics::counter!("bonsai_interface_metric_sample_evictions_total").increment(1);
-            }
-        }
-        let projection = Self::gauge_projection(state, source_accepted);
-        let _ = state;
-        self.recompute_speed_dependent_counters(&sample);
-        projection
+        let affected = self.recompute_speed_dependent_counters(&sample);
+        self.enforce_bounds(false);
+        let projection = self
+            .gauges
+            .get(&key)
+            .map(|state| Self::gauge_projection(state, source_accepted))
+            .unwrap_or_else(Self::resource_rejection_projection);
+        (projection, affected)
     }
 
-    fn invalidate_gauge(&mut self, invalidation: MetricInvalidation) -> SeriesProjection {
+    fn invalidate_gauge(
+        &mut self,
+        invalidation: MetricInvalidation,
+    ) -> (
+        SeriesProjection,
+        BTreeMap<InterfaceMetric, SeriesProjection>,
+    ) {
         let key = Self::invalidation_series_id(&invalidation);
         self.enforce_bounds(!self.gauges.contains_key(&key));
         let config = self.config;
@@ -2120,46 +2321,105 @@ impl InterfaceMetricProcessor {
             semantic_fingerprint: String::new(),
             authority: invalidation.authority.clone(),
         };
-        let state = self
-            .gauges
-            .entry(key)
-            .or_insert_with(|| GaugeSeriesState::new(&seed, &config));
-        if state.continuity_domain != invalidation.continuity_domain {
-            let new_rank = invalidation.authority_rank().unwrap_or_default();
-            if new_rank > state.authority_rank {
-                state.reset_for_domain(&seed, "source_replacement_fresh_baseline");
-            } else {
+        {
+            let state = self
+                .gauges
+                .entry(key.clone())
+                .or_insert_with(|| GaugeSeriesState::new(&seed, &config));
+            if state.continuity_domain != invalidation.continuity_domain {
+                let new_rank = invalidation.authority_rank().unwrap_or_default();
+                if new_rank > state.authority_rank {
+                    state.reset_for_domain(&seed, "source_replacement_fresh_baseline");
+                } else {
+                    state.late_count = state.late_count.saturating_add(1);
+                    state.last_outcome = "obsolete_lower_authority_invalidation".to_string();
+                    return (Self::gauge_projection(state, false), BTreeMap::new());
+                }
+            }
+            let event_time = invalidation.event_time_ns;
+            if event_time != 0
+                && state.newest_seen_ns > 0
+                && event_time.saturating_add(self.config.max_reorder_ns) < state.newest_seen_ns
+            {
                 state.late_count = state.late_count.saturating_add(1);
-                state.last_outcome = "obsolete_lower_authority_invalidation".to_string();
-                return Self::gauge_projection(state, false);
+                state.last_outcome = "late_invalidation_beyond_reorder_bound".to_string();
+                return (Self::gauge_projection(state, false), BTreeMap::new());
+            }
+            let fingerprint = stable_hash(&[
+                "speed-invalidation",
+                &invalidation.continuity_domain,
+                &event_time.to_string(),
+                &invalidation.reason,
+            ]);
+            if event_time == 0 {
+                state.evidence.clear();
+            } else if let Some(existing) = state.evidence.get(&event_time) {
+                if existing.fingerprint == fingerprint {
+                    state.duplicate_count = state.duplicate_count.saturating_add(1);
+                    state.last_outcome = "duplicate_invalidation".to_string();
+                } else {
+                    state.evidence.insert(
+                        event_time,
+                        GaugeEvidence {
+                            sample: None,
+                            invalid_reason: Some(
+                                "contradictory same-timestamp speed lifecycle evidence".to_string(),
+                            ),
+                            fingerprint: stable_hash(&[
+                                "contradictory-speed-invalidation",
+                                &invalidation.continuity_domain,
+                                &event_time.to_string(),
+                            ]),
+                        },
+                    );
+                    state.last_outcome = "contradictory_same_timestamp_evidence".to_string();
+                }
+                state.newest_seen_ns = state.newest_seen_ns.max(event_time);
+            } else {
+                state.evidence.insert(
+                    event_time,
+                    GaugeEvidence {
+                        sample: None,
+                        invalid_reason: Some(invalidation.reason.clone()),
+                        fingerprint,
+                    },
+                );
+                state.newest_seen_ns = state.newest_seen_ns.max(event_time);
+                state.last_outcome = "current_speed_invalidated".to_string();
+            }
+            while state.evidence.len() > self.config.max_samples_per_series {
+                if state.evidence.pop_first().is_some() {
+                    state.eviction_count = state.eviction_count.saturating_add(1);
+                    metrics::counter!("bonsai_interface_metric_sample_evictions_total")
+                        .increment(1);
+                }
+            }
+            state.current_sample_invalidated = state
+                .evidence
+                .iter()
+                .next_back()
+                .is_none_or(|(_, evidence)| evidence.sample.is_none());
+            state.lifecycle_invalidation = Some(invalidation.clone());
+            if !matches!(
+                state.last_outcome.as_str(),
+                "duplicate_invalidation" | "contradictory_same_timestamp_evidence"
+            ) {
+                state.last_outcome = "current_speed_invalidated".to_string();
             }
         }
-        let event_time = invalidation.event_time_ns;
-        let fingerprint = stable_hash(&[
-            "speed-invalidation",
-            &invalidation.continuity_domain,
-            &event_time.to_string(),
-            &invalidation.reason,
-        ]);
-        if event_time == 0 {
-            state.evidence.clear();
-            state.current_sample_invalidated = true;
-        } else {
-            state.evidence.insert(
-                event_time,
-                GaugeEvidence {
-                    sample: None,
-                    invalid_reason: Some(invalidation.reason.clone()),
-                    fingerprint,
-                },
-            );
-            state.newest_seen_ns = state.newest_seen_ns.max(event_time);
-            state.current_sample_invalidated = true;
-        }
-        state.last_outcome = "current_speed_invalidated".to_string();
-        let mut projection = Self::gauge_projection(state, true);
-        projection.invalidation = Some(invalidation);
-        projection
+
+        let affected = self.recompute_speed_dependent_counters(&seed);
+        self.enforce_bounds(false);
+        let projection = self
+            .gauges
+            .get(&key)
+            .map(|state| {
+                let mut projection = Self::gauge_projection(state, true);
+                projection.invalidation = Some(invalidation.clone());
+                projection
+            })
+            .unwrap_or_else(Self::resource_rejection_projection);
+        (projection, affected)
     }
 
     fn speed_state_for(&self, sample: &TypedMetricSample) -> Option<&GaugeSeriesState> {
@@ -2408,10 +2668,28 @@ impl InterfaceMetricProcessor {
             utilization_ratio: None,
             utilization_qualification: None,
             authority: current.authority.clone(),
+            canonical_subject: current.canonical_subject_key(),
+            continuity_domain: current.continuity_domain.clone(),
+            session_id: current.session_id.clone(),
         }
     }
 
-    fn recompute_speed_dependent_counters(&mut self, speed_sample: &TypedMetricSample) {
+    fn mark_provisional_utilization_currently_unavailable(
+        interval: &mut DerivedInterval,
+        reason: &str,
+    ) {
+        if interval.status != IntervalStatus::Provisional {
+            return;
+        }
+        interval.speed_bps = None;
+        interval.utilization_ratio = None;
+        interval.utilization_qualification = Some(reason.to_string());
+    }
+
+    fn recompute_speed_dependent_counters(
+        &mut self,
+        speed_sample: &TypedMetricSample,
+    ) -> BTreeMap<InterfaceMetric, SeriesProjection> {
         let keys: Vec<String> = self
             .counters
             .iter()
@@ -2422,9 +2700,37 @@ impl InterfaceMetricProcessor {
             })
             .map(|(key, _)| key.clone())
             .collect();
+        let speed_key = Self::series_id_for_parts(
+            &speed_sample.canonical_subject_key(),
+            &speed_sample.interface_name,
+            InterfaceMetric::OperationalSpeed,
+        );
+        let speed_currently_unavailable = self
+            .gauges
+            .get(&speed_key)
+            .is_none_or(|state| state.current_sample_invalidated);
+        let mut affected = BTreeMap::new();
         for key in keys {
             self.recompute_latest_interval(&key);
+            if speed_currently_unavailable
+                && let Some(state) = self.counters.get_mut(&key)
+                && let Some(interval) = state.latest_provisional_interval.as_mut()
+            {
+                // A finalized historical measurement is immutable. A still-
+                // provisional current calculation, however, must not continue
+                // to advertise positive utilization while current speed
+                // availability/eligibility is explicitly unknown, withdrawn,
+                // contradictory or evicted.
+                Self::mark_provisional_utilization_currently_unavailable(
+                    interval,
+                    "operational_speed_currently_unavailable",
+                );
+            }
+            if let Some(state) = self.counters.get(&key) {
+                affected.insert(state.metric, Self::counter_projection(state, true));
+            }
         }
+        affected
     }
 
     fn recompute_latest_interval(&mut self, key: &str) {
@@ -2552,18 +2858,31 @@ impl InterfaceMetricProcessor {
         } else {
             ProjectionDisposition::NoChange
         };
+        let provisional_disposition = if state.latest_provisional_interval.is_some() {
+            ProjectionDisposition::ReplaceCurrent
+        } else if state.current_interval_invalidated || source_accepted {
+            ProjectionDisposition::InvalidateCurrent
+        } else {
+            ProjectionDisposition::NoChange
+        };
         SeriesProjection {
             sample: current_sample,
             sample_disposition,
             interval,
             interval_disposition,
             provisional_interval: state.latest_provisional_interval.clone(),
+            provisional_disposition,
             duplicate_count: state.duplicate_count,
             late_count: state.late_count,
             invalid_interval_count: state.invalid_interval_count,
             eviction_count: state.eviction_count,
             last_outcome: state.last_outcome.clone(),
-            invalidation: None,
+            invalidation: if state.current_sample_invalidated || state.current_interval_invalidated
+            {
+                Some(Self::counter_invalidation_context(state))
+            } else {
+                None
+            },
             source_accepted,
         }
     }
@@ -2598,6 +2917,11 @@ impl InterfaceMetricProcessor {
                 && sample.event_time_ns - state.newest_seen_ns > self.config.max_baseline_age_ns
             {
                 state.reset_for_domain(&sample, "baseline_expired_fresh_baseline");
+            }
+            if state.continuity_floor_ns > 0 && sample.event_time_ns <= state.continuity_floor_ns {
+                state.late_count = state.late_count.saturating_add(1);
+                state.last_outcome = "pre_invalidation_retransmission_rejected".to_string();
+                return Self::counter_projection(state, false);
             }
             if state.duplicate_ids.contains(&sample.semantic_fingerprint) {
                 state.duplicate_count = state.duplicate_count.saturating_add(1);
@@ -2667,8 +2991,10 @@ impl InterfaceMetricProcessor {
         }
         self.recompute_latest_interval(&key);
         self.enforce_bounds(false);
-        let state = self.counters.get(&key).expect("series present");
-        Self::counter_projection(state, source_accepted)
+        self.counters
+            .get(&key)
+            .map(|state| Self::counter_projection(state, source_accepted))
+            .unwrap_or_else(Self::resource_rejection_projection)
     }
 
     fn invalidate_counter(&mut self, invalidation: MetricInvalidation) -> SeriesProjection {
@@ -2696,38 +3022,89 @@ impl InterfaceMetricProcessor {
             semantic_fingerprint: String::new(),
             authority: invalidation.authority.clone(),
         };
-        let state = self
-            .counters
-            .entry(key)
-            .or_insert_with(|| CounterSeriesState::new(&seed, &config));
-        if state.continuity_domain != invalidation.continuity_domain {
-            let new_rank = invalidation.authority_rank().unwrap_or_default();
-            if new_rank > state.authority_rank {
-                state.reset_for_domain(&seed, "source_replacement_fresh_baseline");
-            } else {
+        {
+            let state = self
+                .counters
+                .entry(key.clone())
+                .or_insert_with(|| CounterSeriesState::new(&seed, &config));
+            if state.continuity_domain != invalidation.continuity_domain {
+                let new_rank = invalidation.authority_rank().unwrap_or_default();
+                if new_rank > state.authority_rank {
+                    state.reset_for_domain(&seed, "source_replacement_fresh_baseline");
+                } else {
+                    state.late_count = state.late_count.saturating_add(1);
+                    state.last_outcome = "obsolete_lower_authority_invalidation".to_string();
+                    return Self::counter_projection(state, false);
+                }
+            }
+
+            let event_time = invalidation.event_time_ns;
+            if event_time != 0 && event_time <= state.finalized_through_ns {
+                // Finalization is the explicit immutability boundary. A
+                // withdrawal inside (or before) an already finalized interval
+                // is late lifecycle evidence: it may be counted as coverage,
+                // but it cannot rewrite or erase the finalized measurement.
                 state.late_count = state.late_count.saturating_add(1);
-                state.last_outcome = "obsolete_lower_authority_invalidation".to_string();
+                state.last_outcome = "late_invalidation_beyond_finalization_horizon".to_string();
                 return Self::counter_projection(state, false);
             }
-        }
-        state.samples.clear();
-        state.latest_interval = None;
-        state.latest_provisional_interval = None;
-        state.finalized_through_ns = 0;
-        state.continuity_floor_ns = invalidation.event_time_ns;
-        state.current_sample_invalidated = true;
-        state.current_interval_invalidated = true;
-        state.last_outcome = match invalidation.state {
-            MetricValueState::Withdrawn => "current_metric_withdrawn".to_string(),
-            MetricValueState::InvalidRepresentation => {
-                "invalid_evidence_continuity_break".to_string()
+            if event_time != 0
+                && state.newest_seen_ns > 0
+                && event_time.saturating_add(self.config.max_reorder_ns) < state.newest_seen_ns
+            {
+                // A lifecycle marker outside the supported correction horizon is
+                // retained only as late coverage evidence. It must not destroy
+                // newer current continuity or rewrite finalized calculations.
+                state.late_count = state.late_count.saturating_add(1);
+                state.last_outcome = "late_invalidation_beyond_reorder_bound".to_string();
+                return Self::counter_projection(state, false);
             }
-            MetricValueState::AuthorityUnverified => "authority_suppressed_not_current".to_string(),
-            _ => "current_metric_invalidated".to_string(),
-        };
-        let mut projection = Self::counter_projection(state, true);
-        projection.invalidation = Some(invalidation);
-        projection
+
+            let prior_newest = state.newest_seen_ns;
+            if event_time == 0 {
+                state.samples.clear();
+                state.continuity_floor_ns = state.continuity_floor_ns.max(prior_newest);
+            } else {
+                let mut post_invalidation = state.samples.split_off(&event_time);
+                // The withdrawal marker is inclusive: only a sample at the
+                // exact withdrawal event time is pre/within the discontinuity.
+                // Never discard the first strictly later post-withdrawal sample.
+                if post_invalidation
+                    .first_key_value()
+                    .is_some_and(|(sample_time, _)| *sample_time == event_time)
+                {
+                    post_invalidation.pop_first();
+                }
+                state.samples = post_invalidation;
+                state.continuity_floor_ns = state.continuity_floor_ns.max(event_time);
+                state.newest_seen_ns = state.newest_seen_ns.max(event_time);
+            }
+            state.latest_interval = None;
+            state.latest_provisional_interval = None;
+            state.current_sample_invalidated = state.samples.is_empty();
+            state.current_interval_invalidated = true;
+            state.lifecycle_invalidation = Some(invalidation.clone());
+            state.last_outcome = match invalidation.state {
+                MetricValueState::Withdrawn => "current_metric_withdrawn".to_string(),
+                MetricValueState::InvalidRepresentation => {
+                    "invalid_evidence_continuity_break".to_string()
+                }
+                MetricValueState::AuthorityUnverified => {
+                    "authority_suppressed_not_current".to_string()
+                }
+                _ => "current_metric_invalidated".to_string(),
+            };
+        }
+        self.recompute_latest_interval(&key);
+        self.enforce_bounds(false);
+        self.counters
+            .get(&key)
+            .map(|state| {
+                let mut projection = Self::counter_projection(state, true);
+                projection.invalidation = Some(invalidation.clone());
+                projection
+            })
+            .unwrap_or_else(Self::resource_rejection_projection)
     }
 
     /// Process one production telemetry update. Extraction and processing are
@@ -2768,14 +3145,22 @@ impl InterfaceMetricProcessor {
                 path: update.path.clone(),
             });
             output.compatibility_only = true;
-            for invalidation in extraction.invalidations {
+            for mut invalidation in extraction.invalidations {
+                // Authority suppression is an execution-validity fact learned at
+                // graph execution time, not a device-event-time lifecycle point.
+                // Event-time zero is the conservative whole-continuity fence;
+                // otherwise an out-of-order suppressed observation could leave
+                // newer evidence from the same revoked execution apparently current.
+                invalidation.event_time_ns = 0;
                 let metric = invalidation.metric;
-                let projection = if metric.kind() == MetricKind::Gauge {
-                    self.invalidate_gauge(invalidation)
+                if metric.kind() == MetricKind::Gauge {
+                    let (projection, affected) = self.invalidate_gauge(invalidation);
+                    output.projections.insert(metric, projection);
+                    output.projections.extend(affected);
                 } else {
-                    self.invalidate_counter(invalidation)
-                };
-                output.projections.insert(metric, projection);
+                    let projection = self.invalidate_counter(invalidation);
+                    output.projections.insert(metric, projection);
+                }
             }
             for sample in extraction.samples {
                 let invalidation = MetricInvalidation {
@@ -2783,7 +3168,7 @@ impl InterfaceMetricProcessor {
                     interface_name: sample.interface_name,
                     state: MetricValueState::AuthorityUnverified,
                     reason: "authority revoked or replaced before graph execution; suppressed evidence must not remain current".to_string(),
-                    event_time_ns: sample.event_time_ns,
+                    event_time_ns: 0,
                     continuity_domain: sample.continuity_domain,
                     collector_id: sample.collector_id,
                     plan_id: sample.plan_id,
@@ -2793,14 +3178,16 @@ impl InterfaceMetricProcessor {
                     authority: sample.authority,
                 };
                 let metric = invalidation.metric;
-                let projection = if metric.kind() == MetricKind::Gauge {
-                    self.invalidate_gauge(invalidation)
+                if metric.kind() == MetricKind::Gauge {
+                    let (projection, affected) = self.invalidate_gauge(invalidation);
+                    output.projections.insert(metric, projection);
+                    output.projections.extend(affected);
                 } else {
-                    self.invalidate_counter(invalidation)
-                };
-                output.projections.insert(metric, projection);
+                    let projection = self.invalidate_counter(invalidation);
+                    output.projections.insert(metric, projection);
+                }
             }
-            output.eviction_notices = std::mem::take(&mut self.pending_eviction_notices);
+            output.eviction_notices = self.pending_eviction_notices.iter().cloned().collect();
             return output;
         }
 
@@ -2820,23 +3207,31 @@ impl InterfaceMetricProcessor {
 
         for invalidation in extraction.invalidations {
             let metric = invalidation.metric;
-            let projection = if metric.kind() == MetricKind::Gauge {
-                self.invalidate_gauge(invalidation)
+            if metric.kind() == MetricKind::Gauge {
+                let (projection, affected) = self.invalidate_gauge(invalidation);
+                output.projections.insert(metric, projection);
+                output.projections.extend(affected);
             } else {
-                self.invalidate_counter(invalidation)
-            };
-            output.projections.insert(metric, projection);
+                let projection = self.invalidate_counter(invalidation);
+                output.projections.insert(metric, projection);
+            }
         }
         for sample in extraction.samples {
             let metric = sample.metric;
-            let projection = if sample.metric.kind() == MetricKind::Gauge {
-                self.observe_gauge(sample)
+            if sample.metric.kind() == MetricKind::Gauge {
+                let (projection, affected) = self.observe_gauge(sample);
+                output.projections.insert(metric, projection);
+                for (affected_metric, affected_projection) in affected {
+                    output
+                        .projections
+                        .insert(affected_metric, affected_projection);
+                }
             } else {
-                self.observe_counter(sample)
-            };
-            output.projections.insert(metric, projection);
+                let projection = self.observe_counter(sample);
+                output.projections.insert(metric, projection);
+            }
         }
-        output.eviction_notices = std::mem::take(&mut self.pending_eviction_notices);
+        output.eviction_notices = self.pending_eviction_notices.iter().cloned().collect();
         metrics::gauge!("bonsai_interface_metric_active_series").set(self.active_series() as f64);
         metrics::gauge!("bonsai_interface_metric_pending_samples")
             .set(self.pending_samples() as f64);
@@ -2846,6 +3241,17 @@ impl InterfaceMetricProcessor {
             .set(self.duplicate_bookkeeping_entries() as f64);
         metrics::gauge!("bonsai_interface_metric_invalid_interval_bookkeeping_entries")
             .set(self.invalid_interval_bookkeeping_entries() as f64);
+        if self.dropped_eviction_notices_total > 0 {
+            output.issues.push(MetricIssue {
+                metric_id: None,
+                state: MetricValueState::CollectionDiscontinuity,
+                reason: format!(
+                    "resource ceiling discarded {} pending eviction tombstone(s); persisted measurements may conservatively remain non-current until a new authoritative baseline",
+                    self.dropped_eviction_notices_total
+                ),
+                path: update.path.clone(),
+            });
+        }
         output
     }
 
@@ -2958,6 +3364,9 @@ fn interval_json(interval: &DerivedInterval) -> JsonValue {
         "interval_id": interval.interval_id,
         "metric_id": interval.metric_id,
         "interface": interval.interface_name,
+        "canonical_subject": interval.canonical_subject,
+        "continuity_domain": interval.continuity_domain,
+        "session_id": interval.session_id,
         "start_event_time_ns": interval.start_event_time_ns.to_string(),
         "end_event_time_ns": interval.end_event_time_ns.to_string(),
         "elapsed_ns": interval.elapsed_ns.to_string(),
@@ -2987,9 +3396,18 @@ fn invalidation_json(
         "metric_id": metric.id(),
         "schema_version": INTERFACE_METRICS_SCHEMA_VERSION,
         "subject": {
-            "interface": interface_name,
+            "interface": invalidation
+                .or(projection.invalidation.as_ref())
+                .map(|i| i.interface_name.clone())
+                .unwrap_or_else(|| interface_name.to_string()),
             "class": "physical_interface",
+            "canonical_subject": invalidation
+                .or(projection.invalidation.as_ref())
+                .map(|i| i.canonical_subject_key()),
         },
+        "continuity_domain": invalidation
+            .or(projection.invalidation.as_ref())
+            .map(|i| i.continuity_domain.clone()),
         "value_state": invalidation
             .or(projection.invalidation.as_ref())
             .map(|i| i.state)
@@ -3008,6 +3426,15 @@ fn invalidation_json(
                 .or(projection.invalidation.as_ref())
                 .and_then(|i| i.authority.as_ref())
         ),
+        "source": invalidation
+            .or(projection.invalidation.as_ref())
+            .map(|i| serde_json::json!({
+                "target": i.target,
+                "collector_id": i.collector_id,
+                "plan_id": i.plan_id,
+                "session_id": i.session_id,
+                "path": i.source_path,
+            })),
         "last_outcome": projection.last_outcome,
     })
 }
@@ -3041,36 +3468,137 @@ fn json_authority_text<'a>(value: &'a JsonValue, key: &str) -> Option<&'a str> {
     value.get("authority")?.get(key)?.as_str()
 }
 
-fn new_authority_rank(authority: Option<&MetricAuthorityMetadata>) -> Option<(u64, u64, u64, u64)> {
-    authority.map(|authority| authority.rank())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MergeAuthorityDecision {
     Replace,
     Keep,
     ScopedCollision,
+    AuthorityConflict,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MergeEffectKind {
+    Replacement,
+    Invalidation,
+    Removal,
+}
+
+#[derive(Clone)]
+struct MergeEffectContext {
+    authority: Option<MetricAuthorityMetadata>,
+    canonical_subject: String,
+    continuity_domain: String,
+    event_time_ns: u64,
+    kind: MergeEffectKind,
+}
+
+impl MergeEffectContext {
+    fn replacement_for_sample(sample: &TypedMetricSample) -> Self {
+        Self {
+            authority: sample.authority.clone(),
+            canonical_subject: sample.canonical_subject_key(),
+            continuity_domain: sample.continuity_domain.clone(),
+            event_time_ns: sample.event_time_ns,
+            kind: MergeEffectKind::Replacement,
+        }
+    }
+
+    fn replacement_for_interval(interval: &DerivedInterval) -> Self {
+        Self {
+            authority: interval.authority.clone(),
+            canonical_subject: interval.canonical_subject.clone(),
+            continuity_domain: interval.continuity_domain.clone(),
+            event_time_ns: interval.end_event_time_ns,
+            kind: MergeEffectKind::Replacement,
+        }
+    }
+
+    fn invalidation_for(invalidation: &MetricInvalidation) -> Self {
+        Self {
+            authority: invalidation.authority.clone(),
+            canonical_subject: invalidation.canonical_subject_key(),
+            continuity_domain: invalidation.continuity_domain.clone(),
+            event_time_ns: invalidation.event_time_ns,
+            kind: MergeEffectKind::Invalidation,
+        }
+    }
+
+    fn eviction_for(notice: &SeriesEvictionNotice) -> Self {
+        Self {
+            authority: notice.authority.clone(),
+            canonical_subject: notice.canonical_subject.clone(),
+            continuity_domain: notice.continuity_domain.clone(),
+            event_time_ns: notice.evicted_through_event_time_ns,
+            kind: MergeEffectKind::Invalidation,
+        }
+    }
+
+    fn removal_from(mut base: Self) -> Self {
+        base.kind = MergeEffectKind::Removal;
+        base
+    }
+}
+
+fn projection_effect_context(projection: &SeriesProjection) -> Option<MergeEffectContext> {
+    if let Some(invalidation) = projection.invalidation.as_ref() {
+        return Some(MergeEffectContext::invalidation_for(invalidation));
+    }
+    if let Some(sample) = projection.sample.as_ref() {
+        return Some(MergeEffectContext::replacement_for_sample(sample));
+    }
+    if let Some(interval) = projection.interval.as_ref() {
+        return Some(MergeEffectContext::replacement_for_interval(interval));
+    }
+    projection
+        .provisional_interval
+        .as_ref()
+        .map(MergeEffectContext::replacement_for_interval)
+}
+
+fn json_event_time_ns(value: &JsonValue) -> u64 {
+    parse_json_u64(
+        value
+            .get("event_time_ns")
+            .or_else(|| value.get("end_event_time_ns")),
+    )
+}
+
+fn json_continuity_domain<'a>(value: &'a JsonValue) -> Option<&'a str> {
+    value.get("continuity_domain")?.as_str()
+}
+
+fn json_canonical_subject<'a>(value: &'a JsonValue) -> Option<&'a str> {
+    json_authority_text(value, "canonical_subject")
+        .or_else(|| value.get("subject")?.get("canonical_subject")?.as_str())
+}
+
+/// Compare one intended persisted effect with the already persisted effect for
+/// the same metric part. Authority rank orders source replacement. Event time
+/// orders evidence only after canonical subject, execution rank and continuity
+/// domain have all been established. In particular, `Keep` is never permission
+/// to mutate state and missing incoming authority/continuity is fail-closed.
 fn merge_authority_decision(
     existing: &JsonValue,
-    new_authority: Option<&MetricAuthorityMetadata>,
-    new_event_time_ns: u64,
+    incoming: &MergeEffectContext,
 ) -> MergeAuthorityDecision {
     if existing.is_null() {
         return MergeAuthorityDecision::Replace;
     }
-    let Some(new_rank) = new_authority_rank(new_authority) else {
+    let Some(new_authority) = incoming.authority.as_ref() else {
         return MergeAuthorityDecision::Keep;
     };
+    if incoming.canonical_subject.is_empty() || incoming.continuity_domain.is_empty() {
+        return MergeAuthorityDecision::Keep;
+    }
+    let new_rank = new_authority.rank();
     let Some(existing_rank) = json_authority_rank(existing) else {
+        // Older/incomplete typed persistence cannot prove a newer verified
+        // execution wrong. It is compatibility state and may be repaired by a
+        // fully qualified incoming effect; the inverse is never allowed.
         return MergeAuthorityDecision::Replace;
     };
-    let existing_subject = json_authority_text(existing, "canonical_subject").unwrap_or("");
-    let new_subject = new_authority
-        .map(|authority| authority.canonical_subject())
-        .unwrap_or_default();
-    if !existing_subject.is_empty() && existing_subject != new_subject {
+    let existing_subject = json_canonical_subject(existing).unwrap_or("");
+    if !existing_subject.is_empty() && existing_subject != incoming.canonical_subject {
         return MergeAuthorityDecision::ScopedCollision;
     }
     if new_rank > existing_rank {
@@ -3079,23 +3607,118 @@ fn merge_authority_decision(
     if new_rank < existing_rank {
         return MergeAuthorityDecision::Keep;
     }
-    let existing_session = existing
-        .get("source")
-        .and_then(|source| source.get("session_id"))
-        .and_then(|v| v.as_str())
-        .or_else(|| json_authority_text(existing, "session_id"))
-        .unwrap_or("");
-    let new_session = new_authority.map(|_| "").unwrap_or("");
-    let _ = new_session;
-    let existing_event_time = parse_json_u64(
-        existing
-            .get("event_time_ns")
-            .or_else(|| existing.get("end_event_time_ns")),
-    );
-    if existing_session.is_empty() || new_event_time_ns >= existing_event_time {
-        MergeAuthorityDecision::Replace
-    } else {
-        MergeAuthorityDecision::Keep
+
+    let existing_continuity = json_continuity_domain(existing).unwrap_or("");
+    if existing_continuity.is_empty() || existing_continuity != incoming.continuity_domain {
+        // Same numeric authority rank with missing or different continuity is
+        // contradictory execution evidence. It is not ordered by device time.
+        return MergeAuthorityDecision::AuthorityConflict;
+    }
+
+    let existing_event_time = json_event_time_ns(existing);
+    match incoming.kind {
+        MergeEffectKind::Replacement => {
+            if incoming.event_time_ns >= existing_event_time {
+                MergeAuthorityDecision::Replace
+            } else {
+                MergeAuthorityDecision::Keep
+            }
+        }
+        MergeEffectKind::Invalidation | MergeEffectKind::Removal => {
+            // A missing event-time lifecycle marker is a conservative current
+            // discontinuity inside the exact same execution. For a point sample
+            // the marker invalidates evidence at or before its event-time
+            // position. For an interval the correct fence is its start time: a
+            // withdrawal inside (or after) the interval makes that interval
+            // non-current, while a withdrawal strictly before the interval
+            // start must not erase valid post-withdrawal evidence.
+            let existing_start_time = parse_json_u64(existing.get("start_event_time_ns"));
+            let fence_time = if existing_start_time > 0 {
+                existing_start_time
+            } else {
+                existing_event_time
+            };
+            if incoming.event_time_ns == 0
+                || fence_time == 0
+                || incoming.event_time_ns >= fence_time
+            {
+                MergeAuthorityDecision::Replace
+            } else {
+                MergeAuthorityDecision::Keep
+            }
+        }
+    }
+}
+
+fn persisted_inconsistency_tombstone(
+    metric_id: &str,
+    reference: &JsonValue,
+    reason: &str,
+) -> JsonValue {
+    serde_json::json!({
+        "metric_id": metric_id,
+        "schema_version": INTERFACE_METRICS_SCHEMA_VERSION,
+        "subject": reference.get("subject").cloned().unwrap_or_else(|| serde_json::json!({})),
+        "value_state": MetricValueState::CollectionDiscontinuity,
+        "lifecycle": "invalidated_not_current",
+        "invalidation_kind": "authority_domain_inconsistency",
+        "reason": reason,
+        "event_time_ns": reference.get("event_time_ns").cloned().unwrap_or(JsonValue::Null),
+        "continuity_domain": reference.get("continuity_domain").cloned().unwrap_or(JsonValue::Null),
+        "authority": reference.get("authority").cloned().unwrap_or(JsonValue::Null),
+    })
+}
+
+fn persisted_identity(value: &JsonValue) -> Option<(String, String, (u64, u64, u64, u64))> {
+    if value.is_null()
+        || value.get("lifecycle").and_then(|v| v.as_str()) == Some("invalidated_not_current")
+    {
+        return None;
+    }
+    Some((
+        json_canonical_subject(value)?.to_string(),
+        json_continuity_domain(value)?.to_string(),
+        json_authority_rank(value)?,
+    ))
+}
+
+fn reconcile_current_metric_consistency(state: &mut JsonValue, metric_id: &str) {
+    let sample_identity = persisted_identity(&state["metrics"][metric_id]);
+    let interval_identity = persisted_identity(&state["intervals"][metric_id]);
+    let provisional_identity = persisted_identity(&state["provisional_intervals"][metric_id]);
+    let consistent_with_sample = |identity: &Option<(String, String, (u64, u64, u64, u64))>| match (
+        identity,
+        &sample_identity,
+    ) {
+        (Some((subject, continuity, _)), Some((sample_subject, sample_continuity, _))) => {
+            subject == sample_subject && continuity == sample_continuity
+        }
+        _ => true,
+    };
+    if !consistent_with_sample(&interval_identity) {
+        let reference = state["metrics"][metric_id].clone();
+        state["intervals"][metric_id] = persisted_inconsistency_tombstone(
+            metric_id,
+            &reference,
+            "current sample and finalized interval belong to different scoped authority/continuity domains; derived interval suppressed",
+        );
+        append_limited_issue(
+            state,
+            merge_collision_issue(
+                metric_id,
+                "inconsistent current sample/interval authority domains; derived interval suppressed",
+            ),
+        );
+    }
+    if !consistent_with_sample(&provisional_identity) {
+        state["provisional_intervals"][metric_id] = JsonValue::Null;
+        append_limited_issue(
+            state,
+            merge_collision_issue(
+                metric_id,
+                "inconsistent current sample/provisional interval authority domains; provisional interval removed",
+            ),
+        );
     }
 }
 
@@ -3169,13 +3792,13 @@ pub fn merge_metric_output_json(existing: Option<&str>, output: &MetricProcessOu
         state["provisional_intervals"] = serde_json::json!({});
     }
 
-    // Processor eviction is explicit projection intent: a discarded continuity
-    // state must not leave a previously persisted rate looking current. Apply
-    // the tombstones before replacement projections in this same output so a
-    // fresh baseline may replace the sample while no interval is fabricated
-    // across the evicted continuity boundary.
+    // Processor eviction is explicit projection intent. Tombstones are applied
+    // before replacement projections from the same output so a fresh baseline
+    // may succeed them, while the authority/event-time fence prevents a delayed
+    // eviction notice from erasing newer evidence in the same continuity.
     for notice in &output.eviction_notices {
         let metric_id = notice.metric_id.as_str();
+        let context = MergeEffectContext::eviction_for(notice);
         let tombstone = serde_json::json!({
             "metric_id": metric_id,
             "schema_version": INTERFACE_METRICS_SCHEMA_VERSION,
@@ -3188,16 +3811,67 @@ pub fn merge_metric_output_json(existing: Option<&str>, output: &MetricProcessOu
             "lifecycle": "invalidated_not_current",
             "invalidation_kind": "processor_series_evicted",
             "reason": format!("typed metric continuity state evicted ({}); persisted measurement is historical, not current", notice.reason),
-            "authority": {
-                "class": "verified_core_acquisition_execution",
-                "device_identity": notice.device_identity,
-                "scope": notice.scope,
-                "canonical_subject": notice.canonical_subject,
+            "event_time_ns": notice.evicted_through_event_time_ns.to_string(),
+            "continuity_domain": notice.continuity_domain,
+            "eviction_generation": notice.eviction_generation.to_string(),
+            "authority": authority_json(notice.authority.as_ref()),
+            "source": {
+                "target": notice.target,
             },
         });
-        state["metrics"][metric_id] = tombstone.clone();
-        state["intervals"][metric_id] = tombstone;
-        state["provisional_intervals"][metric_id] = JsonValue::Null;
+        for section in ["metrics", "intervals"] {
+            match merge_authority_decision(&state[section][metric_id], &context) {
+                MergeAuthorityDecision::Replace => {
+                    state[section][metric_id] = tombstone.clone();
+                }
+                MergeAuthorityDecision::Keep => {}
+                MergeAuthorityDecision::ScopedCollision
+                | MergeAuthorityDecision::AuthorityConflict => {
+                    append_limited_issue(
+                        &mut state,
+                        merge_collision_issue(
+                            metric_id,
+                            "eviction notice could not establish the exact persisted scoped authority/continuity domain; tombstone suppressed",
+                        ),
+                    );
+                }
+            }
+        }
+        match merge_authority_decision(&state["provisional_intervals"][metric_id], &context) {
+            MergeAuthorityDecision::Replace => {
+                state["provisional_intervals"][metric_id] = JsonValue::Null;
+            }
+            MergeAuthorityDecision::Keep => {}
+            MergeAuthorityDecision::ScopedCollision | MergeAuthorityDecision::AuthorityConflict => {
+                append_limited_issue(
+                    &mut state,
+                    merge_collision_issue(
+                        metric_id,
+                        "eviction notice could not establish the exact provisional-interval authority/continuity domain; removal suppressed",
+                    ),
+                );
+            }
+        }
+        if metric_id == InterfaceMetric::OperationalSpeed.id() {
+            for dependent in [
+                InterfaceMetric::ReceiveOctets.id(),
+                InterfaceMetric::TransmitOctets.id(),
+            ] {
+                let provisional = &mut state["provisional_intervals"][dependent];
+                if !provisional.is_null()
+                    && json_canonical_subject(provisional)
+                        == Some(notice.canonical_subject.as_str())
+                    && json_continuity_domain(provisional)
+                        == Some(notice.continuity_domain.as_str())
+                {
+                    provisional["speed_bps"] = JsonValue::Null;
+                    provisional["utilization_ratio"] = JsonValue::Null;
+                    provisional["utilization_qualification"] = JsonValue::String(
+                        "operational_speed_evicted_currently_unavailable".to_string(),
+                    );
+                }
+            }
+        }
         append_limited_issue(
             &mut state,
             serde_json::json!({
@@ -3214,53 +3888,46 @@ pub fn merge_metric_output_json(existing: Option<&str>, output: &MetricProcessOu
         match projection.sample_disposition {
             ProjectionDisposition::ReplaceCurrent => {
                 if let Some(sample) = projection.sample.as_ref() {
-                    let decision = merge_authority_decision(
-                        &state["metrics"][metric_id],
-                        sample.authority.as_ref(),
-                        sample.event_time_ns,
-                    );
-                    match decision {
+                    let context = MergeEffectContext::replacement_for_sample(sample);
+                    match merge_authority_decision(&state["metrics"][metric_id], &context) {
                         MergeAuthorityDecision::Replace => {
                             state["metrics"][metric_id] = sample_json(sample, projection);
                         }
                         MergeAuthorityDecision::Keep => {}
-                        MergeAuthorityDecision::ScopedCollision => append_limited_issue(
+                        MergeAuthorityDecision::ScopedCollision
+                        | MergeAuthorityDecision::AuthorityConflict => append_limited_issue(
                             &mut state,
                             merge_collision_issue(
                                 metric_id,
-                                "same graph interface cannot represent metric evidence for a different scoped canonical subject; typed evidence suppressed",
+                                "same graph interface cannot represent metric evidence for a different or conflicting scoped authority/continuity domain; typed sample suppressed",
                             ),
                         ),
                     }
                 }
             }
             ProjectionDisposition::InvalidateCurrent => {
-                let invalidation = invalidation_json(
-                    *metric,
-                    output.interface_name.as_deref().unwrap_or(""),
-                    None,
-                    projection,
-                    "metric_sample_invalidated",
-                );
-                let decision = merge_authority_decision(
-                    &state["metrics"][metric_id],
-                    projection
-                        .sample
-                        .as_ref()
-                        .and_then(|sample| sample.authority.as_ref()),
-                    0,
-                );
-                match decision {
-                    MergeAuthorityDecision::Replace | MergeAuthorityDecision::Keep => {
-                        // Invalidation originates in the processor's current
-                        // authority domain. When the existing entry is older it
-                        // is tombstoned; when it is newer the lower-authority
-                        // invalidation must not erase it. Because invalidation
-                        // projections do not carry a sample, a missing rank is
-                        // treated as a same-series processor tombstone.
-                        state["metrics"][metric_id] = invalidation;
+                if let Some(context) = projection_effect_context(projection) {
+                    let invalidation = invalidation_json(
+                        *metric,
+                        output.interface_name.as_deref().unwrap_or(""),
+                        None,
+                        projection,
+                        "metric_sample_invalidated",
+                    );
+                    match merge_authority_decision(&state["metrics"][metric_id], &context) {
+                        MergeAuthorityDecision::Replace => {
+                            state["metrics"][metric_id] = invalidation;
+                        }
+                        MergeAuthorityDecision::Keep => {}
+                        MergeAuthorityDecision::ScopedCollision
+                        | MergeAuthorityDecision::AuthorityConflict => append_limited_issue(
+                            &mut state,
+                            merge_collision_issue(
+                                metric_id,
+                                "sample invalidation does not match the persisted scoped authority/continuity domain; invalidation suppressed",
+                            ),
+                        ),
                     }
-                    MergeAuthorityDecision::ScopedCollision => {}
                 }
             }
             ProjectionDisposition::NoChange => {}
@@ -3269,47 +3936,101 @@ pub fn merge_metric_output_json(existing: Option<&str>, output: &MetricProcessOu
         match projection.interval_disposition {
             ProjectionDisposition::ReplaceCurrent => {
                 if let Some(interval) = projection.interval.as_ref() {
-                    let decision = merge_authority_decision(
-                        &state["intervals"][metric_id],
-                        interval.authority.as_ref(),
-                        interval.end_event_time_ns,
-                    );
-                    match decision {
+                    let context = MergeEffectContext::replacement_for_interval(interval);
+                    match merge_authority_decision(&state["intervals"][metric_id], &context) {
                         MergeAuthorityDecision::Replace => {
                             state["intervals"][metric_id] = interval_json(interval);
                             state["provisional_intervals"][metric_id] = JsonValue::Null;
                         }
                         MergeAuthorityDecision::Keep => {}
-                        MergeAuthorityDecision::ScopedCollision => append_limited_issue(
+                        MergeAuthorityDecision::ScopedCollision
+                        | MergeAuthorityDecision::AuthorityConflict => append_limited_issue(
                             &mut state,
                             merge_collision_issue(
                                 metric_id,
-                                "scoped canonical-subject collision suppressed typed interval persistence",
+                                "scoped authority/continuity conflict suppressed typed interval persistence",
                             ),
                         ),
                     }
                 }
             }
             ProjectionDisposition::InvalidateCurrent => {
-                state["intervals"][metric_id] = invalidation_json(
-                    *metric,
-                    output.interface_name.as_deref().unwrap_or(""),
-                    None,
-                    projection,
-                    "metric_interval_invalidated",
-                );
+                if let Some(context) = projection_effect_context(projection) {
+                    let invalidation = invalidation_json(
+                        *metric,
+                        output.interface_name.as_deref().unwrap_or(""),
+                        None,
+                        projection,
+                        "metric_interval_invalidated",
+                    );
+                    match merge_authority_decision(&state["intervals"][metric_id], &context) {
+                        MergeAuthorityDecision::Replace => {
+                            state["intervals"][metric_id] = invalidation;
+                        }
+                        MergeAuthorityDecision::Keep => {}
+                        MergeAuthorityDecision::ScopedCollision
+                        | MergeAuthorityDecision::AuthorityConflict => append_limited_issue(
+                            &mut state,
+                            merge_collision_issue(
+                                metric_id,
+                                "interval invalidation does not match the persisted scoped authority/continuity domain; invalidation suppressed",
+                            ),
+                        ),
+                    }
+                }
             }
             ProjectionDisposition::NoChange => {}
         }
-        if let Some(interval) = projection.provisional_interval.as_ref() {
-            let replace = state["provisional_intervals"][metric_id]
-                .get("end_event_time_ns")
-                .map(|v| parse_json_u64(Some(v)) <= interval.end_event_time_ns)
-                .unwrap_or(true);
-            if replace {
-                state["provisional_intervals"][metric_id] = interval_json(interval);
+
+        match projection.provisional_disposition {
+            ProjectionDisposition::ReplaceCurrent => {
+                if let Some(interval) = projection.provisional_interval.as_ref() {
+                    let context = MergeEffectContext::replacement_for_interval(interval);
+                    match merge_authority_decision(
+                        &state["provisional_intervals"][metric_id],
+                        &context,
+                    ) {
+                        MergeAuthorityDecision::Replace => {
+                            state["provisional_intervals"][metric_id] = interval_json(interval);
+                        }
+                        MergeAuthorityDecision::Keep => {}
+                        MergeAuthorityDecision::ScopedCollision
+                        | MergeAuthorityDecision::AuthorityConflict => append_limited_issue(
+                            &mut state,
+                            merge_collision_issue(
+                                metric_id,
+                                "scoped authority/continuity conflict suppressed provisional interval persistence",
+                            ),
+                        ),
+                    }
+                }
             }
+            ProjectionDisposition::InvalidateCurrent => {
+                if let Some(context) =
+                    projection_effect_context(projection).map(MergeEffectContext::removal_from)
+                {
+                    match merge_authority_decision(
+                        &state["provisional_intervals"][metric_id],
+                        &context,
+                    ) {
+                        MergeAuthorityDecision::Replace => {
+                            state["provisional_intervals"][metric_id] = JsonValue::Null;
+                        }
+                        MergeAuthorityDecision::Keep => {}
+                        MergeAuthorityDecision::ScopedCollision
+                        | MergeAuthorityDecision::AuthorityConflict => append_limited_issue(
+                            &mut state,
+                            merge_collision_issue(
+                                metric_id,
+                                "provisional interval removal does not match the persisted scoped authority/continuity domain; removal suppressed",
+                            ),
+                        ),
+                    }
+                }
+            }
+            ProjectionDisposition::NoChange => {}
         }
+        reconcile_current_metric_consistency(&mut state, metric_id);
     }
 
     if !output.issues.is_empty() {
@@ -3329,6 +4050,73 @@ pub fn merge_metric_output_json(existing: Option<&str>, output: &MetricProcessOu
         state["unsupported_subject"] = JsonValue::Bool(true);
     }
     state.to_string()
+}
+
+/// Whether the typed sample effect represented by this projection would win
+/// the persisted authority fence for the current-sample part of the typed
+/// document. Legacy compatibility writes use this exact decision rather than
+/// independently interpreting raw JSON timestamps or values.
+pub(crate) fn typed_sample_effect_wins(
+    state_json: Option<&JsonValue>,
+    metric_id: &str,
+    projection: &SeriesProjection,
+) -> bool {
+    let existing = state_json
+        .and_then(|state| state.get("metrics"))
+        .and_then(|metrics| metrics.get(metric_id))
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let context = match projection.sample_disposition {
+        ProjectionDisposition::ReplaceCurrent => projection
+            .sample
+            .as_ref()
+            .map(MergeEffectContext::replacement_for_sample),
+        ProjectionDisposition::InvalidateCurrent => projection_effect_context(projection),
+        ProjectionDisposition::NoChange => None,
+    };
+    context.is_some_and(|context| {
+        merge_authority_decision(&existing, &context) == MergeAuthorityDecision::Replace
+    })
+}
+
+/// Whether one eviction notice would win the persisted authority fence for the
+/// current-sample part of the typed document. Compatibility columns are a
+/// projection of current typed evidence, so a delayed/obsolete eviction must not
+/// clear a newer legacy value when its typed tombstone itself is rejected.
+pub(crate) fn typed_eviction_effect_wins(
+    state_json: Option<&JsonValue>,
+    metric_id: &str,
+    notice: &SeriesEvictionNotice,
+) -> bool {
+    let existing = state_json
+        .and_then(|state| state.get("metrics"))
+        .and_then(|metrics| metrics.get(metric_id))
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let context = MergeEffectContext::eviction_for(notice);
+    merge_authority_decision(&existing, &context) == MergeAuthorityDecision::Replace
+}
+
+/// True when the persisted typed document carries a complete verified typed
+/// authority for this metric, even if the current value is invalidated. Such
+/// authority remains the semantic fence: unverified legacy/summary evidence
+/// must not resurrect or replace the compatibility representation.
+pub(crate) fn typed_metric_has_qualified_authority(
+    state_json: Option<&JsonValue>,
+    metric_id: &str,
+) -> bool {
+    let Some(metric) = state_json
+        .and_then(|state| state.get("metrics"))
+        .and_then(|metrics| metrics.get(metric_id))
+    else {
+        return false;
+    };
+    json_authority_rank(metric).is_some()
+        && metric
+            .get("authority")
+            .and_then(|authority| authority.get("authority_suppressed"))
+            .and_then(|v| v.as_bool())
+            == Some(false)
 }
 
 #[cfg(test)]
@@ -3776,6 +4564,26 @@ mod tests {
     }
 
     #[test]
+    fn interface_metrics_repeated_eviction_notice_generations_are_unique() {
+        let mut processor = InterfaceMetricProcessor::new(InterfaceMetricProcessorConfig {
+            max_series: 1,
+            ..InterfaceMetricProcessorConfig::default()
+        });
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        let first = processor.process_update(&counter_update(1_000_000_000, "eth1", 100, 1));
+        assert_eq!(first.eviction_notices.len(), 1);
+        let second = processor.process_update(&counter_update(2_000_000_000, "eth0", 200, 1));
+        let generations = second
+            .eviction_notices
+            .iter()
+            .map(|notice| notice.eviction_generation)
+            .collect::<Vec<_>>();
+        assert_eq!(generations.len(), 2);
+        assert_ne!(generations[0], generations[1]);
+        assert!(generations.iter().all(|generation| *generation > 0));
+    }
+
+    #[test]
     fn interface_metrics_resource_workload_reaches_configured_ceiling() {
         let started = std::time::Instant::now();
         let mut processor = InterfaceMetricProcessor::new(InterfaceMetricProcessorConfig {
@@ -3795,22 +4603,31 @@ mod tests {
                 let interface = format!("ethernet-1/{interface_index}-{}", "x".repeat(32));
                 let ts = 1_000_000_000u64 + round * 1_000_000_000;
                 let value = round * 1000 + interface_index;
-                processor.process_update(&counter_update(ts as i64, &interface, value, 1));
+                let output =
+                    processor.process_update(&counter_update(ts as i64, &interface, value, 1));
+                // The production graph writer acknowledges notices after a
+                // successful persistence boundary; model that successful lane
+                // here so the workload measures retained active series rather
+                // than an artificial permanently failed notice channel.
+                processor.acknowledge_eviction_notices(&output.eviction_notices);
                 updates += 1;
                 if round % 5 == 0 && interface_index % 17 == 0 {
                     // Exact duplicate retry.
-                    processor.process_update(&counter_update(ts as i64, &interface, value, 1));
+                    let output =
+                        processor.process_update(&counter_update(ts as i64, &interface, value, 1));
+                    processor.acknowledge_eviction_notices(&output.eviction_notices);
                     updates += 1;
                 }
                 if round > 4 && interface_index % 23 == 0 {
                     // Late/out-of-order sample inside or beyond the reordering
                     // horizon depending on the round.
-                    processor.process_update(&counter_update(
+                    let output = processor.process_update(&counter_update(
                         (ts - 400_000_000) as i64,
                         &interface,
                         value.saturating_sub(1),
                         1,
                     ));
+                    processor.acknowledge_eviction_notices(&output.eviction_notices);
                     updates += 1;
                 }
             }
@@ -3828,7 +4645,10 @@ mod tests {
             wall.as_millis(),
             updates as f64 / wall.as_secs_f64().max(0.001),
         );
-        assert!(active <= 64, "active series exceeded configured ceiling");
+        assert_eq!(
+            active, 64,
+            "bounded workload should retain the configured active-series ceiling"
+        );
         assert!(
             pending <= 64 * 8,
             "pending samples exceeded analytical ceiling"
@@ -3837,6 +4657,109 @@ mod tests {
         assert!(invalid_ids <= 64 * 16);
         assert!(retained <= 1024 * 1024 + 4096);
         assert!(evictions > 0, "series churn should exercise eviction");
+    }
+
+    #[test]
+    fn interface_metrics_invalidation_heavy_resource_workload_is_bounded() {
+        let started = std::time::Instant::now();
+        let mut processor = InterfaceMetricProcessor::new(InterfaceMetricProcessorConfig {
+            max_series: 32,
+            max_samples_per_series: 4,
+            max_duplicate_ids_per_series: 8,
+            max_invalid_interval_ids_per_series: 8,
+            max_pending_eviction_notices: 32,
+            max_retained_bytes: 512 * 1024,
+            ..InterfaceMetricProcessorConfig::default()
+        });
+        let mut updates = 0u64;
+        for round in 0..120u64 {
+            let interface = format!("eth-invalid-{}", round % 48);
+            let base = 1_000_000_000 + round * 2_000_000_000;
+            for (value, offset) in [
+                (10_000u64 - round, 0u64),
+                (9_000u64 - round, 1_000_000_000u64),
+            ] {
+                let output = processor.process_update(&counter_update(
+                    (base + offset) as i64,
+                    &interface,
+                    value,
+                    1,
+                ));
+                processor.acknowledge_eviction_notices(&output.eviction_notices);
+                updates += 1;
+            }
+            let ts = base + 1_500_000_000;
+            let update = if round % 2 == 0 {
+                speed_delete(ts as i64, &interface, 1)
+            } else {
+                speed_update(ts as i64, &interface, "SPEED_UNKNOWN", 1)
+            };
+            let output = processor.process_update(&update);
+            processor.acknowledge_eviction_notices(&output.eviction_notices);
+            updates += 1;
+        }
+        let wall = started.elapsed();
+        let retained = processor.retained_bytes_estimate();
+        let rss = current_rss_bytes();
+        println!(
+            "oi3_invalidation_workload updates={updates} wall_ms={} rate_updates_per_sec={:.0} active_series={} invalid_interval_bookkeeping={} retained_estimate_bytes={retained} evictions={} dropped_eviction_notices={} peak_or_current_rss_bytes={rss}",
+            wall.as_millis(),
+            updates as f64 / wall.as_secs_f64().max(0.001),
+            processor.active_series(),
+            processor.invalid_interval_bookkeeping_entries(),
+            processor.eviction_count(),
+            processor.dropped_eviction_notice_count(),
+        );
+        assert!(processor.invalid_interval_bookkeeping_entries() > 0);
+        assert!(processor.invalid_interval_bookkeeping_entries() <= 32 * 8);
+        assert!(retained <= 512 * 1024 + 4096);
+        assert!(processor.active_series() <= 32);
+    }
+
+    #[test]
+    fn interface_metrics_delayed_eviction_fence_does_not_beat_newer_current_evidence() {
+        let mut processor = InterfaceMetricProcessor::default();
+        let accepted = processor.process_update(&counter_update(3_000_000_000, "eth0", 300, 2));
+        let persisted = merge_metric_output_json(None, &accepted);
+        let persisted_json: JsonValue = serde_json::from_str(&persisted).expect("persisted json");
+        let sample = accepted
+            .projections
+            .get(&InterfaceMetric::ReceiveOctets)
+            .and_then(|projection| projection.sample.as_ref())
+            .expect("accepted sample");
+        let notice = SeriesEvictionNotice {
+            metric_id: InterfaceMetric::ReceiveOctets.id().to_string(),
+            interface_name: sample.interface_name.clone(),
+            target: sample.target.clone(),
+            canonical_subject: sample.canonical_subject_key(),
+            scope: sample.authority.as_ref().expect("authority").scope.clone(),
+            device_identity: sample
+                .authority
+                .as_ref()
+                .expect("authority")
+                .device_identity
+                .clone(),
+            continuity_domain: sample.continuity_domain.clone(),
+            authority: sample.authority.clone(),
+            evicted_through_event_time_ns: 2_000_000_000,
+            eviction_generation: 1,
+            reason: "test delayed eviction".to_string(),
+        };
+        assert!(!typed_eviction_effect_wins(
+            Some(&persisted_json),
+            InterfaceMetric::ReceiveOctets.id(),
+            &notice
+        ));
+
+        let mut old_processor = InterfaceMetricProcessor::default();
+        let old = old_processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 2));
+        let old_persisted = merge_metric_output_json(None, &old);
+        let old_json: JsonValue = serde_json::from_str(&old_persisted).expect("old json");
+        assert!(typed_eviction_effect_wins(
+            Some(&old_json),
+            InterfaceMetric::ReceiveOctets.id(),
+            &notice
+        ));
     }
 
     #[test]
@@ -3851,5 +4774,451 @@ mod tests {
         let interval = &json["intervals"][InterfaceMetric::ReceiveOctets.id()];
         assert_eq!(interval["lifecycle"], "invalidated_not_current");
         assert!(interval.get("rate").is_none() || interval["rate"].is_null());
+    }
+
+    fn with_scope(mut update: TelemetryUpdate, scope: &str) -> TelemetryUpdate {
+        if let Some(authority) = update.metric_authority.as_mut() {
+            authority.scope = scope.to_string();
+        }
+        update
+    }
+
+    fn merged_metric<'a>(persisted: &'a str, metric: InterfaceMetric) -> serde_json::Value {
+        let json: serde_json::Value = serde_json::from_str(persisted).unwrap();
+        json["metrics"][metric.id()].clone()
+    }
+
+    #[test]
+    fn interface_metrics_persisted_invalidation_respects_authority_and_scope_fence() {
+        // Current authoritative execution B persisted; obsolete execution A
+        // withdrawal from a restarted processor must not erase it.
+        let mut authoritative = InterfaceMetricProcessor::default();
+        authoritative.process_update(&counter_update(1_000_000_000, "eth0", 100, 2));
+        let accepted = authoritative.process_update(&counter_update(2_000_000_000, "eth0", 200, 2));
+        let persisted = merge_metric_output_json(None, &accepted);
+
+        let mut obsolete = InterfaceMetricProcessor::default();
+        let obsolete_withdrawal =
+            obsolete.process_update(&counter_delete(3_000_000_000, "eth0", 1));
+        let merged = merge_metric_output_json(Some(&persisted), &obsolete_withdrawal);
+        let metric = merged_metric(&merged, InterfaceMetric::ReceiveOctets);
+        assert_eq!(metric["lifecycle"], "current");
+        assert_eq!(metric["value"], "200");
+        assert_eq!(metric["authority"]["execution_generation"], "2");
+
+        // Same external device/interface, different acquisition scope: a scope-B
+        // withdrawal must not invalidate scope-A evidence.
+        let mut scoped = InterfaceMetricProcessor::default();
+        let withdrawal = scoped.process_update(&with_scope(
+            counter_delete(4_000_000_000, "eth0", 1),
+            "scope-b",
+        ));
+        let merged = merge_metric_output_json(Some(&persisted), &withdrawal);
+        let metric = merged_metric(&merged, InterfaceMetric::ReceiveOctets);
+        assert_eq!(metric["lifecycle"], "current");
+        assert_eq!(metric["authority"]["scope"], "scope-a");
+        assert_eq!(metric["value"], "200");
+
+        // Restarted same-authority processor emitting an older lifecycle marker:
+        // event-time fencing still protects the newer sample.
+        let mut restarted = InterfaceMetricProcessor::default();
+        let old_withdrawal = restarted.process_update(&counter_delete(1_500_000_000, "eth0", 2));
+        let merged = merge_metric_output_json(Some(&persisted), &old_withdrawal);
+        let metric = merged_metric(&merged, InterfaceMetric::ReceiveOctets);
+        assert_eq!(metric["lifecycle"], "current");
+        assert_eq!(metric["value"], "200");
+    }
+
+    #[test]
+    fn interface_metrics_persisted_replacement_is_authority_ordered_not_timestamp_ordered() {
+        let mut first = InterfaceMetricProcessor::default();
+        first.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        let first_newer_time =
+            first.process_update(&counter_update(10_000_000_000, "eth0", 900, 1));
+        let persisted = merge_metric_output_json(None, &first_newer_time);
+
+        // Higher-rank replacement with rollback of the device clock wins.
+        let mut replacement_processor = InterfaceMetricProcessor::default();
+        let replacement =
+            replacement_processor.process_update(&counter_update(5_000_000_000, "eth0", 50, 2));
+        let merged = merge_metric_output_json(Some(&persisted), &replacement);
+        let metric = merged_metric(&merged, InterfaceMetric::ReceiveOctets);
+        assert_eq!(metric["value"], "50");
+        assert_eq!(metric["event_time_ns"], "5000000000");
+        assert_eq!(metric["authority"]["execution_generation"], "2");
+
+        // Historical lower-rank evidence carrying a newer device timestamp does
+        // not supersede that authoritative replacement.
+        let mut historical = InterfaceMetricProcessor::default();
+        historical.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        let historical_newer =
+            historical.process_update(&counter_update(11_000_000_000, "eth0", 999, 1));
+        let merged = merge_metric_output_json(Some(&merged), &historical_newer);
+        let metric = merged_metric(&merged, InterfaceMetric::ReceiveOctets);
+        assert_eq!(metric["value"], "50");
+        assert_eq!(metric["authority"]["execution_generation"], "2");
+    }
+
+    #[test]
+    fn interface_metrics_stale_provisional_output_cannot_replace_newer_persisted_projection() {
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        let stale = processor.process_update(&counter_update(2_000_000_000, "eth0", 200, 1));
+        let newer = processor.process_update(&counter_update(10_000_000_000, "eth0", 300, 1));
+        let persisted = merge_metric_output_json(None, &newer);
+        let merged = merge_metric_output_json(Some(&persisted), &stale);
+        let json: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            json["provisional_intervals"][InterfaceMetric::ReceiveOctets.id()]["end_event_time_ns"],
+            "10000000000"
+        );
+        assert_eq!(
+            json["metrics"][InterfaceMetric::ReceiveOctets.id()]["event_time_ns"],
+            "10000000000"
+        );
+    }
+
+    #[test]
+    fn interface_metrics_withdrawal_clears_only_affected_metric_and_provisional_interval() {
+        let mut processor = InterfaceMetricProcessor::default();
+        let path = "/interfaces/interface[name=eth0]/state/counters".to_string();
+        let update = base_update(
+            1_000_000_000,
+            path.clone(),
+            json!({"in-octets": "100", "out-octets": "200", "last-clear": "2026-12-01T00:00:00Z"}),
+            vec![
+                oc_counter_leaf("eth0", "in-octets"),
+                oc_counter_leaf("eth0", "out-octets"),
+                oc_counter_leaf("eth0", "last-clear"),
+            ],
+            1,
+        );
+        processor.process_update(&update);
+        let mut second = update.clone();
+        second.timestamp_ns = 2_000_000_000;
+        second.value =
+            json!({"in-octets": "150", "out-octets": "260", "last-clear": "2026-12-01T00:00:00Z"});
+        let accepted = processor.process_update(&second);
+        let persisted = merge_metric_output_json(None, &accepted);
+        let withdrawal = processor.process_update(&counter_delete(3_000_000_000, "eth0", 1));
+        let merged = merge_metric_output_json(Some(&persisted), &withdrawal);
+        let json: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            json["metrics"][InterfaceMetric::ReceiveOctets.id()]["lifecycle"],
+            "invalidated_not_current"
+        );
+        assert!(json["provisional_intervals"][InterfaceMetric::ReceiveOctets.id()].is_null());
+        assert_eq!(
+            json["metrics"][InterfaceMetric::TransmitOctets.id()]["lifecycle"],
+            "current"
+        );
+        assert_eq!(
+            json["metrics"][InterfaceMetric::TransmitOctets.id()]["value"],
+            "260"
+        );
+        assert_eq!(
+            json["provisional_intervals"][InterfaceMetric::TransmitOctets.id()]["end_event_time_ns"],
+            "2000000000"
+        );
+    }
+
+    #[test]
+    fn interface_metrics_speed_projection_is_returned_immediately_for_dependent_counters() {
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        processor.process_update(&counter_update(2_000_000_000, "eth0", 200, 1));
+
+        let speed = processor.process_update(&speed_update(500_000_000, "eth0", "SPEED_1GB", 1));
+        let affected = speed
+            .projections
+            .get(&InterfaceMetric::ReceiveOctets)
+            .expect("speed output must include dependent counter projection");
+        let provisional = affected
+            .provisional_interval
+            .as_ref()
+            .expect("provisional interval");
+        assert_eq!(provisional.speed_bps, Some(1_000_000_000));
+        assert_eq!(provisional.utilization_ratio, Some(0.0000008));
+        assert_eq!(
+            provisional.utilization_qualification.as_deref(),
+            Some("qualified_directional_utilization")
+        );
+
+        let unknown =
+            processor.process_update(&speed_update(2_500_000_000, "eth0", "SPEED_UNKNOWN", 1));
+        let affected = unknown
+            .projections
+            .get(&InterfaceMetric::ReceiveOctets)
+            .expect("speed unknown output must include dependent counter projection");
+        let provisional = affected
+            .provisional_interval
+            .as_ref()
+            .expect("provisional interval after speed unknown");
+        assert_eq!(provisional.speed_bps, None);
+        assert_eq!(provisional.utilization_ratio, None);
+        assert_ne!(
+            provisional.utilization_qualification.as_deref(),
+            Some("qualified")
+        );
+
+        let withdrawn = processor.process_update(&speed_delete(3_000_000_000, "eth0", 1));
+        let affected = withdrawn
+            .projections
+            .get(&InterfaceMetric::ReceiveOctets)
+            .expect("speed withdrawal output must include dependent counter projection");
+        let provisional = affected
+            .provisional_interval
+            .as_ref()
+            .expect("provisional interval after speed withdrawal");
+        assert_eq!(provisional.speed_bps, None);
+        assert_eq!(provisional.utilization_ratio, None);
+    }
+
+    #[test]
+    fn interface_metrics_speed_change_repeated_speed_and_lifecycle_contradiction_are_explicit() {
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        processor.process_update(&counter_update(2_000_000_000, "eth0", 200, 1));
+        processor.process_update(&speed_update(500_000_000, "eth0", "SPEED_1GB", 1));
+        let changed =
+            processor.process_update(&speed_update(1_500_000_000, "eth0", "SPEED_10GB", 1));
+        let affected = changed
+            .projections
+            .get(&InterfaceMetric::ReceiveOctets)
+            .expect("speed change affects dependent interval");
+        let interval = affected.provisional_interval.as_ref().expect("provisional");
+        assert_eq!(interval.utilization_ratio, None);
+        assert_eq!(
+            interval.utilization_qualification.as_deref(),
+            Some("operational_speed_changed_during_interval")
+        );
+
+        // Repeated equivalent speed evidence must not withdraw positive speed
+        // eligibility by itself.
+        let repeated =
+            processor.process_update(&speed_update(1_600_000_000, "eth0", "SPEED_10GB", 1));
+        let gauge = &repeated.projections[&InterfaceMetric::OperationalSpeed];
+        assert_ne!(
+            gauge.sample_disposition,
+            ProjectionDisposition::InvalidateCurrent
+        );
+
+        // Valid speed and lifecycle invalidation at one event-time position are
+        // contradictory evidence, never a silently selected positive speed.
+        let mut contradictory = InterfaceMetricProcessor::default();
+        contradictory.process_update(&speed_update(1_000_000_000, "eth0", "SPEED_1GB", 1));
+        let conflict = contradictory.process_update(&speed_delete(1_000_000_000, "eth0", 1));
+        let gauge = &conflict.projections[&InterfaceMetric::OperationalSpeed];
+        assert_eq!(gauge.last_outcome, "contradictory_same_timestamp_evidence");
+        assert_eq!(
+            gauge.sample_disposition,
+            ProjectionDisposition::InvalidateCurrent
+        );
+    }
+
+    #[test]
+    fn interface_metrics_scoped_or_stale_eviction_notice_cannot_erase_newer_persisted_evidence() {
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        let accepted = processor.process_update(&counter_update(4_000_000_000, "eth0", 200, 1));
+        let persisted = merge_metric_output_json(None, &accepted);
+        let make_notice = |scope: &str, event_time: u64, continuity: &str| SeriesEvictionNotice {
+            metric_id: InterfaceMetric::ReceiveOctets.id().to_string(),
+            interface_name: "eth0".to_string(),
+            target: "192.0.2.10:57400".to_string(),
+            canonical_subject: format!("{}\0device-a", scope),
+            scope: scope.to_string(),
+            device_identity: "device-a".to_string(),
+            continuity_domain: continuity.to_string(),
+            authority: Some(MetricAuthorityMetadata {
+                scope: scope.to_string(),
+                ..authority(1)
+            }),
+            evicted_through_event_time_ns: event_time,
+            eviction_generation: 1,
+            reason: "test eviction".to_string(),
+        };
+        let output_for = |notice| MetricProcessOutput {
+            interface_name: Some("eth0".to_string()),
+            projections: BTreeMap::new(),
+            issues: Vec::new(),
+            unsupported_subject: false,
+            compatibility_only: false,
+            eviction_notices: vec![notice],
+        };
+
+        // Scope collision: a same-interface eviction in another scope is not
+        // permission to erase scope-a evidence.
+        let sample = accepted.projections[&InterfaceMetric::ReceiveOctets]
+            .sample
+            .as_ref()
+            .expect("sample");
+        let foreign_scope = make_notice("scope-b", 5_000_000_000, &sample.continuity_domain);
+        let merged = merge_metric_output_json(Some(&persisted), &output_for(foreign_scope));
+        assert_eq!(
+            merged_metric(&merged, InterfaceMetric::ReceiveOctets)["value"],
+            "200"
+        );
+
+        // Same continuity but an eviction fence older than the current sample:
+        // delayed notice delivery must not erase newer evidence.
+        let stale = make_notice("scope-a", 2_000_000_000, &sample.continuity_domain);
+        let merged = merge_metric_output_json(Some(&persisted), &output_for(stale));
+        assert_eq!(
+            merged_metric(&merged, InterfaceMetric::ReceiveOctets)["value"],
+            "200"
+        );
+    }
+
+    #[test]
+    fn interface_metrics_late_withdrawal_cannot_rewrite_finalized_interval() {
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        processor.process_update(&counter_update(2_000_000_000, "eth0", 200, 1));
+        let finalized = processor.process_update(&counter_update(10_000_000_000, "eth0", 300, 1));
+        let finalized_id = finalized.projections[&InterfaceMetric::ReceiveOctets]
+            .interval
+            .as_ref()
+            .expect("finalized interval")
+            .interval_id
+            .clone();
+
+        // The withdrawal falls inside the finalized interval but arrives after
+        // finalization. It is explicit late evidence, not permission to rewrite
+        // immutable history.
+        let late = processor.process_update(&counter_delete(1_500_000_000, "eth0", 1));
+        let projection = &late.projections[&InterfaceMetric::ReceiveOctets];
+        assert_eq!(
+            projection.last_outcome,
+            "late_invalidation_beyond_finalization_horizon"
+        );
+        assert_eq!(
+            projection
+                .interval
+                .as_ref()
+                .expect("finalized interval retained")
+                .interval_id,
+            finalized_id
+        );
+        assert_ne!(
+            projection.interval_disposition,
+            ProjectionDisposition::InvalidateCurrent
+        );
+    }
+
+    #[test]
+    fn interface_metrics_event_time_invalidation_ordering_is_deterministic() {
+        // T1: counter=100, T3: counter=300, then delayed T2 withdrawal. The
+        // strictly post-withdrawal T3 sample remains a current baseline, but no
+        // rate may span the T2 discontinuity.
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        processor.process_update(&counter_update(3_000_000_000, "eth0", 300, 1));
+        let delayed = processor.process_update(&counter_delete(2_000_000_000, "eth0", 1));
+        let projection = &delayed.projections[&InterfaceMetric::ReceiveOctets];
+        assert_eq!(
+            projection.sample.as_ref().map(|sample| sample.value),
+            Some(300)
+        );
+        assert_eq!(projection.last_outcome, "current_metric_withdrawn");
+        assert!(projection.provisional_interval.is_none());
+        assert_eq!(
+            projection.interval_disposition,
+            ProjectionDisposition::InvalidateCurrent
+        );
+
+        // Independent ordering case: T1 counter, T2 withdrawal, delayed T1
+        // retransmission, then T3 post-withdrawal evidence. The retransmission
+        // must not resurrect continuity; T3 is only a fresh baseline.
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        processor.process_update(&counter_delete(2_000_000_000, "eth0", 1));
+        let retransmitted =
+            processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        let projection = &retransmitted.projections[&InterfaceMetric::ReceiveOctets];
+        assert_eq!(
+            projection.last_outcome,
+            "pre_invalidation_retransmission_rejected"
+        );
+        assert!(projection.sample.is_none());
+        assert!(projection.provisional_interval.is_none());
+
+        let post = processor.process_update(&counter_update(3_000_000_000, "eth0", 200, 1));
+        let projection = &post.projections[&InterfaceMetric::ReceiveOctets];
+        assert_eq!(projection.last_outcome, "initial_baseline");
+        assert_eq!(
+            projection.sample.as_ref().map(|sample| sample.value),
+            Some(200)
+        );
+        assert!(projection.provisional_interval.is_none());
+    }
+
+    #[test]
+    fn interface_metrics_self_eviction_is_coverage_loss_not_panic() {
+        let mut processor = InterfaceMetricProcessor::new(InterfaceMetricProcessorConfig {
+            max_series: 8,
+            max_retained_bytes: 64 * 1024,
+            ..InterfaceMetricProcessorConfig::default()
+        });
+        let mut update = counter_update(1_000_000_000, "eth0", 100, 1);
+        update.session_id = "x".repeat(128 * 1024);
+        let output = processor.process_update(&update);
+        let projection = &output.projections[&InterfaceMetric::ReceiveOctets];
+        assert_eq!(
+            projection.last_outcome,
+            "resource_bound_evicted_current_series"
+        );
+        assert!(projection.sample.is_none());
+        assert!(!output.eviction_notices.is_empty());
+        assert!(processor.counters.is_empty());
+    }
+
+    #[test]
+    fn interface_metrics_distinct_gauge_invalidation_evidence_is_bounded() {
+        let mut processor = InterfaceMetricProcessor::new(InterfaceMetricProcessorConfig {
+            max_samples_per_series: 2,
+            ..InterfaceMetricProcessorConfig::default()
+        });
+        processor.process_update(&speed_update(1_000_000_000, "eth0", "SPEED_1GB", 1));
+        for ts in 2..40 {
+            let update = if ts % 2 == 0 {
+                speed_delete(ts * 1_000_000_000, "eth0", 1)
+            } else {
+                speed_update(ts * 1_000_000_000, "eth0", "SPEED_UNKNOWN", 1)
+            };
+            processor.process_update(&update);
+        }
+        let key = InterfaceMetricProcessor::series_id_for_parts(
+            &authority(1).canonical_subject(),
+            "eth0",
+            InterfaceMetric::OperationalSpeed,
+        );
+        let gauge = processor.gauges.get(&key).expect("gauge state");
+        assert!(gauge.evidence.len() <= 2);
+        assert!(processor.retained_bytes_estimate() < 256 * 1024);
+    }
+
+    #[test]
+    fn interface_metrics_invalid_interval_bookkeeping_is_nonzero_and_bounded() {
+        let mut processor = InterfaceMetricProcessor::new(InterfaceMetricProcessorConfig {
+            max_invalid_interval_ids_per_series: 2,
+            ..InterfaceMetricProcessorConfig::default()
+        });
+        processor.process_update(&speed_update(500_000_000, "eth0", "SPEED_1GB", 1));
+        for index in 0..8u64 {
+            let base = 1_000_000_000 + index * 2_000_000_000;
+            processor.process_update(&counter_update(base as i64, "eth0", 1_000 - index, 1));
+            // Decrease with the same reset marker is not a positive reset; in
+            // a width-64 counter it is a possible wrap candidate but ineligible
+            // as a valid interval, producing explicit invalid bookkeeping.
+            processor.process_update(&counter_update(
+                (base + 1_000_000_000) as i64,
+                "eth0",
+                900 - index,
+                1,
+            ));
+        }
+        assert!(processor.invalid_interval_bookkeeping_entries() > 0);
+        assert!(processor.invalid_interval_bookkeeping_entries() <= 2);
     }
 }
