@@ -3508,6 +3508,7 @@ async fn apply_routing_events_to_graph(
                         path: "streaming/bmp/peer-up".to_string(),
                         value: serde_json::to_value(&bmp_ev).unwrap_or_default(),
 
+                        metric_authority: None,
                         critical_observation: None,
                     })
                     .await;
@@ -3583,6 +3584,7 @@ async fn apply_routing_events_to_graph(
                         path: "streaming/bmp/peer-down".to_string(),
                         value: serde_json::to_value(&bmp_ev).unwrap_or_default(),
 
+                        metric_authority: None,
                         critical_observation: None,
                     })
                     .await;

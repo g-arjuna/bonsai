@@ -376,6 +376,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
             path: format!("{}/summary", update.path),
             value: interface_summary_to_json(summary),
 
+            metric_authority: None,
             critical_observation: None,
         });
     }
@@ -424,6 +425,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
         path: update.path,
         value,
         critical_observation,
+        metric_authority: None,
     })
 }
 
@@ -2234,6 +2236,7 @@ mod tests {
             path: "interface[name=ethernet-1/1]/statistics".to_string(),
             value: json!({"in-packets": "42"}),
 
+            metric_authority: None,
             critical_observation: None,
         };
 
@@ -2275,6 +2278,7 @@ mod tests {
                     .to_string(),
                 value: json!(1_234_567_890_123_456_789_u64 + index),
 
+                metric_authority: None,
                 critical_observation: None,
             };
 
@@ -2329,6 +2333,7 @@ mod tests {
                     "out-packets": 55_000_i64 + index
                 }),
 
+                metric_authority: None,
                 critical_observation: None,
             };
             let proto = telemetry_to_ingest_update("collector-a", &update).unwrap();
@@ -2708,6 +2713,7 @@ mod tests {
             path: "interface[name=ethernet-1/1]".to_string(),
             value: json!({"oper-state": state}),
 
+            metric_authority: None,
             critical_observation: None,
         }
     }
@@ -2933,6 +2939,7 @@ mod tests {
                 path: "interface[name=ethernet-1/1]/statistics".to_string(),
                 value: json!({"in-packets": index}),
 
+                metric_authority: None,
                 critical_observation: None,
             },
         )

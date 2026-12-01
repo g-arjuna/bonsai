@@ -152,6 +152,7 @@ fn publish_event(bus: &Arc<InProcessBus>, target_map: &BgpLsTargetMap, event: Bg
         path: path.to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     });
 }

@@ -30,6 +30,7 @@ fn gnmi_bgp(target: &str, peer: &str, ni: &str, state: &str, peer_as: i64) -> Te
         path: format!("network-instance[name={ni}]/protocols/bgp/neighbor[peer-address={peer}]"),
         value: serde_json::json!({ "session-state": state, "peer-as": peer_as }),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -51,6 +52,7 @@ fn iface_update(target: &str) -> TelemetryUpdate {
         path: "interfaces/interface[name=eth0]/state/counters".to_string(),
         value: serde_json::json!({ "in-octets": 1, "out-octets": 1 }),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

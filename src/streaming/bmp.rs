@@ -263,6 +263,7 @@ fn publish_event(
         path: path.to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     });
 }

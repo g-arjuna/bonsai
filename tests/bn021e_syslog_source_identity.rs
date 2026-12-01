@@ -530,6 +530,7 @@ fn syslog_event_update(
         path: category_path.to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -590,6 +591,7 @@ fn syslog_fact_update(
         path: format!("signals/syslog_fact/{fact_type}"),
         value: fact,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

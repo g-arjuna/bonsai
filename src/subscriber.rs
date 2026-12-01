@@ -935,6 +935,7 @@ impl GnmiSubscriber {
                                         path,
                                         value: val,
 
+                                        metric_authority: None,
                                         critical_observation: None,
                                     };
                                     if let Some(ref d) = self.debouncer
@@ -1000,6 +1001,7 @@ impl GnmiSubscriber {
                                         path,
                                         value: serde_json::Value::Null,
 
+                                        metric_authority: None,
                                         critical_observation: None,
                                     };
                                     if let Some(ref d) = self.debouncer

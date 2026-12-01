@@ -423,6 +423,7 @@ fn flow_update(
         path: "streaming/sflow/flow".to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -459,6 +460,7 @@ fn counters_update(exporter_key: &str, exporter_ip: &str, if_index: i64) -> Tele
             "out_discards": 10,
         }),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

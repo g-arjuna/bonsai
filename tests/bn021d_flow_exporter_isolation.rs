@@ -1426,6 +1426,7 @@ fn flow_update(
         path: "streaming/netflow/flow".to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

@@ -1767,6 +1767,12 @@ pub struct TypedInterfaceMetricsConfig {
     pub max_baseline_age_ns: u64,
     #[serde(default = "default_metric_speed_max_age_ns")]
     pub speed_max_age_ns: u64,
+    #[serde(default = "default_metric_max_duplicate_ids_per_series")]
+    pub max_duplicate_ids_per_series: usize,
+    #[serde(default = "default_metric_max_invalid_interval_ids_per_series")]
+    pub max_invalid_interval_ids_per_series: usize,
+    #[serde(default = "default_metric_max_retained_bytes")]
+    pub max_retained_bytes: usize,
 }
 
 impl Default for TypedInterfaceMetricsConfig {
@@ -1779,6 +1785,10 @@ impl Default for TypedInterfaceMetricsConfig {
             max_interval_ns: default_metric_max_interval_ns(),
             max_baseline_age_ns: default_metric_max_baseline_age_ns(),
             speed_max_age_ns: default_metric_speed_max_age_ns(),
+            max_duplicate_ids_per_series: default_metric_max_duplicate_ids_per_series(),
+            max_invalid_interval_ids_per_series: default_metric_max_invalid_interval_ids_per_series(
+            ),
+            max_retained_bytes: default_metric_max_retained_bytes(),
         }
     }
 }
@@ -1803,6 +1813,15 @@ fn default_metric_max_baseline_age_ns() -> u64 {
 }
 fn default_metric_speed_max_age_ns() -> u64 {
     86_400_000_000_000
+}
+fn default_metric_max_duplicate_ids_per_series() -> usize {
+    64
+}
+fn default_metric_max_invalid_interval_ids_per_series() -> usize {
+    128
+}
+fn default_metric_max_retained_bytes() -> usize {
+    32 * 1024 * 1024
 }
 
 #[derive(Deserialize, Default)]

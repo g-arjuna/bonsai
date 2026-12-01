@@ -356,6 +356,7 @@ fn otlp_span_update(source_key: &str, service: &str, peer: &str, extra: Value) -
         path: "streaming/otlp/span".to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -407,6 +408,7 @@ fn otlp_metric_update(
         path: "streaming/otlp/metrics".to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

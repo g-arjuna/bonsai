@@ -482,6 +482,7 @@ impl<S: BonsaiStore> BonsaiService<S> {
             timestamp_ns: wire.timestamp_ns,
             path: wire.path.clone(),
             value: serde_json::Value::Null,
+            metric_authority: None,
             critical_observation: Some(crate::telemetry::CriticalObservationMetadata {
                 observation_id: wire.observation_id.clone(),
                 observation_class: wire.observation_class.clone(),
@@ -889,6 +890,93 @@ impl<S: BonsaiStore> BonsaiService<S> {
     /// metadata; provisional classes require a `*src/` source key
     /// namespaced to the authenticated collector. Path prefixes never
     /// establish authority. Dev-compat plaintext keeps legacy behavior.
+    /// Attach lightweight typed-metric authority after the authenticated
+    /// ingest boundary. This reuses the same registry assignment, canonical
+    /// external identity, collector binding scope and subscription-session
+    /// execution rank as critical operational evidence, but intentionally does
+    /// not create a durable metric receipt or route numeric telemetry through
+    /// the critical journal. Evidence that cannot be qualified remains
+    /// compatibility/provisional input rather than authoritative typed state.
+    async fn qualify_metric_authority(
+        &self,
+        grant: Option<&CollectorGrant>,
+        telemetry: &mut crate::telemetry::TelemetryUpdate,
+    ) -> Result<(), Status> {
+        let Some(grant) = grant else {
+            return Ok(());
+        };
+        if telemetry.source_protocol != "gnmi"
+            || telemetry.plan_id.is_empty()
+            || telemetry.session_id.is_empty()
+            || telemetry.metric_authority.is_some()
+        {
+            return Ok(());
+        }
+        let extraction = crate::interface_metrics::extract_interface_metrics(telemetry);
+        if extraction.compatibility_only
+            || extraction.unsupported_subject
+            || extraction.interface_name.is_none()
+            || (extraction.samples.is_empty()
+                && extraction.invalidations.is_empty()
+                && extraction.issues.is_empty())
+        {
+            return Ok(());
+        }
+        let target = self
+            .registry
+            .find_by_canonical_address(&telemetry.target)
+            .map_err(|e| {
+                tracing::error!(%e, "metric authority registry lookup failed");
+                Status::internal("device registry error")
+            })?;
+        let Some(target) = target else {
+            return Ok(());
+        };
+        if !target.enabled || target.collector_id.as_deref() != Some(grant.collector_id()) {
+            return Ok(());
+        }
+        let Some(device_identity) = target.external_id.as_deref().filter(|id| !id.is_empty())
+        else {
+            return Ok(());
+        };
+
+        let mut verified_execution = self.session_registry.verified_session_execution(
+            &telemetry.target,
+            &telemetry.plan_id,
+            &telemetry.session_id,
+            grant.collector_id(),
+        );
+        if verified_execution.is_none() {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while verified_execution.is_none() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                verified_execution = self.session_registry.verified_session_execution(
+                    &telemetry.target,
+                    &telemetry.plan_id,
+                    &telemetry.session_id,
+                    grant.collector_id(),
+                );
+            }
+        }
+        let Some((rank, open_head_execution)) = verified_execution else {
+            return Ok(());
+        };
+        if !open_head_execution {
+            return Ok(());
+        }
+        telemetry.metric_authority = Some(crate::telemetry::MetricAuthorityMetadata {
+            device_identity: device_identity.to_string(),
+            scope: grant.scope().to_string(),
+            collector_id: grant.collector_id().to_string(),
+            authority_epoch: rank.epoch,
+            authority_instance: rank.instance,
+            collector_session_generation: rank.session_gen,
+            execution_generation: rank.exec_gen,
+            authority_suppressed: false,
+        });
+        Ok(())
+    }
+
     fn authorize_observation(
         &self,
         grant: Option<&CollectorGrant>,
@@ -2759,6 +2847,8 @@ impl<S: BonsaiStore + 'static> BonsaiGraph for BonsaiService<S> {
                 .as_ref()
                 .map(|g| g.collector_id().to_string())
                 .unwrap_or_default();
+            self.qualify_metric_authority(grant.as_ref(), &mut telemetry)
+                .await?;
 
             let mut duplicate_critical_republish = false;
             let mut skip_completed_duplicate_publication = false;

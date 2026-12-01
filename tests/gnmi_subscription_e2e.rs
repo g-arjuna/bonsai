@@ -6,7 +6,7 @@
 //! subscription status. Contract verification only; no vendor claim.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bonsai::api::pb::bonsai_graph_client::BonsaiGraphClient;
@@ -195,7 +195,7 @@ async fn start_mock() -> (
     (addr, streams, requests, subscribe_calls, sd, handle)
 }
 
-fn leaf_path(name: &str) -> Path {
+fn counter_leaf_path(name: &str, leaf: &str) -> Path {
     Path {
         origin: "openconfig".to_string(),
         elem: vec![
@@ -218,7 +218,69 @@ fn leaf_path(name: &str) -> Path {
                 key: Default::default(),
             },
             bonsai::proto::gnmi::PathElem {
-                name: "in-octets".to_string(),
+                name: leaf.to_string(),
+                key: Default::default(),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn leaf_path(name: &str) -> Path {
+    counter_leaf_path(name, "in-octets")
+}
+
+fn speed_path(name: &str) -> Path {
+    Path {
+        origin: "openconfig".to_string(),
+        elem: vec![
+            bonsai::proto::gnmi::PathElem {
+                name: "interfaces".to_string(),
+                key: Default::default(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "interface".to_string(),
+                key: [("name".to_string(), name.to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "ethernet".to_string(),
+                key: Default::default(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "state".to_string(),
+                key: Default::default(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "negotiated-port-speed".to_string(),
+                key: Default::default(),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn oper_status_path(name: &str) -> Path {
+    Path {
+        origin: "openconfig".to_string(),
+        elem: vec![
+            bonsai::proto::gnmi::PathElem {
+                name: "interfaces".to_string(),
+                key: Default::default(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "interface".to_string(),
+                key: [("name".to_string(), name.to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "state".to_string(),
+                key: Default::default(),
+            },
+            bonsai::proto::gnmi::PathElem {
+                name: "oper-status".to_string(),
                 key: Default::default(),
             },
         ],
@@ -227,12 +289,16 @@ fn leaf_path(name: &str) -> Path {
 }
 
 fn update_notification(path: &Path, val: i64) -> SubscribeResponse {
+    update_notification_at(path, val, 1_000)
+}
+
+fn update_notification_at(path: &Path, val: i64, timestamp_ns: i64) -> SubscribeResponse {
     let mut tv = bonsai::proto::gnmi::TypedValue::default();
     tv.value = Some(typed_value::Value::IntVal(val));
     SubscribeResponse {
         response: Some(subscribe_response::Response::Update(
             bonsai::proto::gnmi::Notification {
-                timestamp: 1_000,
+                timestamp: timestamp_ns,
                 prefix: None,
                 update: vec![bonsai::proto::gnmi::Update {
                     path: Some(path.clone()),
@@ -240,6 +306,63 @@ fn update_notification(path: &Path, val: i64) -> SubscribeResponse {
                     ..Default::default()
                 }],
                 delete: vec![],
+                atomic: false,
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+fn update_uint_notification_at(path: &Path, val: u64, timestamp_ns: i64) -> SubscribeResponse {
+    let mut tv = bonsai::proto::gnmi::TypedValue::default();
+    tv.value = Some(typed_value::Value::UintVal(val));
+    SubscribeResponse {
+        response: Some(subscribe_response::Response::Update(
+            bonsai::proto::gnmi::Notification {
+                timestamp: timestamp_ns,
+                prefix: None,
+                update: vec![bonsai::proto::gnmi::Update {
+                    path: Some(path.clone()),
+                    val: Some(tv),
+                    ..Default::default()
+                }],
+                delete: vec![],
+                atomic: false,
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+fn update_string_notification_at(path: &Path, val: &str, timestamp_ns: i64) -> SubscribeResponse {
+    let mut tv = bonsai::proto::gnmi::TypedValue::default();
+    tv.value = Some(typed_value::Value::StringVal(val.to_string()));
+    SubscribeResponse {
+        response: Some(subscribe_response::Response::Update(
+            bonsai::proto::gnmi::Notification {
+                timestamp: timestamp_ns,
+                prefix: None,
+                update: vec![bonsai::proto::gnmi::Update {
+                    path: Some(path.clone()),
+                    val: Some(tv),
+                    ..Default::default()
+                }],
+                delete: vec![],
+                atomic: false,
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+fn delete_notification_at(path: &Path, timestamp_ns: i64) -> SubscribeResponse {
+    SubscribeResponse {
+        response: Some(subscribe_response::Response::Update(
+            bonsai::proto::gnmi::Notification {
+                timestamp: timestamp_ns,
+                prefix: None,
+                update: vec![],
+                delete: vec![path.clone()],
                 atomic: false,
             },
         )),
@@ -389,14 +512,6 @@ async fn start_lab(pki: &Pki, device: TargetConfig) -> Lab {
         CredentialVault::open(dir.path().join("vault"), "BONSAI_E2E_VAULT_PASSPHRASE").unwrap(),
     );
     let bus = InProcessBus::new(1024);
-    let mut graph_rx = bus.subscribe();
-    let graph_for_writer = Arc::clone(&graph);
-    let graph_writer = tokio::spawn(async move {
-        while let Ok(update) = graph_rx.recv().await {
-            let u = Arc::unwrap_or_clone(update);
-            let _ = BonsaiStore::write(graph_for_writer.as_ref(), u).await;
-        }
-    });
     let sessions = Arc::new(SubscriptionSessionRegistry::new());
     let manager = Arc::new(
         CollectorManager::new(Arc::clone(&registry), Arc::clone(&credentials), vec![])
@@ -404,6 +519,41 @@ async fn start_lab(pki: &Pki, device: TargetConfig) -> Lab {
             // collector disconnect retire session authority core-side.
             .with_session_registry(Arc::clone(&sessions)),
     );
+    let critical_registry_slot = Arc::new(std::sync::Mutex::new(Some(Arc::clone(&registry))));
+    let critical_manager_slot = Arc::new(std::sync::Mutex::new(Some(Arc::clone(&manager))));
+    let coordinator = Arc::new(bonsai::write_coordinator::WriteCoordinator::new(
+        Arc::clone(&graph),
+        bonsai::write_coordinator::WriteCoordinatorConfig {
+            critical_authority_registry: Some(critical_registry_slot),
+            critical_authority_manager: Some(critical_manager_slot),
+            critical_session_registry: Some(Arc::clone(&sessions)),
+            ..Default::default()
+        },
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    ));
+    let mut graph_rx = bus.subscribe();
+    let graph_writer = tokio::spawn(async move {
+        while let Ok(update) = graph_rx.recv().await {
+            let u = Arc::unwrap_or_clone(update);
+            let critical = u.critical_observation.as_ref().is_some_and(|metadata| {
+                metadata.observation_class == bonsai::observation::CLASS_INTERFACE_OPER_STATE
+                    && !metadata.observation_id.is_empty()
+            });
+            if critical {
+                let (reply_to, _reply) = tokio::sync::oneshot::channel();
+                let _ = coordinator
+                    .submit(bonsai::write_coordinator::WriteRequest::CriticalTelemetry {
+                        update: u,
+                        reply_to,
+                    })
+                    .await;
+            } else {
+                let _ = coordinator
+                    .submit(bonsai::write_coordinator::WriteRequest::Telemetry(u))
+                    .await;
+            }
+        }
+    });
     let sidecars = Arc::new(SidecarRegistry::new(vec![]));
 
     // Seed the verifier plan exactly as server_startup does for core
@@ -559,6 +709,16 @@ fn device_target(address: &str) -> TargetConfig {
                 rationale: String::new(),
                 optional: false,
             },
+            SelectedSubscriptionPath {
+                path: "interfaces/interface[name=Ethernet1/1]/ethernet/state/negotiated-port-speed"
+                    .to_string(),
+                origin: "openconfig".to_string(),
+                provenance: String::new(),
+                mode: "SAMPLE".to_string(),
+                sample_interval_ns: 10_000_000_000,
+                rationale: String::new(),
+                optional: false,
+            },
             // Path B: a second expectation that must stay unobserved —
             // no matching notification is ever injected for it.
             SelectedSubscriptionPath {
@@ -583,7 +743,7 @@ fn device_target(address: &str) -> TargetConfig {
                 optional: false,
             },
         ],
-        external_id: None,
+        external_id: Some("test:device:e2e-dut".to_string()),
         inventory_only: false,
         inventory_platform: None,
         inventory_status: None,
@@ -658,6 +818,49 @@ async fn query_subscription_statuses(
             out.push((get(0), get(1), get(2), get(3), get(4)));
         }
         out
+    })
+    .await
+    .unwrap()
+}
+
+async fn query_typed_interface_metrics(
+    graph: &GraphStore,
+    id: String,
+) -> Option<serde_json::Value> {
+    use lbug::Connection;
+    let db = graph.db();
+    tokio::task::spawn_blocking(move || {
+        let conn = Connection::new(&db).unwrap();
+        let rows = conn
+            .query(&format!(
+                "MATCH (i:Interface {{id: '{id}'}}) RETURN i.typed_interface_metrics_json"
+            ))
+            .unwrap()
+            .collect::<Vec<_>>();
+        rows.first().and_then(|row| match &row[0] {
+            lbug::Value::String(raw) => serde_json::from_str(raw).ok(),
+            _ => None,
+        })
+    })
+    .await
+    .unwrap()
+}
+
+async fn query_interface_oper_status(graph: &GraphStore, id: String) -> Option<String> {
+    use lbug::Connection;
+    let db = graph.db();
+    tokio::task::spawn_blocking(move || {
+        let conn = Connection::new(&db).unwrap();
+        let rows = conn
+            .query(&format!(
+                "MATCH (i:Interface {{id: '{id}'}}) RETURN i.oper_status"
+            ))
+            .unwrap()
+            .collect::<Vec<_>>();
+        rows.first().and_then(|row| match &row[0] {
+            lbug::Value::String(value) => Some(value.clone()),
+            _ => None,
+        })
     })
     .await
     .unwrap()
@@ -755,11 +958,13 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
                         Err(_) => continue,
                     };
                     let mut c = client.clone();
-                    tokio::spawn(async move {
-                        let _ = c
-                            .telemetry_ingest(Request::new(tokio_stream::iter(vec![proto])))
-                            .await;
-                    });
+                    // Preserve collector bus order through the wire path. The
+                    // production forwarder acknowledges ordered batches; concurrent
+                    // one-shot RPCs would make lifecycle/withdrawal ordering an
+                    // artifact of network scheduling rather than implementation behavior.
+                    let _ = c
+                        .telemetry_ingest(Request::new(tokio_stream::iter(vec![proto])))
+                        .await;
                 }
             }
         }
@@ -773,6 +978,10 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         assignment_generation: assigned_gen,
         collector_session_generation: collector_session_gen,
     };
+    // One monotonic execution sequence is shared by the original and
+    // replacement subscriber, matching production subscriber replacement.
+    let execution_seq = Arc::new(AtomicU64::new(0));
+    let replacement_lifecycle = lifecycle.clone();
     let subscriber = GnmiSubscriber::new(
         device_addr.clone(),
         None,
@@ -788,7 +997,7 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         device.selected_paths.clone(),
         AcquisitionMode::Explicit,
         Some(lifecycle),
-        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        execution_seq.clone(),
     );
     let (ssd, mut ssrx) = watch::channel(false);
     let sub_handle = tokio::spawn(async move { subscriber.subscribe_telemetry(&mut ssrx).await });
@@ -834,8 +1043,8 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         };
         assert_eq!(
             list.subscription.len(),
-            3,
-            "expected 3 Subscription entries"
+            4,
+            "expected 4 Subscription entries"
         );
         assert_eq!(
             list.mode,
@@ -858,9 +1067,12 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         tx.send(Ok(update_notification(&leaf_path("Ethernet9/9"), 7)))
             .await
             .unwrap();
-        tx.send(Ok(update_notification(&leaf_path("Ethernet1/1"), 42)))
-            .await
-            .unwrap();
+        tx.send(Ok(update_notification(
+            &counter_leaf_path("Ethernet1/1", "in-packets"),
+            42,
+        )))
+        .await
+        .unwrap();
         tx.send(Ok(sync_notification())).await.unwrap();
     }
 
@@ -925,13 +1137,261 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         "path C must never be observed without matching evidence: {last_rows:?}"
     );
 
-    fsd.send(true).unwrap();
-    isd.send(true).unwrap();
-    ssd.send(true).unwrap();
-    gsd.send(true).unwrap();
+    // OI-3 production vertical slice inside this existing harness: real mock
+    // gNMI notification -> subscriber -> collector bus -> authenticated core
+    // ingest -> registry/session-qualified metric authority -> graph typed
+    // metric evidence. Values use the upper u64 range intentionally: exact
+    // typed evidence must not pass through lossy INT64 compatibility.
+    let speed = speed_path("Ethernet1/1");
+    let rx_leaf = counter_leaf_path("Ethernet1/1", "in-octets");
+    let tx_leaf = counter_leaf_path("Ethernet1/1", "out-octets");
+    {
+        let guard = streams.lock().await;
+        let tx = guard.last().expect("subscribe stream").clone();
+        tx.send(Ok(update_string_notification_at(
+            &speed,
+            "SPEED_1GB",
+            500_000_000,
+        )))
+        .await
+        .unwrap();
+        let rx_start = u64::MAX - 1_250_000_000;
+        let tx_start = u64::MAX - 625_000_000;
+        for (path, value, at) in [
+            (&rx_leaf, rx_start, 1_000_000_000),
+            (&tx_leaf, tx_start, 1_000_000_000),
+            (&rx_leaf, u64::MAX, 11_000_000_000),
+            (&tx_leaf, u64::MAX, 11_000_000_000),
+            // A third observation finalizes the 1s→11s interval without
+            // changing the counter endpoints.
+            (&rx_leaf, u64::MAX, 21_000_000_000),
+            (&tx_leaf, u64::MAX, 21_000_000_000),
+            // Late exact duplicate evidence must not mutate the finalized interval.
+            (&rx_leaf, u64::MAX, 11_000_000_000),
+        ] {
+            tx.send(Ok(update_uint_notification_at(path, value, at)))
+                .await
+                .unwrap();
+        }
+        // Critical interface operational-state evidence continues through the
+        // same authenticated path while numeric metrics are processed.
+        tx.send(Ok(update_string_notification_at(
+            &oper_status_path("Ethernet1/2"),
+            "up",
+            21_500_000_000,
+        )))
+        .await
+        .unwrap();
+    }
+    let interface_id = format!("{}:Ethernet1/1", bonsai::registry::strip_port(&device_addr));
+    let mut typed_state = None;
+    for _ in 0..100 {
+        typed_state = query_typed_interface_metrics(&lab.graph, interface_id.clone()).await;
+        if typed_state.as_ref().is_some_and(|state| {
+            state["intervals"]["interface.receive_octets.v1"]["rate"].as_f64()
+                == Some(1_000_000_000.0)
+                && state["intervals"]["interface.receive_octets.v1"]["utilization_ratio"].as_f64()
+                    == Some(1.0)
+        }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let typed_state = typed_state.expect("typed interface metric evidence present");
+    let sample = &typed_state["metrics"]["interface.receive_octets.v1"];
+    assert_eq!(sample["value"], u64::MAX.to_string());
+    assert_eq!(sample["width"], 64);
+    assert_eq!(
+        sample["authority"]["canonical_subject"],
+        "dc-e2e\0test:device:e2e-dut"
+    );
+    assert_eq!(
+        sample["authority"]["class"],
+        "verified_core_acquisition_execution"
+    );
+    let rx = &typed_state["intervals"]["interface.receive_octets.v1"];
+    assert_eq!(rx["start_event_time_ns"], "1000000000");
+    assert_eq!(rx["end_event_time_ns"], "11000000000");
+    assert_eq!(rx["start_value"], (u64::MAX - 1_250_000_000).to_string());
+    assert_eq!(rx["end_value"], u64::MAX.to_string());
+    assert_eq!(rx["delta"], 1_250_000_000_u64.to_string());
+    assert_eq!(rx["rate"], 1_000_000_000.0);
+    assert_eq!(rx["speed_bps"], 1_000_000_000_u64.to_string());
+    assert_eq!(rx["utilization_ratio"], 1.0);
+    let tx_interval = &typed_state["intervals"]["interface.transmit_octets.v1"];
+    assert_eq!(tx_interval["delta"], 625_000_000_u64.to_string());
+    assert_eq!(tx_interval["rate"], 500_000_000.0);
+    assert_eq!(tx_interval["utilization_ratio"], 0.5);
+
+    // Explicit leaf withdrawal is lifecycle evidence, not partial omission:
+    // receive-octets current sample/interval are invalidated while unrelated
+    // transmit-octets evidence remains present.
+    {
+        let guard = streams.lock().await;
+        let tx = guard.last().expect("subscribe stream").clone();
+        tx.send(Ok(delete_notification_at(&rx_leaf, 22_000_000_000)))
+            .await
+            .unwrap();
+    }
+    let mut withdrawn_state = None;
+    for _ in 0..100 {
+        withdrawn_state = query_typed_interface_metrics(&lab.graph, interface_id.clone()).await;
+        if withdrawn_state.as_ref().is_some_and(|state| {
+            state["metrics"]["interface.receive_octets.v1"]["lifecycle"]
+                == "invalidated_not_current"
+        }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let withdrawn_state = withdrawn_state.expect("typed state after withdrawal");
+    assert_eq!(
+        withdrawn_state["metrics"]["interface.receive_octets.v1"]["lifecycle"],
+        "invalidated_not_current"
+    );
+    assert_eq!(
+        withdrawn_state["intervals"]["interface.receive_octets.v1"]["lifecycle"],
+        "invalidated_not_current"
+    );
+    assert_eq!(
+        withdrawn_state["metrics"]["interface.transmit_octets.v1"]["value"],
+        u64::MAX.to_string()
+    );
+
+    // The critical operational-state observation sent on the same vertical
+    // slice is projected with exact interface identity; numeric metric work
+    // must not weaken the OI-1/OI-2 critical path.
+    let oper_id = format!("{}:Ethernet1/2", bonsai::registry::strip_port(&device_addr));
+    let mut oper_status = None;
+    for _ in 0..100 {
+        oper_status = query_interface_oper_status(&lab.graph, oper_id.clone()).await;
+        if oper_status.as_deref() == Some("up") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(oper_status.as_deref(), Some("up"));
+
+    // Authenticated session replacement is a continuity break even when the
+    // replacement evidence has a lower device timestamp or numerically lower
+    // counter position. Stop the first real subscriber, start the replacement
+    // with the same monotonic execution sequence used by production
+    // replacement, and require a fresh baseline inside the new execution.
+    let first_session = lab
+        .sessions
+        .current_session(&device_addr)
+        .expect("first verified session")
+        .1;
+    let _ = ssd.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), sub_handle).await;
+    let calls_before_replacement = subscribe_calls.load(Ordering::SeqCst);
+    let replacement_subscriber = GnmiSubscriber::new(
+        device_addr.clone(),
+        None,
+        None,
+        None,
+        Some("e2e-dut".to_string()),
+        None,
+        Some("dc-e2e".to_string()),
+        bonsai::gnmi_security::ConnSecurity::plaintext(true),
+        Arc::clone(&collector_bus),
+        None,
+        None,
+        device.selected_paths.clone(),
+        AcquisitionMode::Explicit,
+        Some(replacement_lifecycle),
+        execution_seq.clone(),
+    );
+    let (replacement_ssd, mut replacement_ssrx) = watch::channel(false);
+    let replacement_handle = tokio::spawn(async move {
+        replacement_subscriber
+            .subscribe_telemetry(&mut replacement_ssrx)
+            .await
+    });
+    assert!(
+        wait_for(
+            || subscribe_calls.load(Ordering::SeqCst) > calls_before_replacement,
+            Duration::from_secs(10),
+            "replacement subscribe rpc"
+        )
+        .await,
+        "replacement subscriber never reached the mock device"
+    );
+    {
+        let guard = streams.lock().await;
+        let tx = guard.last().expect("replacement subscribe stream").clone();
+        tx.send(Ok(sync_notification())).await.unwrap();
+    }
+    assert!(
+        wait_for(
+            || {
+                lab.sessions
+                    .current_session(&device_addr)
+                    .is_some_and(|(_, session)| session != first_session)
+            },
+            Duration::from_secs(10),
+            "replacement session registration"
+        )
+        .await,
+        "replacement session never became authoritative"
+    );
+    {
+        let guard = streams.lock().await;
+        let tx = guard.last().expect("replacement subscribe stream").clone();
+        let replacement_start = u64::MAX - 312_500_000;
+        tx.send(Ok(update_string_notification_at(
+            &speed,
+            "SPEED_1GB",
+            29_000_000_000,
+        )))
+        .await
+        .unwrap();
+        for (value, at) in [
+            (replacement_start, 30_000_000_000),
+            (u64::MAX, 35_000_000_000),
+            // A following unchanged observation finalizes the 30s→35s interval.
+            (u64::MAX, 45_000_000_000),
+        ] {
+            tx.send(Ok(update_uint_notification_at(&rx_leaf, value, at)))
+                .await
+                .unwrap();
+        }
+    }
+    let mut replacement_state = None;
+    for _ in 0..100 {
+        replacement_state = query_typed_interface_metrics(&lab.graph, interface_id.clone()).await;
+        if replacement_state.as_ref().is_some_and(|state| {
+            state["intervals"]["interface.receive_octets.v1"]["end_event_time_ns"] == "35000000000"
+        }) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let replacement_state = replacement_state.expect("replacement typed state");
+    let replacement_rx = &replacement_state["intervals"]["interface.receive_octets.v1"];
+    assert_eq!(
+        replacement_rx["start_event_time_ns"], "30000000000",
+        "state={}",
+        replacement_state
+    );
+    assert_eq!(replacement_rx["end_event_time_ns"], "35000000000");
+    assert_eq!(replacement_rx["delta"], 312_500_000_u64.to_string());
+    assert_eq!(replacement_rx["rate"], 500_000_000.0);
+    assert_eq!(replacement_rx["utilization_ratio"], 0.5);
+    assert_eq!(
+        replacement_state["metrics"]["interface.receive_octets.v1"]["authority"]["execution_generation"],
+        "2"
+    );
+
+    let _ = replacement_ssd.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), replacement_handle).await;
+
+    let _ = fsd.send(true);
+    let _ = isd.send(true);
+    let _ = ssd.send(true);
+    let _ = gsd.send(true);
     let _ = lifecycle_fwd.await;
     let _ = ingest_fwd.await;
-    let _ = sub_handle.await;
     let _ = ghandle.await;
     let _ = collector_client;
 }
@@ -1053,6 +1513,7 @@ async fn foreign_collector_observations_never_satisfy_coverage() {
                     is_delete: false,
                     collector_id: String::new(),
 
+                    metric_authority: None,
                     critical_observation: None,
                 };
                 let proto =

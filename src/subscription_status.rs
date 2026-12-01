@@ -176,6 +176,7 @@ impl PendingObservation {
                 gnmi_path: self.gnmi_path,
                 is_delete: self.is_delete,
 
+                metric_authority: None,
                 critical_observation: None,
             }),
             received_at,
@@ -1656,6 +1657,7 @@ mod tests {
             path: path.to_string(),
             value: json!({}),
 
+            metric_authority: None,
             critical_observation: None,
         }
     }
@@ -1862,6 +1864,7 @@ mod tests {
                 }
             }),
 
+            metric_authority: None,
             critical_observation: None,
         };
         update.gnmi_path = crate::gnmi_path::parse_path("", "network-instances")
@@ -1904,6 +1907,7 @@ mod tests {
             path: "interfaces".to_string(),
             value: json!({}),
 
+            metric_authority: None,
             critical_observation: None,
         }
     }

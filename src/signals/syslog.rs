@@ -806,6 +806,7 @@ async fn handle_frame(
             &identity_json,
         ),
 
+        metric_authority: None,
         critical_observation: None,
     });
 
@@ -830,6 +831,7 @@ async fn handle_frame(
                 &identity_json,
             ),
 
+            metric_authority: None,
             critical_observation: None,
         });
     }

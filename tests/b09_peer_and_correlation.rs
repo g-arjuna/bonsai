@@ -64,6 +64,7 @@ async fn b09_bmp_peer_state_transition_emits_state_change_event() {
             path: "streaming/bmp/peer-up".to_string(),
             value: serde_json::to_value(&up_event).unwrap(),
 
+            metric_authority: None,
             critical_observation: None,
         })
         .await
@@ -87,6 +88,7 @@ async fn b09_bmp_peer_state_transition_emits_state_change_event() {
             path: "streaming/bmp/peer-down".to_string(),
             value: serde_json::to_value(&down_event).unwrap(),
 
+            metric_authority: None,
             critical_observation: None,
         })
         .await
@@ -110,6 +112,7 @@ async fn b09_bmp_peer_state_transition_emits_state_change_event() {
             path: "streaming/bmp/peer-down".to_string(),
             value: serde_json::to_value(&down_event).unwrap(),
 
+            metric_authority: None,
             critical_observation: None,
         })
         .await
@@ -134,6 +137,7 @@ async fn b09_bmp_peer_state_transition_emits_state_change_event() {
             path: "streaming/bmp/peer-down".to_string(),
             value: serde_json::to_value(&vrf200_down).unwrap(),
 
+            metric_authority: None,
             critical_observation: None,
         })
         .await

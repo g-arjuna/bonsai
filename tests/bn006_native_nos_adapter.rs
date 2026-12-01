@@ -570,6 +570,7 @@ async fn bn006_graph_bmp_rows_feed_bounded_native_reconciliation() {
             path: "streaming/bmp/peer-up".into(),
             value: serde_json::to_value(&event).unwrap(),
 
+            metric_authority: None,
             critical_observation: None,
         })
         .await

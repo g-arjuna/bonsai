@@ -1497,6 +1497,7 @@ async fn schema_bound_activation_to_revocation_e2e() {
         is_delete: false,
         collector_id: String::new(),
 
+        metric_authority: None,
         critical_observation: None,
     };
     let mut c = fx.collector_client.clone();
