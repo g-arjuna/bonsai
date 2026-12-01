@@ -1,0 +1,40 @@
+=== critical ===
+
+running 6 tests
+test critical_interface_receipt_denies_unassigned_or_noncanonical_targets ... ok
+test critical_interface_receipt_is_durable_idempotent_and_conflict_safe ... ok
+test critical_receipt_replay_does_not_reacquire_revoked_assignment_authority ... ok
+test initial_critical_down_before_synchronization_is_current_baseline_then_real_transition ... ok
+test initial_critical_up_before_synchronization_is_current_baseline ... ok
+test lifecycle_record_arriving_after_first_critical_telemetry_still_admits_open_execution ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 36 filtered out; finished in 15.33s
+
+=== duplicate_retry ===
+
+running 1 test
+test duplicate_retry_preserves_original_authority_and_completed_receipt_is_not_republished ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 2.62s
+
+=== obsolete_replaced_session ===
+
+running 1 test
+test obsolete_replaced_session_telemetry_is_historical_and_never_current_on_empty_graph ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 2.55s
+
+=== digest_contradictory ===
+
+running 1 test
+test digest_contradictory_replay_record_is_permanent_and_does_not_block_valid_evidence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 2.81s
+
+=== corrupt_replay ===
+
+running 1 test
+test corrupt_replay_record_is_permanent_and_does_not_block_independent_evidence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 3.13s
+

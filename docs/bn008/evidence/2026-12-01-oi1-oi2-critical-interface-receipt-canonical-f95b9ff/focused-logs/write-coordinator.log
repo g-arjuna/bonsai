@@ -1,0 +1,10 @@
+
+running 5 tests
+test write_coordinator::tests::authority_withdrawal_between_queue_and_dequeue_is_deterministically_suppressed ... ok
+test write_coordinator::tests::critical_projection_revalidates_full_execution_authority_before_graph_write ... ok
+test write_coordinator::tests::recovery_replay_requalifies_current_assignment_without_original_open_session ... ok
+test write_coordinator::tests::scoped_identity_collision_returns_authority_suppressed_without_merging_state ... ok
+test write_coordinator::tests::stale_receipt_completes_historical_without_current_state_write_or_active_session ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1089 filtered out; finished in 9.85s
+

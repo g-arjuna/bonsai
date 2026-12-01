@@ -1,0 +1,20 @@
+date=2026-12-01T11:52:54+05:30
+frozen_sha=f95b9ffb8283e92fcef3834eb1c9e2abc8f3af22
+branch=feat/bn008-operational-evidence-durable-receipt
+origin_main=16fba004f1815bec1900c08830a0a1d6f041fc11
+merge_base=f860aca0ce3b3c75b7fe99151bc953acff7b60bf
+rustc=rustc 1.95.0 (59807616e 2026-04-14) binary: rustc commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860 commit-date: 2026-04-14 host: x86_64-unknown-linux-gnu release: 1.95.0 LLVM version: 22.1.2 
+cargo=cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+lane=/home/arjuna/.cache/bonsai-ci/build-lane
+lbug_bundle=2b38794b29bd4307f5945da07637e9a9866944ebf3a06b0c74633b60cae58031
+profile=ci
+cargo_build_jobs=2
+sccache=/home/arjuna/.cargo/bin/sccache
+mold=/home/arjuna/.local/bin/mold
+cpu_count=8
+               total        used        free      shared  buff/cache   available
+Mem:            46Gi        12Gi       9.8Gi       848Mi        24Gi        33Gi
+Swap:          8.0Gi       396Ki       8.0Gi
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p2  468G  311G  134G  70% /
+/dev/nvme0n1p2  468G  311G  134G  70% /
