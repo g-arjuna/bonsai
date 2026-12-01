@@ -501,6 +501,9 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     let critical_projection_store: std::sync::Arc<
         std::sync::Mutex<Option<std::sync::Arc<bonsai::sqlite_store::SqliteStore>>>,
     > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let critical_projection_registry: std::sync::Arc<
+        std::sync::Mutex<Option<std::sync::Arc<bonsai::registry::ApiRegistry>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
 
     let coordinator = if let Some(Store::Core(ref s)) = store {
         let playbook_library = (cfg.remediation.auto_propose || auto_investigate).then(|| {
@@ -511,6 +514,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
             playbook_library,
             auto_propose: cfg.remediation.auto_propose,
             investigation_tx: auto_investigate.then_some(investigation_tx),
+            critical_authority_registry: Some(std::sync::Arc::clone(&critical_projection_registry)),
             ..Default::default()
         };
         Some(std::sync::Arc::new(
@@ -527,6 +531,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     if let Some(ref coordinator) = coordinator {
         let coordinator = std::sync::Arc::clone(coordinator);
         let projection_store_slot = std::sync::Arc::clone(&critical_projection_store);
+        let projection_registry_slot = std::sync::Arc::clone(&critical_projection_registry);
         let (sub, mut rx) = bonsai::event_bus::MpscSubscriber::new(
             "graph_writer",
             cfg.event_bus.capacity.max(4096),
@@ -547,6 +552,33 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                     .map(|m| m.observation_id.clone());
 
                 if let Some(observation_id) = critical_id {
+                    let authority_valid = {
+                        let registry = projection_registry_slot.lock().unwrap().clone();
+                        match (registry, update.critical_observation.as_ref()) {
+                            (Some(registry), Some(metadata)) => registry
+                                .find_by_canonical_address(&update.target)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|target| {
+                                    target.enabled
+                                        && target.collector_id.as_deref()
+                                            == Some(metadata.collector_id.as_str())
+                                        && target.external_id.as_deref()
+                                            == Some(metadata.device_identity.as_str())
+                                }),
+                            _ => false,
+                        }
+                    };
+                    if !authority_valid {
+                        if let Some(store) = projection_store_slot.lock().unwrap().clone() {
+                            let _ = store.mark_observation_projection(
+                                &observation_id,
+                                "authority_suppressed",
+                                "canonical assignment withdrawn before graph projection",
+                            );
+                        }
+                        continue;
+                    }
                     let (reply_to, reply) = tokio::sync::oneshot::channel();
                     if let Err(error) = coordinator
                         .submit(bonsai::write_coordinator::WriteRequest::CriticalTelemetry {
@@ -562,13 +594,31 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                     let store = projection_store_slot.lock().unwrap().clone();
                     if let Some(store) = store {
                         match outcome {
-                            Ok(Ok(())) => {
+                            Ok(Ok(bonsai::write_coordinator::CriticalProjectionDisposition::Applied)) => {
                                 if let Err(error) = store.mark_observation_projection(
                                     &observation_id,
                                     "projected",
                                     "",
                                 ) {
                                     warn!(%error, %observation_id, "failed to mark critical observation projected");
+                                }
+                            }
+                            Ok(Ok(bonsai::write_coordinator::CriticalProjectionDisposition::AuthoritySuppressed)) => {
+                                if let Err(error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "authority_suppressed",
+                                    "canonical interface entity is owned by a conflicting scoped subject",
+                                ) {
+                                    warn!(%error, %observation_id, "failed to mark critical observation authority suppressed");
+                                }
+                            }
+                            Ok(Ok(bonsai::write_coordinator::CriticalProjectionDisposition::HistoricalNotCurrent)) => {
+                                if let Err(error) = store.mark_observation_projection(
+                                    &observation_id,
+                                    "historical_not_current",
+                                    "newer authoritative evidence owns current projection",
+                                ) {
+                                    warn!(%error, %observation_id, "failed to mark critical observation historical");
                                 }
                             }
                             Ok(Err(error)) => {
@@ -1043,11 +1093,14 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     info!(path = %registry_path.display(), "opening API registry");
     let registry = std::sync::Arc::new(ApiRegistry::open(&registry_path, cfg.target.clone())?);
     *critical_projection_store.lock().unwrap() = registry.sqlite_store();
+    *critical_projection_registry.lock().unwrap() = Some(std::sync::Arc::clone(&registry));
 
     // OI-1/OI-2: restore the narrow durable critical interface receipt
     // journal after the graph-writer subscriber exists but before the ingest
-    // service is opened. Replay precedes live admission so recovered evidence
-    // cannot be overtaken by newer observations at startup.
+    // service is opened. Only one bounded page is attempted synchronously;
+    // remaining rows are recovered concurrently by the periodic pass. This is
+    // not a completed-before-live-admission boundary: authority-qualified
+    // source fencing is the correctness mechanism when live evidence races replay.
     if run_core && let Some(receipt_store) = registry.sqlite_store() {
         let replay = ingest::replay_critical_observation_receipts(
             &receipt_store,
@@ -1068,9 +1121,10 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
         // Startup-only replay cannot recover a projection failure in an
         // otherwise healthy long-running core. Reuse the same replay seam and
         // the single graph writer for a bounded pending-projection retry loop.
-        // Rows become ineligible only after the write coordinator's synchronous
-        // graph commit acknowledgement marks them `projected`; bus enqueue or
-        // writer-queue insertion never advances this state.
+        // Rows become terminally ineligible only after the write coordinator's
+        // synchronous graph commit acknowledgement establishes an applied or
+        // historical disposition; bus enqueue or writer-queue insertion never
+        // advances this state.
         let periodic_store = receipt_store.clone();
         let periodic_registry = std::sync::Arc::clone(&registry);
         let periodic_bus = std::sync::Arc::clone(&bus);

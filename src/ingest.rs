@@ -389,6 +389,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
         Some(crate::telemetry::CriticalObservationMetadata {
             observation_id: update.observation_id.clone(),
             observation_class: update.observation_class.clone(),
+            collector_id: update.collector_id.clone(),
             collector_epoch: update.collector_epoch.clone(),
             collector_sequence: update.collector_sequence,
             collector_received_at_ns: update.collector_received_at_ns,
@@ -398,6 +399,11 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
             // fields before publication.
             device_identity: String::new(),
             scope: String::new(),
+            authority_epoch: 0,
+            authority_instance: 0,
+            collector_session_generation: 0,
+            execution_generation: 0,
+            lifecycle: String::new(),
         })
     };
 
@@ -647,70 +653,108 @@ pub struct CriticalReplayStats {
     pub rows_read: usize,
     pub republished: usize,
     pub authority_suppressed: usize,
+    pub deferred: usize,
+    pub permanently_unresolved: usize,
 }
 
-/// Replay the core's durable critical-observation receipt journal in durable
-/// admission order. This is startup recovery for the narrow interface slice:
-/// the encoded record is the originally admitted evidence, never a newly
-/// synthesized observation. Replay is deliberately performed before the
-/// ingest service is opened so live observations cannot overtake recovery.
+/// Replay one bounded, fair page of the core's durable critical-observation
+/// receipt journal. The encoded record is the originally admitted evidence,
+/// never a newly synthesized observation. Recovery is intentionally batched:
+/// volatile bus overload defers the remainder to a later pass rather than
+/// failing startup or claiming a completion boundary that does not exist.
 pub fn replay_critical_observation_receipts(
     store: &crate::sqlite_store::SqliteStore,
     registry: &crate::registry::ApiRegistry,
     bus: &InProcessBus,
     limit: usize,
 ) -> Result<CriticalReplayStats> {
-    let rows = store.observation_receipts_for_replay(limit)?;
+    const MAX_REPLAY_BATCH_BYTES: usize = 16 * 1024 * 1024;
+    const CURSOR_KEY: &str = "critical_observation_replay_cursor";
+    let cursor = store
+        .get_setting(CURSOR_KEY)?
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    let rows = store.observation_receipts_for_replay(limit, MAX_REPLAY_BATCH_BYTES, cursor)?;
     let mut stats = CriticalReplayStats {
         rows_read: rows.len(),
         republished: 0,
         authority_suppressed: 0,
+        deferred: 0,
+        permanently_unresolved: 0,
     };
+    let mut last_completed_pk = cursor;
     for row in rows {
-        let wire =
-            ProtoTelemetryIngestUpdate::decode(row.record_proto.as_slice()).with_context(|| {
-                format!("failed to decode durable receipt '{}'", row.observation_id)
-            })?;
-        crate::observation::validate_transport_identity(
-            &wire.observation_id,
-            &wire.collector_epoch,
-            wire.collector_sequence,
-        )
-        .map_err(|detail| {
-            anyhow::anyhow!(
-                "durable receipt '{}' has invalid transport identity: {}",
-                row.observation_id,
-                detail
+        let restored = (|| -> Result<(
+            ProtoTelemetryIngestUpdate,
+            crate::telemetry::TelemetryUpdate,
+        )> {
+            let wire = ProtoTelemetryIngestUpdate::decode(row.record_proto.as_slice())
+                .with_context(|| {
+                    format!("failed to decode durable receipt '{}'", row.observation_id)
+                })?;
+            crate::observation::validate_transport_identity(
+                &wire.observation_id,
+                &wire.collector_epoch,
+                wire.collector_sequence,
             )
-        })?;
-        let mut telemetry = ingest_update_to_telemetry(wire.clone()).with_context(|| {
-            format!("failed to restore durable receipt '{}'", row.observation_id)
-        })?;
+            .map_err(|detail| {
+                anyhow::anyhow!(
+                    "durable receipt '{}' has invalid transport identity: {}",
+                    row.observation_id,
+                    detail
+                )
+            })?;
+            let telemetry = ingest_update_to_telemetry(wire.clone()).with_context(|| {
+                format!("failed to restore durable receipt '{}'", row.observation_id)
+            })?;
+            Ok((wire, telemetry))
+        })();
+        let Ok((wire, mut telemetry)) = restored else {
+            let error = restored.err().expect("checked Err");
+            stats.permanently_unresolved += 1;
+            warn!(%error, observation_id = %row.observation_id, "durable critical receipt is not replayable");
+            if let Err(mark_error) = store.mark_observation_projection(
+                &row.observation_id,
+                "permanent_unresolved",
+                &error.to_string(),
+            ) {
+                warn!(%mark_error, observation_id = %row.observation_id, "failed to mark corrupt replay receipt unresolved");
+            }
+            last_completed_pk = row.receipt_pk;
+            continue;
+        };
 
         // Replay is recovery of evidence already admitted at the authenticated
-        // ingest boundary, not a new grant of authority. Re-apply the current
-        // assignment boundary and inventory metadata before projection. If the
-        // assignment was revoked or moved, retain the durable receipt but do
-        // not let replay recreate canonical authority.
+        // ingest boundary, not a new grant of authority. Revalidate the exact
+        // admitted canonical subject: same address + same collector + nonempty
+        // external id is insufficient. The current external identity must equal
+        // the durable device identity, and the originally admitted scope must
+        // still be an active binding scope for that collector.
         let target = registry
             .find_by_canonical_address(&telemetry.target)
             .context("replay device registry lookup failed")?;
+        let binding_scope_valid = store
+            .list_exporter_bindings(
+                Some(&row.scope),
+                Some(crate::collector_auth::COLLECTOR_PROTOCOL),
+                true,
+            )
+            .context("replay collector binding lookup failed")?
+            .iter()
+            .any(|binding| binding.exporter_id == wire.collector_id);
         let authority_valid = target.as_ref().is_some_and(|target| {
             target.enabled
                 && target.collector_id.as_deref() == Some(wire.collector_id.as_str())
-                && target
-                    .external_id
-                    .as_deref()
-                    .is_some_and(|external_id| !external_id.is_empty())
-        }) && wire.observation_class
-            == crate::observation::CLASS_INTERFACE_OPER_STATE
+                && target.external_id.as_deref() == Some(row.device_identity.as_str())
+        }) && binding_scope_valid
+            && wire.observation_class == crate::observation::CLASS_INTERFACE_OPER_STATE
             && crate::observation::interface_name(&telemetry).is_some();
         if !authority_valid {
             stats.authority_suppressed += 1;
             if let Err(error) = store.mark_observation_projection(
                 &row.observation_id,
                 "authority_suppressed",
-                "current registry assignment/canonical identity does not authorize this receipt",
+                "current registry assignment/canonical subject/scope does not authorize this receipt",
             ) {
                 warn!(%error, observation_id = %row.observation_id, "failed to mark replay authority suppression");
             }
@@ -719,13 +763,20 @@ pub fn replay_critical_observation_receipts(
                 "collector_id" => wire.collector_id.clone()
             )
             .increment(1);
+            last_completed_pk = row.receipt_pk;
             continue;
         }
         let target = target.expect("checked above");
         telemetry.collector_id = wire.collector_id.clone();
         if let Some(metadata) = telemetry.critical_observation.as_mut() {
+            metadata.collector_id = wire.collector_id.clone();
             metadata.device_identity = row.device_identity.clone();
             metadata.scope = row.scope.clone();
+            metadata.authority_epoch = row.authority_epoch;
+            metadata.authority_instance = row.authority_instance;
+            metadata.collector_session_generation = row.collector_session_generation;
+            metadata.execution_generation = row.execution_generation;
+            metadata.lifecycle = row.lifecycle.clone();
         }
         telemetry.vendor = target.vendor.clone().unwrap_or_default();
         telemetry.hostname = target.hostname.clone().unwrap_or_default();
@@ -733,15 +784,23 @@ pub fn replay_critical_observation_receipts(
         telemetry.site = target.site.clone().unwrap_or_default();
 
         match bus.publish(telemetry) {
-            crate::event_bus::PublishOutcome::Enqueued => stats.republished += 1,
+            crate::event_bus::PublishOutcome::Enqueued => {
+                stats.republished += 1;
+                last_completed_pk = row.receipt_pk;
+            }
             crate::event_bus::PublishOutcome::Overloaded
             | crate::event_bus::PublishOutcome::AdmissionFailed => {
-                anyhow::bail!(
-                    "critical receipt replay aborted at '{}': volatile bus unavailable",
-                    row.observation_id
-                );
+                // Leave the row pending and leave the cursor before it. A full
+                // downstream lane pauses recovery; it is not evidence loss and
+                // does not make startup fail closed after the journal itself
+                // has already been opened successfully.
+                stats.deferred += 1;
+                break;
             }
         }
+    }
+    if last_completed_pk != cursor {
+        store.set_setting(CURSOR_KEY, &last_completed_pk.to_string())?;
     }
     Ok(stats)
 }
@@ -1488,7 +1547,14 @@ impl CollectorQueueInner {
             let encoded_len = update.encoded_len() as u64 + QUEUE_RECORD_HEADER_BYTES;
             let checkpoint = self.read_checkpoint()?;
             let active_path = self.data_path_for_generation(checkpoint.generation);
-            let current_len = fs::metadata(&active_path)?.len();
+            // Acknowledged prefix bytes are reclaimable queue overhead, not
+            // outstanding evidence. Charge critical admission against the
+            // unacknowledged tail so ordinary traffic that has already received
+            // a terminal core disposition cannot unnecessarily deny critical
+            // durability merely because compaction has not run yet.
+            let current_len = fs::metadata(&active_path)?
+                .len()
+                .saturating_sub(checkpoint.offset);
             if current_len.saturating_add(encoded_len) > self.max_bytes {
                 metrics::counter!(
                     "bonsai_critical_observation_queue_full_total",

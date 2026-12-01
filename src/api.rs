@@ -440,12 +440,18 @@ impl<S: BonsaiStore> BonsaiService<S> {
             critical_observation: Some(crate::telemetry::CriticalObservationMetadata {
                 observation_id: wire.observation_id.clone(),
                 observation_class: wire.observation_class.clone(),
+                collector_id: authenticated_collector_id.to_string(),
                 collector_epoch: wire.collector_epoch.clone(),
                 collector_sequence: wire.collector_sequence,
                 collector_received_at_ns: wire.collector_received_at_ns,
                 event_time_quality: wire.event_time_quality.clone(),
                 device_identity: String::new(),
                 scope: String::new(),
+                authority_epoch: 0,
+                authority_instance: 0,
+                collector_session_generation: 0,
+                execution_generation: 0,
+                lifecycle: String::new(),
             }),
         }
     }
@@ -600,6 +606,19 @@ impl<S: BonsaiStore> BonsaiService<S> {
                 "critical observation target lacks canonical external device identity".to_string(),
             ));
         };
+        let Some((exec_rank, is_current_execution)) =
+            self.session_registry.verified_session_execution(
+                &telemetry.target,
+                &wire.plan_id,
+                &wire.session_id,
+                grant.collector_id(),
+            )
+        else {
+            return Ok(CriticalAdmissionDecision::TerminalReject(
+                "critical observation session provenance is not verified acquisition evidence"
+                    .to_string(),
+            ));
+        };
         telemetry.vendor = target.vendor.clone().unwrap_or_default();
         telemetry.hostname = target.hostname.clone().unwrap_or_default();
         telemetry.role = target.role.clone().unwrap_or_default();
@@ -607,6 +626,11 @@ impl<S: BonsaiStore> BonsaiService<S> {
         if let Some(metadata) = telemetry.critical_observation.as_mut() {
             metadata.device_identity = device_identity.to_string();
             metadata.scope = grant.scope().to_string();
+            metadata.collector_id = grant.collector_id().to_string();
+            metadata.authority_epoch = exec_rank.epoch;
+            metadata.authority_instance = exec_rank.instance;
+            metadata.collector_session_generation = exec_rank.session_gen;
+            metadata.execution_generation = exec_rank.exec_gen;
         }
 
         let oper_state = if wire.is_delete {
@@ -635,6 +659,22 @@ impl<S: BonsaiStore> BonsaiService<S> {
         // cheap duplicate even when the positive journal is otherwise full.
         let payload_sha256 =
             crate::observation::payload_digest(&telemetry.path, &telemetry.value, wire.is_delete);
+        let evidence_sha256 = crate::observation::immutable_evidence_digest(
+            &wire.observation_id,
+            &wire.observation_class,
+            grant.collector_id(),
+            &wire.collector_epoch,
+            wire.collector_sequence,
+            &telemetry.target,
+            &wire.plan_id,
+            &wire.session_id,
+            &wire.source_protocol,
+            wire.timestamp_ns,
+            &wire.event_time_quality,
+            wire.collector_received_at_ns,
+            &telemetry.gnmi_path,
+            &payload_sha256,
+        );
         let now = crate::sqlite_store::now_ns_public();
         let record = crate::sqlite_store::NewObservationReceipt {
             observation_id: wire.observation_id.clone(),
@@ -656,6 +696,12 @@ impl<S: BonsaiStore> BonsaiService<S> {
             collector_received_at_ns: wire.collector_received_at_ns,
             core_received_at_ns: now,
             payload_sha256,
+            evidence_sha256,
+            authority_epoch: exec_rank.epoch,
+            authority_instance: exec_rank.instance,
+            collector_session_generation: exec_rank.session_gen,
+            execution_generation: exec_rank.exec_gen,
+            historical_only: !is_current_execution,
             value_json: telemetry.value.to_string(),
             record_proto: wire.encode_to_vec(),
         };
@@ -669,10 +715,19 @@ impl<S: BonsaiStore> BonsaiService<S> {
                 tracing::error!(%e, observation_id = %wire.observation_id, "critical receipt atomic admission failed");
                 Status::unavailable("critical observation durable receipt failed")
             })? {
-            crate::sqlite_store::ObservationReceiptAdmission::DurablyAccepted { .. } => {
+            crate::sqlite_store::ObservationReceiptAdmission::DurablyAccepted { lifecycle, .. } => {
+                if let Some(metadata) = telemetry.critical_observation.as_mut() {
+                    metadata.lifecycle = lifecycle;
+                }
                 Ok(CriticalAdmissionDecision::NewlyDurable)
             }
             crate::sqlite_store::ObservationReceiptAdmission::DuplicateAlreadyDurable => {
+                if let Some(metadata) = telemetry.critical_observation.as_mut()
+                    && let Ok(Some(lifecycle)) =
+                        store.observation_receipt_lifecycle(&wire.observation_id)
+                {
+                    metadata.lifecycle = lifecycle;
+                }
                 Ok(CriticalAdmissionDecision::Duplicate)
             }
             crate::sqlite_store::ObservationReceiptAdmission::Conflict => Ok(

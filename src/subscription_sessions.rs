@@ -101,11 +101,11 @@ const MAX_SESSIONS_PER_TARGET: usize = 64;
 /// session identity bound to it, and the bounded session history —
 /// independent of reconnect count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct ExecRank {
-    epoch: u64,
-    instance: u64,
-    session_gen: u64,
-    exec_gen: u64,
+pub struct ExecRank {
+    pub epoch: u64,
+    pub instance: u64,
+    pub session_gen: u64,
+    pub exec_gen: u64,
 }
 
 /// One path entry in the actual submitted Subscribe manifest carried
@@ -587,6 +587,66 @@ impl SubscriptionSessionRegistry {
                     record.collector_id.clone(),
                 )
             })
+    }
+
+    /// Verified current execution identity and its deterministic core-owned
+    /// ordering rank. Critical observation admission uses this to prove that
+    /// source-claimed plan/session strings correspond to the active verified
+    /// acquisition session rather than arbitrary or historical provenance.
+    pub fn current_session_execution(
+        &self,
+        target: &str,
+    ) -> Option<(String, String, String, ExecRank)> {
+        let targets = self.inner.lock().unwrap();
+        let entry = targets.get(target)?;
+        let key = entry.current.as_ref()?;
+        let record = entry.sessions.get(key)?;
+        (record.state == state::SYNCHRONIZED
+            && record.verified
+            && record.exec.is_some()
+            && record.exec == entry.exec_hwm)
+            .then(|| {
+                (
+                    record.plan_id.clone(),
+                    record.session_id.clone(),
+                    record.collector_id.clone(),
+                    record.exec.unwrap_or(ExecRank {
+                        epoch: 0,
+                        instance: 0,
+                        session_gen: 0,
+                        exec_gen: 0,
+                    }),
+                )
+            })
+    }
+
+    /// Verified execution identity for a specific source-claimed session.
+    /// Historical sessions remain admissible as evidence after disconnect or
+    /// replacement, but the boolean tells callers whether they are the current
+    /// fence-head execution. Fabricated/unverified claims return None.
+    pub fn verified_session_execution(
+        &self,
+        target: &str,
+        plan_id: &str,
+        session_id: &str,
+        collector_id: &str,
+    ) -> Option<(ExecRank, bool)> {
+        let targets = self.inner.lock().unwrap();
+        let entry = targets.get(target)?;
+        let key = Self::session_key(session_id, plan_id);
+        let record = entry.sessions.get(&key)?;
+        if !record.verified
+            || record.collector_id != collector_id
+            || record.plan_id != plan_id
+            || record.exec.is_none()
+        {
+            return None;
+        }
+        let rank = record.exec?;
+        let current = entry.current.as_ref() == Some(&key)
+            && record.state == state::SYNCHRONIZED
+            && record.exec == entry.exec_hwm;
+        Some((rank, current))
     }
 
     /// Identity `(session_id, plan_id)` bound to the target's execution

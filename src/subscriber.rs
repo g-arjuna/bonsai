@@ -801,7 +801,7 @@ impl GnmiSubscriber {
             tokio::time::sleep_until(tokio::time::Instant::now() + INITIAL_SYNC_TIMEOUT);
         tokio::pin!(sync_sleep);
 
-        loop {
+        'telemetry_stream: loop {
             let next_message = if enforce_idle_timeout {
                 tokio::select! {
                     _ = shutdown.changed() => {
@@ -942,7 +942,18 @@ impl GnmiSubscriber {
                                     {
                                         continue;
                                     }
-                                    self.bus.publish(msg);
+                                    if self.bus.publish(msg)
+                                        == crate::event_bus::PublishOutcome::AdmissionFailed
+                                    {
+                                        warn!(target = %target, "critical observation durable admission failed; invalidating acquisition session");
+                                        emitter
+                                            .emit(
+                                                "failed",
+                                                "critical_observation_durable_admission_failed",
+                                            )
+                                            .await;
+                                        break 'telemetry_stream;
+                                    }
                                 }
 
                                 // gNMI Notification.delete: tombstone
@@ -996,7 +1007,18 @@ impl GnmiSubscriber {
                                     {
                                         continue;
                                     }
-                                    self.bus.publish(msg);
+                                    if self.bus.publish(msg)
+                                        == crate::event_bus::PublishOutcome::AdmissionFailed
+                                    {
+                                        warn!(target = %target, "critical oper-state withdrawal durable admission failed; invalidating acquisition session");
+                                        emitter
+                                            .emit(
+                                                "failed",
+                                                "critical_observation_durable_admission_failed",
+                                            )
+                                            .await;
+                                        break 'telemetry_stream;
+                                    }
                                 }
                             }
                             Response::SyncResponse(sync_response) => {

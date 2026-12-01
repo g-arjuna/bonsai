@@ -9,6 +9,9 @@ use serde_json::Value as JsonValue;
 pub struct CriticalObservationMetadata {
     pub observation_id: String,
     pub observation_class: String,
+    /// Authenticated collector identity established at the trusted ingest boundary.
+    /// Empty for legacy/directly constructed non-durable observations.
+    pub collector_id: String,
     pub collector_epoch: String,
     pub collector_sequence: u64,
     pub collector_received_at_ns: i64,
@@ -22,6 +25,17 @@ pub struct CriticalObservationMetadata {
     /// authority.
     pub device_identity: String,
     pub scope: String,
+    /// Core-owned assignment/execution ordering established at admission.
+    /// These are not collector transport clocks: collector epoch/sequence are
+    /// compared only after this authority rank is equal.
+    pub authority_epoch: u64,
+    pub authority_instance: u64,
+    pub collector_session_generation: u64,
+    pub execution_generation: u64,
+    /// Durable receipt lifecycle classification assigned at atomic admission.
+    /// Empty means legacy/directly constructed data that has no durable
+    /// classification and must not be treated as witnessed transition evidence.
+    pub lifecycle: String,
 }
 
 /// A single decoded gNMI update forwarded from any subscriber task.

@@ -25,7 +25,7 @@ const DB_FILE: &str = CONFIG_DB_FILE_NAME;
 /// Schema version the management service migrates to. Read-only
 /// consumers (routing service) compare against this and fail closed
 /// when the database is older.
-pub const CURRENT_SCHEMA_VERSION: i64 = 18;
+pub const CURRENT_SCHEMA_VERSION: i64 = 19;
 
 /// True when an `ALTER TABLE ... ADD COLUMN` failed only because the
 /// column already exists (i.e. a previous migration attempt partially
@@ -148,15 +148,20 @@ pub struct NewObservationReceipt {
     pub collector_received_at_ns: i64,
     pub core_received_at_ns: i64,
     pub payload_sha256: String,
+    /// Canonical immutable source-evidence fingerprint. `payload_sha256` is
+    /// only the normalized value fingerprint; this digest additionally binds
+    /// immutable timing, structured path and source/session provenance.
+    pub evidence_sha256: String,
+    pub authority_epoch: u64,
+    pub authority_instance: u64,
+    pub collector_session_generation: u64,
+    pub execution_generation: u64,
+    /// Verified but non-current historical execution evidence. It remains
+    /// durable/admissible but must not own current projection merely because
+    /// no evidence from the replacement execution has been received yet.
+    pub historical_only: bool,
     pub value_json: String,
     pub record_proto: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObservationReceiptDisposition {
-    DurablyAccepted,
-    DuplicateAlreadyDurable,
-    Conflict,
 }
 
 /// Atomic admission result for a new critical observation receipt. Quota
@@ -180,6 +185,11 @@ pub struct StoredObservationReceipt {
     pub observation_id: String,
     pub device_identity: String,
     pub scope: String,
+    pub lifecycle: String,
+    pub authority_epoch: u64,
+    pub authority_instance: u64,
+    pub collector_session_generation: u64,
+    pub execution_generation: u64,
     pub record_proto: Vec<u8>,
 }
 
@@ -196,6 +206,22 @@ impl SqliteStore {
         max_rows: u64,
         max_bytes: u64,
     ) -> Result<ObservationReceiptAdmission> {
+        for (field, value) in [
+            ("collector_sequence", record.collector_sequence),
+            ("authority_epoch", record.authority_epoch),
+            ("authority_instance", record.authority_instance),
+            (
+                "collector_session_generation",
+                record.collector_session_generation,
+            ),
+            ("execution_generation", record.execution_generation),
+        ] {
+            if value > i64::MAX as u64 {
+                anyhow::bail!(
+                    "observation receipt {field} exceeds the supported SQLite signed integer range"
+                );
+            }
+        }
         let now = now_ns();
         let mut db = self.db.lock().unwrap();
         let tx = db
@@ -207,7 +233,7 @@ impl SqliteStore {
                 .query_row(
                     "SELECT collector_id, collector_epoch, collector_sequence, target_address,
                             device_identity, scope, interface_name, plan_id, session_id,
-                            is_delete, payload_sha256
+                            is_delete, payload_sha256, evidence_sha256
                      FROM operational_observation_receipts WHERE observation_id = ?1",
                     params![record.observation_id],
                     |row| {
@@ -223,6 +249,7 @@ impl SqliteStore {
                             row.get::<_, String>(8)?,
                             row.get::<_, i64>(9)?,
                             row.get::<_, String>(10)?,
+                            row.get::<_, String>(11)?,
                         ))
                     },
                 )
@@ -240,7 +267,8 @@ impl SqliteStore {
                     && existing.7 == record.plan_id
                     && existing.8 == record.session_id
                     && existing.9 == if record.is_delete { 1 } else { 0 }
-                    && existing.10 == record.payload_sha256;
+                    && existing.10 == record.payload_sha256
+                    && existing.11 == record.evidence_sha256;
                 if equivalent {
                     return Ok(ObservationReceiptAdmission::DuplicateAlreadyDurable);
                 }
@@ -277,62 +305,123 @@ impl SqliteStore {
                 return Ok(ObservationReceiptAdmission::QuotaExhausted);
             }
 
+            type PositionRow = (i64, i64, i64, i64, String, i64);
             let latest_position = tx
                 .query_row(
-                    "SELECT collector_epoch, collector_sequence FROM operational_observation_receipts
+                    "SELECT authority_epoch, authority_instance, collector_session_generation,
+                            execution_generation, collector_epoch, collector_sequence
+                     FROM operational_observation_receipts
                      WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
-                     ORDER BY collector_epoch DESC, collector_sequence DESC, receipt_pk DESC LIMIT 1",
+                     ORDER BY authority_epoch DESC, authority_instance DESC,
+                              collector_session_generation DESC, execution_generation DESC,
+                              collector_epoch DESC, collector_sequence DESC, receipt_pk DESC
+                     LIMIT 1",
                     params![record.device_identity, record.scope, record.interface_name],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)),
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, i64>(5)?,
+                        ))
+                    },
                 )
                 .optional()
                 .context("query latest interface receipt position in admission transaction")?;
-            let stale_for_current_projection =
-                latest_position
+            let incoming_position: crate::observation::AuthorityPosition = (
+                record.authority_epoch,
+                record.authority_instance,
+                record.collector_session_generation,
+                record.execution_generation,
+                record.collector_epoch.clone(),
+                record.collector_sequence,
+            );
+            let stale_for_current_projection = record.historical_only
+                || latest_position
                     .as_ref()
-                    .is_some_and(|(latest_epoch, latest_sequence)| {
-                        record.collector_epoch < *latest_epoch
-                            || (record.collector_epoch == *latest_epoch
-                                && record.collector_sequence < *latest_sequence)
+                    .is_some_and(|latest: &PositionRow| {
+                        let latest_position: crate::observation::AuthorityPosition = (
+                            latest.0.max(0) as u64,
+                            latest.1.max(0) as u64,
+                            latest.2.max(0) as u64,
+                            latest.3.max(0) as u64,
+                            latest.4.clone(),
+                            latest.5.max(0) as u64,
+                        );
+                        crate::observation::authority_position_cmp(
+                            &incoming_position,
+                            &latest_position,
+                        ) == std::cmp::Ordering::Less
                     });
 
-            let session_prior = tx
+            // Lifecycle continuity is a source-order property, not an admission-row
+            // property. Select the nearest lower collector sequence in the same
+            // verified session, including withdrawals/unknown rows because either
+            // one breaks positive-state continuity.
+            let session_predecessor = tx
                 .query_row(
-                    "SELECT oper_state FROM operational_observation_receipts
+                    "SELECT oper_state, is_delete FROM operational_observation_receipts
                      WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
                        AND plan_id = ?4 AND session_id = ?5
-                       AND is_delete = 0 AND oper_state IS NOT NULL
-                     ORDER BY receipt_pk DESC LIMIT 1",
+                       AND collector_sequence < ?6
+                       AND lifecycle != 'stale_evidence'
+                     ORDER BY collector_sequence DESC LIMIT 1",
                     params![
                         record.device_identity,
                         record.scope,
                         record.interface_name,
                         record.plan_id,
-                        record.session_id
+                        record.session_id,
+                        record.collector_sequence as i64,
                     ],
-                    |row| row.get::<_, Option<String>>(0),
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)? != 0)),
                 )
                 .optional()
-                .context("query session lifecycle state in admission transaction")?
-                .flatten();
-            let any_prior = tx
+                .context("query session lifecycle predecessor in admission transaction")?;
+            let continuity_interrupted =
+                session_predecessor
+                    .as_ref()
+                    .is_some_and(|(state, is_delete)| {
+                        *is_delete
+                            || state.is_none()
+                            || state
+                                .as_deref()
+                                .is_some_and(|state| state.eq_ignore_ascii_case("unknown"))
+                    });
+            let session_prior = session_predecessor
+                .as_ref()
+                .and_then(|(state, is_delete)| (!*is_delete).then_some(state.as_deref()).flatten());
+            let any_prior_exists = tx
                 .query_row(
-                    "SELECT oper_state FROM operational_observation_receipts
-                     WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
-                       AND is_delete = 0 AND oper_state IS NOT NULL
-                     ORDER BY receipt_pk DESC LIMIT 1",
+                    "SELECT EXISTS(
+                       SELECT 1 FROM operational_observation_receipts
+                       WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
+                         AND is_delete = 0 AND oper_state IS NOT NULL
+                     )",
                     params![record.device_identity, record.scope, record.interface_name],
-                    |row| row.get::<_, Option<String>>(0),
+                    |row| row.get::<_, i64>(0),
                 )
-                .optional()
-                .context("query lifecycle state in admission transaction")?
-                .flatten();
-            let reconnect_baseline = session_prior.is_none() && any_prior.is_some();
+                .context("query lifecycle history in admission transaction")?
+                != 0;
+            let reconnect_baseline = session_prior.is_none() && any_prior_exists;
             let lifecycle = if stale_for_current_projection {
                 crate::observation::ObservationLifecycle::StaleEvidence
+            } else if !record.is_delete
+                && record
+                    .oper_state
+                    .as_deref()
+                    .is_some_and(|state| state.eq_ignore_ascii_case("unknown"))
+            {
+                crate::observation::ObservationLifecycle::UnknownInterval
+            } else if !record.is_delete && record.oper_state.is_some() && continuity_interrupted {
+                // A withdrawal/unknown interval means the new state is current
+                // evidence, not a continuously witnessed transition.
+                crate::observation::ObservationLifecycle::UnknownInterval
             } else {
                 crate::observation::classify_lifecycle(
-                    session_prior.as_deref(),
+                    session_prior,
                     record.oper_state.as_deref(),
                     record.is_delete,
                     reconnect_baseline,
@@ -347,9 +436,11 @@ impl SqliteStore {
                     interface_name, plan_id, session_id, oper_state, is_delete,
                     lifecycle, event_time_ns, event_time_quality,
                     collector_received_at_ns, core_received_at_ns, durable_accepted_at_ns,
-                    payload_sha256, value_json, record_proto, projection_state,
+                    payload_sha256, evidence_sha256, authority_epoch, authority_instance,
+                    collector_session_generation, execution_generation,
+                    value_json, record_proto, projection_state,
                     conflict_count, created_at_ns, updated_at_ns
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,'untracked',0,?23,?23)",
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,'untracked',0,?28,?28)",
                 params![
                     record.observation_id,
                     record.observation_class,
@@ -371,6 +462,11 @@ impl SqliteStore {
                     record.core_received_at_ns,
                     now,
                     record.payload_sha256,
+                    record.evidence_sha256,
+                    record.authority_epoch as i64,
+                    record.authority_instance as i64,
+                    record.collector_session_generation as i64,
+                    record.execution_generation as i64,
                     record.value_json,
                     record.record_proto,
                     now,
@@ -399,113 +495,6 @@ impl SqliteStore {
         Ok(outcome)
     }
 
-    /// Insert immutable critical-observation receipt evidence. Identity is a
-    /// transport idempotency key; identical content is a duplicate, while the
-    /// same identity with contradictory immutable content is a conflict and
-    /// never overwrites the originally accepted evidence.
-    pub fn record_observation_receipt(
-        &self,
-        record: &NewObservationReceipt,
-    ) -> Result<ObservationReceiptDisposition> {
-        let now = now_ns();
-        let db = self.db.lock().unwrap();
-        let inserted = db.execute(
-            "INSERT INTO operational_observation_receipts (
-                observation_id, observation_class, collector_id, collector_epoch,
-                collector_sequence, target_address, device_identity, scope,
-                interface_name, plan_id, session_id, oper_state, is_delete,
-                lifecycle, event_time_ns, event_time_quality,
-                collector_received_at_ns, core_received_at_ns, durable_accepted_at_ns,
-                payload_sha256, value_json, record_proto, projection_state,
-                conflict_count, created_at_ns, updated_at_ns
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,'untracked',0,?23,?23)",
-            params![
-                record.observation_id,
-                record.observation_class,
-                record.collector_id,
-                record.collector_epoch,
-                record.collector_sequence as i64,
-                record.target_address,
-                record.device_identity,
-                record.scope,
-                record.interface_name,
-                record.plan_id,
-                record.session_id,
-                record.oper_state,
-                if record.is_delete { 1 } else { 0 },
-                record.lifecycle,
-                record.event_time_ns,
-                record.event_time_quality,
-                record.collector_received_at_ns,
-                record.core_received_at_ns,
-                now,
-                record.payload_sha256,
-                record.value_json,
-                record.record_proto,
-                now,
-            ],
-        );
-
-        match inserted {
-            Ok(_) => return Ok(ObservationReceiptDisposition::DurablyAccepted),
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::ConstraintViolation => {}
-            Err(e) => return Err(e).context("insert operational observation receipt"),
-        }
-
-        let existing = db.query_row(
-            "SELECT collector_id, collector_epoch, collector_sequence, target_address,
-                    device_identity, scope, interface_name, plan_id, session_id,
-                    is_delete, payload_sha256
-             FROM operational_observation_receipts WHERE observation_id = ?1",
-            params![record.observation_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, i64>(9)?,
-                    row.get::<_, String>(10)?,
-                ))
-            },
-        );
-        let Ok(existing) = existing else {
-            // A collision on the secondary unique key is also an identity
-            // conflict for admission purposes: the position is already owned.
-            return Ok(ObservationReceiptDisposition::Conflict);
-        };
-        let equivalent = existing.0 == record.collector_id
-            && existing.1 == record.collector_epoch
-            && existing.2 == record.collector_sequence as i64
-            && existing.3 == record.target_address
-            && existing.4 == record.device_identity
-            && existing.5 == record.scope
-            && existing.6 == record.interface_name
-            && existing.7 == record.plan_id
-            && existing.8 == record.session_id
-            && existing.9 == if record.is_delete { 1 } else { 0 }
-            && existing.10 == record.payload_sha256;
-        if equivalent {
-            return Ok(ObservationReceiptDisposition::DuplicateAlreadyDurable);
-        }
-
-        db.execute(
-            "UPDATE operational_observation_receipts
-             SET conflict_count = conflict_count + 1, last_conflict_at_ns = ?2,
-                 updated_at_ns = ?2
-             WHERE observation_id = ?1",
-            params![record.observation_id, now],
-        )
-        .context("record contradictory observation conflict")?;
-        Ok(ObservationReceiptDisposition::Conflict)
-    }
-
     /// Return whether an observation-id row already exists with exactly the
     /// same immutable identity and payload content. This lookup lets the
     /// admission path classify replays as duplicates before applying stale
@@ -519,7 +508,7 @@ impl SqliteStore {
             .query_row(
                 "SELECT collector_id, collector_epoch, collector_sequence, target_address,
                         device_identity, scope, interface_name, plan_id, session_id,
-                        is_delete, payload_sha256
+                        is_delete, payload_sha256, evidence_sha256
                  FROM operational_observation_receipts WHERE observation_id = ?1",
                 params![record.observation_id],
                 |row| {
@@ -535,6 +524,7 @@ impl SqliteStore {
                         row.get::<_, String>(8)?,
                         row.get::<_, i64>(9)?,
                         row.get::<_, String>(10)?,
+                        row.get::<_, String>(11)?,
                     ))
                 },
             )
@@ -554,7 +544,8 @@ impl SqliteStore {
                 && existing.7 == record.plan_id.as_str()
                 && existing.8 == record.session_id.as_str()
                 && existing.9 == if record.is_delete { 1 } else { 0 }
-                && existing.10 == record.payload_sha256.as_str(),
+                && existing.10 == record.payload_sha256.as_str()
+                && existing.11 == record.evidence_sha256.as_str(),
         ))
     }
 
@@ -571,7 +562,10 @@ impl SqliteStore {
             "SELECT oper_state FROM operational_observation_receipts
              WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
                AND is_delete = 0 AND oper_state IS NOT NULL
-             ORDER BY receipt_pk DESC LIMIT 1",
+               AND lifecycle != 'stale_evidence'
+             ORDER BY authority_epoch DESC, authority_instance DESC,
+                      collector_session_generation DESC, execution_generation DESC,
+                      collector_epoch DESC, collector_sequence DESC LIMIT 1",
             params![device_identity, scope, interface_name],
             |row| row.get::<_, Option<String>>(0),
         )
@@ -634,7 +628,9 @@ impl SqliteStore {
         db.query_row(
             "SELECT collector_epoch, collector_sequence FROM operational_observation_receipts
              WHERE device_identity = ?1 AND scope = ?2 AND interface_name = ?3
-             ORDER BY collector_epoch DESC, collector_sequence DESC, receipt_pk DESC LIMIT 1",
+             ORDER BY authority_epoch DESC, authority_instance DESC,
+                      collector_session_generation DESC, execution_generation DESC,
+                      collector_epoch DESC, collector_sequence DESC, receipt_pk DESC LIMIT 1",
             params![device_identity, scope, interface_name],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)),
         )
@@ -642,32 +638,67 @@ impl SqliteStore {
         .context("query latest interface receipt position")
     }
 
-    /// Bounded deterministic replay input. Rows are returned in durable
-    /// admission order. The current slice intentionally retains all accepted
-    /// critical rows within normal retention management; replay is idempotent
-    /// at the state projection because equivalent current state is suppressed.
+    /// Bounded fair replay input. Rows are selected after `after_receipt_pk`,
+    /// wrapping at the journal end, so suppressed or failing old rows cannot
+    /// starve newer independent evidence. Authority-suppressed rows may be
+    /// revalidated while the bounded retry budget remains; persistent failure
+    /// does not cause unbounded recovery work. Collection is bounded by both
+    /// row count and encoded protobuf bytes.
     pub fn observation_receipts_for_replay(
         &self,
         limit: usize,
+        max_bytes: usize,
+        after_receipt_pk: i64,
     ) -> Result<Vec<StoredObservationReceipt>> {
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare(
-            "SELECT receipt_pk, observation_id, device_identity, scope, record_proto
-             FROM operational_observation_receipts
-             WHERE projection_state != 'projected'
-             ORDER BY receipt_pk ASC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |row| {
-            Ok(StoredObservationReceipt {
-                receipt_pk: row.get(0)?,
-                observation_id: row.get(1)?,
-                device_identity: row.get(2)?,
-                scope: row.get(3)?,
-                record_proto: row.get(4)?,
-            })
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .context("read observation replay rows")
+        let read_page = |after_pk: i64| -> Result<Vec<StoredObservationReceipt>> {
+            let mut stmt = db.prepare(
+                "SELECT receipt_pk, observation_id, device_identity, scope, lifecycle,
+                        authority_epoch, authority_instance, collector_session_generation,
+                        execution_generation, record_proto
+                 FROM operational_observation_receipts
+                 WHERE (projection_state IN ('untracked','projection_failed')
+                        OR (projection_state = 'authority_suppressed'
+                            AND projection_attempt_count < 8))
+                   AND receipt_pk > ?1
+                 ORDER BY receipt_pk ASC LIMIT ?2",
+            )?;
+            let mut rows = stmt.query(params![after_pk, limit as i64])?;
+            let mut out = Vec::new();
+            let mut bytes = 0usize;
+            while let Some(row) = rows.next()? {
+                let record_proto: Vec<u8> = row.get(9)?;
+                let record_len = record_proto.len();
+                if !out.is_empty() && bytes.saturating_add(record_len) > max_bytes {
+                    break;
+                }
+                if out.is_empty() || bytes.saturating_add(record_len) <= max_bytes {
+                    bytes = bytes.saturating_add(record_len);
+                    out.push(StoredObservationReceipt {
+                        receipt_pk: row.get(0)?,
+                        observation_id: row.get(1)?,
+                        device_identity: row.get(2)?,
+                        scope: row.get(3)?,
+                        lifecycle: row.get(4)?,
+                        authority_epoch: row.get::<_, i64>(5)?.max(0) as u64,
+                        authority_instance: row.get::<_, i64>(6)?.max(0) as u64,
+                        collector_session_generation: row.get::<_, i64>(7)?.max(0) as u64,
+                        execution_generation: row.get::<_, i64>(8)?.max(0) as u64,
+                        record_proto,
+                    });
+                }
+                if out.len() >= limit {
+                    break;
+                }
+            }
+            Ok(out)
+        };
+        let first = read_page(after_receipt_pk)?;
+        if !first.is_empty() {
+            return Ok(first);
+        }
+        // Fair wraparound. This also covers a cursor left at the final row.
+        read_page(0).context("read observation replay rows")
     }
 
     /// Mark the graph-projection outcome for a durably received observation.
@@ -681,20 +712,36 @@ impl SqliteStore {
     ) -> Result<bool> {
         if !matches!(
             state,
-            "projected" | "projection_failed" | "authority_suppressed" | "untracked"
+            "projected"
+                | "historical_not_current"
+                | "projection_failed"
+                | "authority_suppressed"
+                | "permanent_unresolved"
+                | "untracked"
         ) {
             anyhow::bail!("unsupported observation projection state '{state}'");
         }
         let detail = detail.chars().take(512).collect::<String>();
         let now = now_ns();
         let db = self.db.lock().unwrap();
-        let changed = db.execute(
+        // Retryable projection failure is bounded. After eight recorded
+        // failures the row becomes explicitly permanent rather than causing
+        // an unbounded periodic retry loop; the original receipt remains
+        // retained as historical evidence either way.
+        let effective_state = if state == "projection_failed" {
+            "CASE WHEN projection_attempt_count + 1 >= 8 THEN 'permanent_unresolved' ELSE 'projection_failed' END"
+        } else {
+            "?2"
+        };
+        let sql = format!(
             "UPDATE operational_observation_receipts
-             SET projection_state = ?2, projection_error = ?3,
-                 projection_completed_at_ns = ?4, updated_at_ns = ?4
-             WHERE observation_id = ?1",
-            params![observation_id, state, detail, now],
-        )?;
+             SET projection_state = {effective_state}, projection_error = ?3,
+                 projection_completed_at_ns = ?4, updated_at_ns = ?4,
+                 projection_attempt_count = projection_attempt_count + CASE WHEN ?2 IN ('projection_failed','authority_suppressed') THEN 1 ELSE 0 END
+             WHERE observation_id = ?1
+               AND projection_state NOT IN ('projected','historical_not_current','permanent_unresolved')"
+        );
+        let changed = db.execute(&sql, params![observation_id, state, detail, now])?;
         Ok(changed == 1)
     }
 
@@ -702,7 +749,8 @@ impl SqliteStore {
         let db = self.db.lock().unwrap();
         db.query_row(
             "SELECT COUNT(*) FROM operational_observation_receipts
-             WHERE projection_state != 'projected'",
+             WHERE projection_state IN ('untracked','projection_failed')
+                OR (projection_state = 'authority_suppressed' AND projection_attempt_count < 8)",
             [],
             |row| row.get::<_, i64>(0),
         )
@@ -1661,6 +1709,38 @@ impl SqliteStore {
                 }
             }
             db.execute("PRAGMA user_version=18", [])
+                .context("failed to set schema version")?;
+        }
+
+        // Version 19: authority-qualified ordering and immutable evidence
+        // fingerprints for critical observation receipts. Collector transport
+        // epochs are meaningful only within one collector ordering domain;
+        // core-owned assignment/session rank columns establish replacement
+        // precedence before collector-local epoch/sequence comparison.
+        if user_version < 19 {
+            for statement in [
+                "ALTER TABLE operational_observation_receipts ADD COLUMN evidence_sha256 TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE operational_observation_receipts ADD COLUMN authority_epoch INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE operational_observation_receipts ADD COLUMN authority_instance INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE operational_observation_receipts ADD COLUMN collector_session_generation INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE operational_observation_receipts ADD COLUMN execution_generation INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE operational_observation_receipts ADD COLUMN projection_attempt_count INTEGER NOT NULL DEFAULT 0",
+            ] {
+                if let Err(error) = db.execute(statement, []) {
+                    if !is_duplicate_column_error(&error) {
+                        return Err(error)
+                            .context("schema v19 observation receipt migration failed");
+                    }
+                }
+            }
+            db.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_oor_subject_authority
+                 ON operational_observation_receipts(device_identity, scope, interface_name,
+                     authority_epoch, authority_instance, collector_session_generation,
+                     execution_generation, collector_epoch, collector_sequence);",
+            )
+            .context("schema v19 observation authority index migration failed")?;
+            db.execute("PRAGMA user_version=19", [])
                 .context("failed to set schema version")?;
         }
 
@@ -4876,6 +4956,12 @@ mod tests {
             collector_received_at_ns: 11,
             core_received_at_ns: 12,
             payload_sha256: digest.to_string(),
+            evidence_sha256: format!("evidence-{digest}"),
+            authority_epoch: 0,
+            authority_instance: 0,
+            collector_session_generation: 0,
+            execution_generation: 0,
+            historical_only: false,
             value_json: "{\"oper-state\":\"down\"}".to_string(),
             record_proto: format!("proto-{id}-{digest}").into_bytes(),
         }
@@ -4887,27 +4973,31 @@ mod tests {
         let store = open_at(&dir).expect("open");
         let original = observation_receipt("obs-1", 1, "digest-a");
 
-        assert_eq!(
-            store.record_observation_receipt(&original).expect("insert"),
-            ObservationReceiptDisposition::DurablyAccepted
-        );
+        assert!(matches!(
+            store
+                .admit_observation_receipt(&original, 10, 1_000_000)
+                .expect("insert"),
+            ObservationReceiptAdmission::DurablyAccepted { .. }
+        ));
         assert_eq!(
             store
-                .record_observation_receipt(&original)
+                .admit_observation_receipt(&original, 10, 1_000_000)
                 .expect("duplicate"),
-            ObservationReceiptDisposition::DuplicateAlreadyDurable
+            ObservationReceiptAdmission::DuplicateAlreadyDurable
         );
         assert_eq!(store.count_observation_receipts().expect("count"), 1);
 
         let contradictory = observation_receipt("obs-1", 1, "digest-b");
         assert_eq!(
             store
-                .record_observation_receipt(&contradictory)
+                .admit_observation_receipt(&contradictory, 10, 1_000_000)
                 .expect("conflict"),
-            ObservationReceiptDisposition::Conflict
+            ObservationReceiptAdmission::Conflict
         );
         assert_eq!(store.count_observation_receipts().expect("count"), 1);
-        let replay = store.observation_receipts_for_replay(10).expect("replay");
+        let replay = store
+            .observation_receipts_for_replay(10, 1024 * 1024, 0)
+            .expect("replay");
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].record_proto, original.record_proto);
         assert_eq!(
@@ -4924,10 +5014,12 @@ mod tests {
         let original = observation_receipt("obs-restart", 7, "digest-restart");
         {
             let store = open_at(&dir).expect("open");
-            assert_eq!(
-                store.record_observation_receipt(&original).expect("insert"),
-                ObservationReceiptDisposition::DurablyAccepted
-            );
+            assert!(matches!(
+                store
+                    .admit_observation_receipt(&original, 10, 1_000_000)
+                    .expect("insert"),
+                ObservationReceiptAdmission::DurablyAccepted { .. }
+            ));
         }
 
         // Reopening the same SQLite file is the controlled restart boundary:
@@ -4935,16 +5027,16 @@ mod tests {
         // acknowledgement or projection completion is implied by the row.
         let reopened = open_at(&dir).expect("reopen");
         let replay = reopened
-            .observation_receipts_for_replay(10)
+            .observation_receipts_for_replay(10, 1024 * 1024, 0)
             .expect("replay");
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].observation_id, "obs-restart");
         assert_eq!(replay[0].record_proto, original.record_proto);
         assert_eq!(
             reopened
-                .record_observation_receipt(&original)
+                .admit_observation_receipt(&original, 10, 1_000_000)
                 .expect("duplicate after reopen"),
-            ObservationReceiptDisposition::DuplicateAlreadyDurable
+            ObservationReceiptAdmission::DuplicateAlreadyDurable
         );
         assert_eq!(reopened.count_observation_receipts().expect("count"), 1);
     }
@@ -4954,12 +5046,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = open_at(&dir).expect("open");
         store
-            .record_observation_receipt(&observation_receipt("obs-2", 2, "digest-2"))
+            .admit_observation_receipt(&observation_receipt("obs-2", 2, "digest-2"), 10, 1_000_000)
             .expect("insert 2");
         store
-            .record_observation_receipt(&observation_receipt("obs-1", 1, "digest-1"))
+            .admit_observation_receipt(&observation_receipt("obs-1", 1, "digest-1"), 10, 1_000_000)
             .expect("insert 1");
-        let replay = store.observation_receipts_for_replay(10).expect("replay");
+        let replay = store
+            .observation_receipts_for_replay(10, 1024 * 1024, 0)
+            .expect("replay");
         assert_eq!(replay.len(), 2);
         assert_eq!(replay[0].observation_id, "obs-2");
         assert_eq!(replay[1].observation_id, "obs-1");
@@ -5010,6 +5104,348 @@ mod tests {
                 .latest_interface_receipt_position("inventory:device:1", "scope-a", "ethernet-1/1")
                 .expect("latest position"),
             Some(("epoch-a".to_string(), 103))
+        );
+    }
+
+    #[test]
+    fn changed_immutable_evidence_with_same_identity_is_conflict_not_duplicate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        let original = observation_receipt("obs-immutable", 1, "digest-same");
+        assert!(matches!(
+            store
+                .admit_observation_receipt(&original, 10, 1_000_000)
+                .expect("original"),
+            ObservationReceiptAdmission::DurablyAccepted { .. }
+        ));
+        let mut changed_timing = original.clone();
+        changed_timing.evidence_sha256 = "evidence-changed-event-time".to_string();
+        assert_eq!(
+            store
+                .admit_observation_receipt(&changed_timing, 10, 1_000_000)
+                .expect("changed retry"),
+            ObservationReceiptAdmission::Conflict
+        );
+        assert_eq!(store.count_observation_receipts().expect("count"), 1);
+    }
+
+    #[test]
+    fn authority_generation_orders_collector_replacement_before_transport_epoch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        let mut old_collector = observation_receipt("obs-old-authority", 9, "digest-old");
+        old_collector.authority_epoch = 1;
+        old_collector.authority_instance = 1;
+        old_collector.collector_epoch = "zz-future-skewed".to_string();
+        old_collector.oper_state = Some("up".to_string());
+        assert!(matches!(
+            store
+                .admit_observation_receipt(&old_collector, 10, 1_000_000)
+                .expect("old authority"),
+            ObservationReceiptAdmission::DurablyAccepted { .. }
+        ));
+
+        let mut new_collector = observation_receipt("obs-new-authority", 1, "digest-new");
+        new_collector.authority_epoch = 1;
+        new_collector.authority_instance = 2;
+        new_collector.collector_id = "collector-b".to_string();
+        new_collector.collector_epoch = "aa-correct-clock".to_string();
+        new_collector.session_id = "session-replacement".to_string();
+        new_collector.oper_state = Some("down".to_string());
+        match store
+            .admit_observation_receipt(&new_collector, 10, 1_000_000)
+            .expect("new authority")
+        {
+            ObservationReceiptAdmission::DurablyAccepted {
+                lifecycle,
+                stale_for_current_projection,
+            } => {
+                assert!(!stale_for_current_projection);
+                assert_eq!(lifecycle, "reconnect_baseline");
+            }
+            other => {
+                panic!("new authority must not be fenced by old collector clock, got {other:?}")
+            }
+        }
+        assert_eq!(
+            store
+                .latest_interface_receipt_position("inventory:device:1", "scope-a", "ethernet-1/1")
+                .expect("latest position"),
+            Some(("aa-correct-clock".to_string(), 1))
+        );
+    }
+
+    #[test]
+    fn delayed_stale_sequence_does_not_redefine_lifecycle_predecessor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        for (id, seq, state) in [("obs-101", 101, "up"), ("obs-103", 103, "up")] {
+            let mut rec = observation_receipt(id, seq, id);
+            rec.oper_state = Some(state.to_string());
+            store
+                .admit_observation_receipt(&rec, 10, 1_000_000)
+                .expect("initial admission");
+        }
+        let mut late = observation_receipt("obs-102", 102, "digest-late");
+        late.oper_state = Some("down".to_string());
+        match store
+            .admit_observation_receipt(&late, 10, 1_000_000)
+            .expect("late admission")
+        {
+            ObservationReceiptAdmission::DurablyAccepted { lifecycle, .. } => {
+                assert_eq!(lifecycle, "stale_evidence")
+            }
+            other => panic!("late row must be retained as stale evidence, got {other:?}"),
+        }
+        let mut next = observation_receipt("obs-104", 104, "digest-next");
+        next.oper_state = Some("up".to_string());
+        match store
+            .admit_observation_receipt(&next, 10, 1_000_000)
+            .expect("next admission")
+        {
+            ObservationReceiptAdmission::DurablyAccepted { lifecycle, .. } => {
+                assert_eq!(
+                    lifecycle, "repeated_equivalent_observation",
+                    "late sequence 102 must not become the continuous predecessor of 104"
+                )
+            }
+            other => panic!("sequence 104 admission failed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn withdrawal_breaks_positive_state_continuity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        let mut up = observation_receipt("obs-up", 1, "digest-up");
+        up.oper_state = Some("up".to_string());
+        store
+            .admit_observation_receipt(&up, 10, 1_000_000)
+            .expect("up");
+        let mut withdrawal = observation_receipt("obs-withdraw", 2, "digest-withdraw");
+        withdrawal.oper_state = None;
+        withdrawal.is_delete = true;
+        store
+            .admit_observation_receipt(&withdrawal, 10, 1_000_000)
+            .expect("withdrawal");
+        let mut down = observation_receipt("obs-down-after-withdrawal", 3, "digest-down");
+        down.oper_state = Some("down".to_string());
+        match store
+            .admit_observation_receipt(&down, 10, 1_000_000)
+            .expect("down")
+        {
+            ObservationReceiptAdmission::DurablyAccepted { lifecycle, .. } => {
+                assert_eq!(lifecycle, "unknown_interval")
+            }
+            other => panic!("down after withdrawal failed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lifecycle_classification_covers_required_transition_boundaries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        let cases = [
+            (
+                "obs-first-down",
+                1,
+                Some("down"),
+                false,
+                "baseline_observation",
+            ),
+            ("obs-up", 2, Some("up"), false, "observed_transition"),
+            ("obs-down", 3, Some("down"), false, "observed_transition"),
+            (
+                "obs-down-repeat",
+                4,
+                Some("down"),
+                false,
+                "repeated_equivalent_observation",
+            ),
+            ("obs-unknown", 5, Some("unknown"), false, "unknown_interval"),
+            (
+                "obs-up-after-unknown",
+                6,
+                Some("up"),
+                false,
+                "unknown_interval",
+            ),
+            ("obs-withdrawal", 7, None, true, "withdrawal"),
+            (
+                "obs-down-after-withdrawal",
+                8,
+                Some("down"),
+                false,
+                "unknown_interval",
+            ),
+        ];
+        for (id, sequence, state, delete, expected) in cases {
+            let mut rec = observation_receipt(id, sequence, id);
+            rec.oper_state = state.map(str::to_string);
+            rec.is_delete = delete;
+            match store
+                .admit_observation_receipt(&rec, 20, 1_000_000)
+                .expect("admission")
+            {
+                ObservationReceiptAdmission::DurablyAccepted { lifecycle, .. } => {
+                    assert_eq!(lifecycle, expected, "{id}")
+                }
+                other => panic!("{id} admission failed: {other:?}"),
+            }
+        }
+
+        let mut reconnect = observation_receipt("obs-reconnect", 9, "digest-reconnect");
+        reconnect.session_id = "session-reconnected".to_string();
+        reconnect.oper_state = Some("down".to_string());
+        match store
+            .admit_observation_receipt(&reconnect, 20, 1_000_000)
+            .expect("reconnect admission")
+        {
+            ObservationReceiptAdmission::DurablyAccepted { lifecycle, .. } => {
+                assert_eq!(lifecycle, "reconnect_baseline")
+            }
+            other => panic!("reconnect admission failed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn observation_receipt_positions_outside_signed_storage_range_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        let mut rec = observation_receipt("obs-range", 1, "digest-range");
+        rec.collector_sequence = i64::MAX as u64 + 1;
+        let error = store
+            .admit_observation_receipt(&rec, 10, 1_000_000)
+            .expect_err("out-of-range sequence must fail closed");
+        assert!(
+            error.to_string().contains("signed integer range"),
+            "{error:#}"
+        );
+        assert_eq!(store.count_observation_receipts().expect("count"), 0);
+    }
+
+    #[test]
+    fn replay_input_enforces_count_and_byte_budget_and_wraps_fairly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        for (id, sequence) in [("obs-r1", 1), ("obs-r2", 2), ("obs-r3", 3)] {
+            let mut rec = observation_receipt(id, sequence, id);
+            rec.record_proto = vec![b'x'; 32 + sequence as usize];
+            store
+                .admit_observation_receipt(&rec, 10, 1_000_000)
+                .expect("insert");
+        }
+        assert_eq!(
+            store
+                .observation_receipts_for_replay(2, 1024, 0)
+                .expect("count page")
+                .len(),
+            2,
+            "row-count page bound must be enforced"
+        );
+        let byte_page = store
+            .observation_receipts_for_replay(10, 70, 0)
+            .expect("byte page");
+        assert_eq!(
+            byte_page.len(),
+            2,
+            "33+34 bytes fit; adding the third 35-byte row exceeds 70"
+        );
+        let first_pk = byte_page[0].receipt_pk;
+        let wrapped = store
+            .observation_receipts_for_replay(10, 1024, first_pk + 2)
+            .expect("wrapped page");
+        assert_eq!(
+            wrapped[0].observation_id, "obs-r1",
+            "cursor wrap must remain fair"
+        );
+    }
+
+    #[test]
+    fn projection_retry_budget_becomes_explicitly_permanent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        store
+            .admit_observation_receipt(
+                &observation_receipt("obs-retry", 1, "digest"),
+                10,
+                1_000_000,
+            )
+            .expect("insert");
+        for _ in 0..7 {
+            assert!(
+                store
+                    .mark_observation_projection("obs-retry", "projection_failed", "retryable")
+                    .expect("mark failure")
+            );
+            assert_eq!(
+                store
+                    .observation_receipts_for_replay(10, 1024, 0)
+                    .expect("still replayable")
+                    .len(),
+                1
+            );
+        }
+        assert!(
+            store
+                .mark_observation_projection("obs-retry", "projection_failed", "retryable")
+                .expect("final failure")
+        );
+        assert!(
+            store
+                .observation_receipts_for_replay(10, 1024, 0)
+                .expect("terminal replay page")
+                .is_empty(),
+            "retry budget exhaustion must end repeated recovery work"
+        );
+        assert_eq!(
+            store
+                .count_pending_observation_projection()
+                .expect("pending"),
+            0,
+            "permanent unresolved evidence is retained but is not pending recovery work"
+        );
+    }
+
+    #[test]
+    fn authority_suppression_retry_budget_is_bounded_without_destroying_evidence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_at(&dir).expect("open");
+        store
+            .admit_observation_receipt(
+                &observation_receipt("obs-suppressed", 1, "digest"),
+                10,
+                1_000_000,
+            )
+            .expect("insert");
+        for _ in 0..8 {
+            assert!(
+                store
+                    .mark_observation_projection(
+                        "obs-suppressed",
+                        "authority_suppressed",
+                        "assignment unavailable"
+                    )
+                    .expect("mark suppression")
+            );
+        }
+        assert!(
+            store
+                .observation_receipts_for_replay(10, 1024, 0)
+                .expect("replay page")
+                .is_empty(),
+            "persistent authority suppression must not cause unbounded retry work"
+        );
+        assert_eq!(
+            store
+                .count_pending_observation_projection()
+                .expect("pending"),
+            0
+        );
+        assert_eq!(
+            store.count_observation_receipts().expect("count"),
+            1,
+            "suppressed evidence remains durably retained even after automatic recovery stops"
         );
     }
 
@@ -5155,7 +5591,11 @@ mod tests {
             .enumerate()
         {
             store
-                .record_observation_receipt(&observation_receipt(id, sequence as u64 + 1, "digest"))
+                .admit_observation_receipt(
+                    &observation_receipt(id, sequence as u64 + 1, "digest"),
+                    10,
+                    1_000_000,
+                )
                 .expect("insert");
         }
         store
@@ -5165,7 +5605,7 @@ mod tests {
             .mark_observation_projection("obs-failed", "projection_failed", "write failed")
             .expect("mark failed");
         let replay_ids: Vec<_> = store
-            .observation_receipts_for_replay(10)
+            .observation_receipts_for_replay(10, 1024 * 1024, 0)
             .expect("replay")
             .into_iter()
             .map(|row| row.observation_id)

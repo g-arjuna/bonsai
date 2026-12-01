@@ -88,6 +88,7 @@ struct Lab {
     addr: std::net::SocketAddr,
     sqlite: Arc<SqliteStore>,
     registry: Arc<ApiRegistry>,
+    sessions: Arc<bonsai::subscription_sessions::SubscriptionSessionRegistry>,
     graph: Arc<GraphStore>,
     bus_rx: tokio::sync::broadcast::Receiver<Arc<bonsai::telemetry::TelemetryUpdate>>,
     plaintext: bool,
@@ -139,6 +140,7 @@ async fn start_lab_mode(pki: Option<&Pki>, use_tls: bool, policy: AuthPolicy) ->
         vec![],
     ));
     let sidecars = Arc::new(SidecarRegistry::new(vec![]));
+    let sessions = Arc::new(bonsai::subscription_sessions::SubscriptionSessionRegistry::new());
 
     let svc = CoreService::new(
         Arc::clone(&graph),
@@ -152,6 +154,7 @@ async fn start_lab_mode(pki: Option<&Pki>, use_tls: bool, policy: AuthPolicy) ->
         None,
         None,
     )
+    .with_session_registry(Arc::clone(&sessions))
     .with_auth_policy(policy);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -190,6 +193,7 @@ async fn start_lab_mode(pki: Option<&Pki>, use_tls: bool, policy: AuthPolicy) ->
         addr,
         sqlite,
         registry,
+        sessions,
         graph,
         bus_rx,
         plaintext: !use_tls,
@@ -473,12 +477,12 @@ fn telemetry_update(
     }
 }
 
-fn critical_gnmi_path_bytes() -> Vec<u8> {
+fn critical_gnmi_path_bytes_with_origin(origin: &str) -> Vec<u8> {
     use prost::Message;
     let mut key = std::collections::HashMap::new();
     key.insert("name".to_string(), "ethernet-1/1".to_string());
     let path = bonsai::proto::gnmi::Path {
-        origin: String::new(),
+        origin: origin.to_string(),
         elem: vec![bonsai::proto::gnmi::PathElem {
             name: "srl_nokia-interfaces:interface".to_string(),
             key,
@@ -490,6 +494,10 @@ fn critical_gnmi_path_bytes() -> Vec<u8> {
     let mut framed = (encoded.len() as u32).to_le_bytes().to_vec();
     framed.extend_from_slice(&encoded);
     framed
+}
+
+fn critical_gnmi_path_bytes() -> Vec<u8> {
+    critical_gnmi_path_bytes_with_origin("")
 }
 
 fn critical_interface_update(
@@ -536,6 +544,51 @@ fn critical_device(address: &str, collector_id: &str, external_id: &str) -> Targ
     );
     t.external_id = Some(external_id.to_string());
     t
+}
+
+fn admit_verified_critical_session(
+    lab: &Lab,
+    target: &str,
+    collector_id: &str,
+    session_id: &str,
+    execution_generation: u64,
+) {
+    use bonsai::subscription_sessions::{SessionLifecycleEvent, state};
+    for (offset, lifecycle_state) in [
+        (1, state::SUBMITTED),
+        (2, state::SYNCHRONIZING),
+        (3, state::SYNCHRONIZED),
+    ] {
+        let outcome = lab.sessions.apply(
+            &SessionLifecycleEvent {
+                collector_id: collector_id.to_string(),
+                target: target.to_string(),
+                plan_id: "plan-critical".to_string(),
+                session_id: session_id.to_string(),
+                state: lifecycle_state.to_string(),
+                transition_seq: execution_generation * 10 + offset,
+                authority_epoch: 1,
+                assignment_generation: 1,
+                authority_instance: 1,
+                collector_session_generation: 1,
+                execution_generation,
+                occurred_at_ns: offset as i64,
+                detail: String::new(),
+                submitted_paths: Vec::new(),
+                acquisition: "automatic".to_string(),
+                schema_binding: None,
+            },
+            true,
+        );
+        assert!(
+            matches!(
+                outcome,
+                bonsai::subscription_sessions::ApplyOutcome::Applied
+                    | bonsai::subscription_sessions::ApplyOutcome::Duplicate
+            ),
+            "session seeding failed for {lifecycle_state}: {outcome:?}"
+        );
+    }
 }
 
 async fn ingest_updates(
@@ -2576,6 +2629,7 @@ async fn critical_interface_receipt_is_durable_idempotent_and_conflict_safe() {
         critical_device("10.8.0.1:57400", "site-a", "inventory:dc-a:device:rtr-a"),
     );
     let mut client = mtls_client(&lab, &pki, &cert_a).await;
+    admit_verified_critical_session(&lab, "10.8.0.1:57400", "site-a", "session-critical", 1);
 
     let up = critical_interface_update("site-a", "10.8.0.1:57400", "obs-up", 1, "up");
     let resp = ingest_updates_full(&mut client, vec![up.clone()])
@@ -2613,6 +2667,47 @@ async fn critical_interface_receipt_is_durable_idempotent_and_conflict_safe() {
     assert!(resp.outcomes[0].detail.contains("conflicts"), "{resp:?}");
     assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 1);
     assert_eq!(lab.sqlite.count_observation_rejections().unwrap(), 1);
+
+    // Changed immutable source-event timing is likewise contradictory retry
+    // evidence, not an equivalent duplicate of the originally admitted row.
+    let mut changed_time = up.clone();
+    changed_time.timestamp_ns += 1_000_000_000;
+    changed_time.collector_received_at_ns += 1_000_000_000;
+    let resp = ingest_updates_full(&mut client, vec![changed_time])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert!(resp.outcomes[0].detail.contains("conflicts"), "{resp:?}");
+
+    // Collector receipt timing, structured path evidence and delete semantics
+    // are independently immutable. Changing any one of them under the same
+    // observation identity is contradictory evidence, never a duplicate or an
+    // overwrite of the original durable row.
+    let mut changed_receipt_time = up.clone();
+    changed_receipt_time.collector_received_at_ns += 1;
+    let resp = ingest_updates_full(&mut client, vec![changed_receipt_time])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert!(resp.outcomes[0].detail.contains("conflicts"), "{resp:?}");
+
+    let mut changed_structured_path = up.clone();
+    changed_structured_path.gnmi_path = critical_gnmi_path_bytes_with_origin("changed-origin");
+    let resp = ingest_updates_full(&mut client, vec![changed_structured_path])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert!(resp.outcomes[0].detail.contains("conflicts"), "{resp:?}");
+
+    let mut changed_delete = up.clone();
+    changed_delete.is_delete = true;
+    changed_delete.value_msgpack = rmp_serde::to_vec(&serde_json::Value::Null).unwrap();
+    let resp = ingest_updates_full(&mut client, vec![changed_delete])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert!(resp.outcomes[0].detail.contains("conflicts"), "{resp:?}");
+    assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 1);
 
     // A newer authoritative position is durable. Replaying the older exact
     // identity afterwards remains duplicate_already_durable rather than being
@@ -2655,6 +2750,13 @@ async fn critical_interface_receipt_is_durable_idempotent_and_conflict_safe() {
     let mut reconnect =
         critical_interface_update("site-a", "10.8.0.1:57400", "obs-reconnect", 3, "down");
     reconnect.session_id = "session-critical-reconnect".to_string();
+    admit_verified_critical_session(
+        &lab,
+        "10.8.0.1:57400",
+        "site-a",
+        "session-critical-reconnect",
+        2,
+    );
     let resp = ingest_updates_full(&mut client, vec![reconnect])
         .await
         .unwrap();
@@ -2685,10 +2787,13 @@ async fn critical_interface_receipt_is_durable_idempotent_and_conflict_safe() {
     // historical evidence, not terminal rejection. It is durably retained and
     // receipt-classified stale for current projection; the newer position
     // remains the projected state.
-    let newer = critical_interface_update("site-a", "10.8.0.1:57400", "obs-newer", 6, "up");
+    let mut newer = critical_interface_update("site-a", "10.8.0.1:57400", "obs-newer", 6, "up");
+    newer.session_id = "session-critical-reconnect".to_string();
     let resp = ingest_updates_full(&mut client, vec![newer]).await.unwrap();
     assert_eq!(resp.durably_accepted, 1, "{resp:?}");
-    let delayed = critical_interface_update("site-a", "10.8.0.1:57400", "obs-delayed", 5, "down");
+    let mut delayed =
+        critical_interface_update("site-a", "10.8.0.1:57400", "obs-delayed", 5, "down");
+    delayed.session_id = "session-critical-reconnect".to_string();
     let resp = ingest_updates_full(&mut client, vec![delayed])
         .await
         .unwrap();
@@ -2735,6 +2840,10 @@ async fn critical_interface_receipt_denies_unassigned_or_noncanonical_targets() 
     );
     no_external.external_id = None;
     add_device(&lab.registry, no_external);
+    add_device(
+        &lab.registry,
+        critical_device("10.8.0.5:57400", "site-a", "inventory:dc-a:device:rtr-e"),
+    );
     let mut client = mtls_client(&lab, &pki, &cert_a).await;
 
     // The authenticated collector cannot assert critical observations for a
@@ -2759,6 +2868,25 @@ async fn critical_interface_receipt_denies_unassigned_or_noncanonical_targets() 
         resp.outcomes[0]
             .detail
             .contains("canonical external device identity"),
+        "{resp:?}"
+    );
+    assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 0);
+
+    // Nonempty plan/session strings are not authority: a fabricated session
+    // for an otherwise valid assigned canonical target is terminally rejected.
+    let fabricated = critical_interface_update(
+        "site-a",
+        "10.8.0.5:57400",
+        "obs-fabricated-session",
+        1,
+        "down",
+    );
+    let resp = ingest_updates_full(&mut client, vec![fabricated])
+        .await
+        .unwrap();
+    assert_eq!(resp.rejected, 1, "{resp:?}");
+    assert!(
+        resp.outcomes[0].detail.contains("verified acquisition"),
         "{resp:?}"
     );
     assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 0);
@@ -2790,7 +2918,7 @@ async fn critical_interface_receipt_denies_unassigned_or_noncanonical_targets() 
     assert_eq!(resp.outcomes[0].disposition, "terminal_rejection");
     assert!(resp.outcomes[0].detail.contains("undecodable"), "{resp:?}");
     assert_eq!(lab.sqlite.count_observation_receipts().unwrap(), 0);
-    assert_eq!(lab.sqlite.count_observation_rejections().unwrap(), 4);
+    assert_eq!(lab.sqlite.count_observation_rejections().unwrap(), 5);
 }
 
 #[tokio::test]
@@ -2804,6 +2932,7 @@ async fn critical_receipt_replay_does_not_reacquire_revoked_assignment_authority
         critical_device("10.8.0.4:57400", "site-a", "inventory:dc-a:device:rtr-d"),
     );
     let mut client = mtls_client(&lab, &pki, &cert_a).await;
+    admit_verified_critical_session(&lab, "10.8.0.4:57400", "site-a", "session-critical", 1);
     let accepted = critical_interface_update("site-a", "10.8.0.4:57400", "obs-replay", 1, "up");
     let resp = ingest_updates_full(&mut client, vec![accepted])
         .await
@@ -2835,8 +2964,10 @@ async fn critical_receipt_replay_does_not_reacquire_revoked_assignment_authority
         "revoked replay unexpectedly reached the volatile bus"
     );
 
-    // Restoring the assignment permits recovery republication, with canonical
-    // inventory metadata rather than collector-claimed vendor/hostname.
+    // Restoring the assignment permits recovery republication only when the
+    // current canonical external identity is exactly the originally admitted
+    // subject. First restore the same address/collector under a different
+    // canonical device identity: nonempty external identity is not equivalence.
     lab.registry
         .assign_device_with_audit(
             "10.8.0.4:57400",
@@ -2844,6 +2975,34 @@ async fn critical_receipt_replay_does_not_reacquire_revoked_assignment_authority
             "test",
             "restore",
         )
+        .unwrap();
+    let mut replacement_subject = lab
+        .registry
+        .find_by_canonical_address("10.8.0.4:57400")
+        .unwrap()
+        .expect("target exists");
+    replacement_subject.external_id = Some("inventory:dc-a:device:replacement".to_string());
+    lab.registry
+        .update_device_with_audit(replacement_subject, "test", "replace_subject")
+        .unwrap();
+    let stats = bonsai::ingest::replay_critical_observation_receipts(
+        &lab.sqlite,
+        &lab.registry,
+        &replay_bus,
+        10,
+    )
+    .unwrap();
+    assert_eq!(stats.republished, 0);
+    assert_eq!(stats.authority_suppressed, 1);
+
+    let mut original_subject = lab
+        .registry
+        .find_by_canonical_address("10.8.0.4:57400")
+        .unwrap()
+        .expect("target exists");
+    original_subject.external_id = Some("inventory:dc-a:device:rtr-d".to_string());
+    lab.registry
+        .update_device_with_audit(original_subject, "test", "restore_subject")
         .unwrap();
     let stats = bonsai::ingest::replay_critical_observation_receipts(
         &lab.sqlite,
@@ -2870,6 +3029,89 @@ async fn critical_receipt_replay_does_not_reacquire_revoked_assignment_authority
     let metadata = republished.critical_observation.as_ref().unwrap();
     assert_eq!(metadata.device_identity, "inventory:dc-a:device:rtr-d");
     assert_eq!(metadata.scope, "dc-a");
+}
+
+#[tokio::test]
+async fn corrupt_replay_record_is_permanent_and_does_not_block_independent_evidence() {
+    let pki = make_pki();
+    let lab = start_lab(&pki).await;
+    let cert_a = issue_leaf(&pki, "collector-a", false);
+    bind_collector(&lab.sqlite, "site-a", &cert_a.fingerprint);
+    add_device(
+        &lab.registry,
+        critical_device("10.8.0.5:57400", "site-a", "inventory:dc-a:device:rtr-e"),
+    );
+    let mut client = mtls_client(&lab, &pki, &cert_a).await;
+    admit_verified_critical_session(&lab, "10.8.0.5:57400", "site-a", "session-critical", 1);
+    let corrupt = critical_interface_update("site-a", "10.8.0.5:57400", "obs-corrupt", 1, "up");
+    let valid = critical_interface_update(
+        "site-a",
+        "10.8.0.5:57400",
+        "obs-valid-after-corrupt",
+        2,
+        "down",
+    );
+    let resp = ingest_updates_full(&mut client, vec![corrupt, valid])
+        .await
+        .unwrap();
+    assert_eq!(resp.durably_accepted, 2, "{resp:?}");
+
+    // Simulate retained-store corruption after admission. Replay must fail
+    // closed for that record without skipping or repeatedly starving the
+    // independent valid receipt behind it.
+    let db_path = lab
+        ._dir
+        .path()
+        .join(bonsai::sqlite_store::CONFIG_DB_FILE_NAME);
+    let conn = rusqlite::Connection::open(db_path).unwrap();
+    conn.execute(
+        "UPDATE operational_observation_receipts SET record_proto = X'00FF'
+         WHERE observation_id = 'obs-corrupt'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let replay_bus = InProcessBus::new(16);
+    let mut replay_rx = replay_bus.subscribe();
+    let stats = bonsai::ingest::replay_critical_observation_receipts(
+        &lab.sqlite,
+        &lab.registry,
+        &replay_bus,
+        10,
+    )
+    .unwrap();
+    assert_eq!(stats.rows_read, 2);
+    assert_eq!(stats.permanently_unresolved, 1);
+    assert_eq!(stats.republished, 1);
+    assert_eq!(stats.authority_suppressed, 0);
+    let republished = tokio::time::timeout(Duration::from_secs(2), replay_rx.recv())
+        .await
+        .expect("replay receive timeout")
+        .expect("replay bus receive");
+    assert_eq!(
+        republished
+            .critical_observation
+            .as_ref()
+            .map(|m| m.observation_id.as_str()),
+        Some("obs-valid-after-corrupt")
+    );
+
+    let conn = rusqlite::Connection::open(
+        lab._dir
+            .path()
+            .join(bonsai::sqlite_store::CONFIG_DB_FILE_NAME),
+    )
+    .unwrap();
+    let corrupt_state: String = conn
+        .query_row(
+            "SELECT projection_state FROM operational_observation_receipts
+             WHERE observation_id = 'obs-corrupt'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(corrupt_state, "permanent_unresolved");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

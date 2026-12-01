@@ -148,6 +148,42 @@ fn structured_delete_is_oper_state(update: &TelemetryUpdate, selected: &str) -> 
         })
 }
 
+/// Structured positive qualification for the supported oper-state family.
+/// The structured evidence must terminate at the interface container, the
+/// state container, or an exact oper-state leaf. Merely carrying the same
+/// interface key for an unrelated leaf never authenticates an oper-state
+/// payload.
+fn structured_positive_is_oper_state(update: &TelemetryUpdate, selected: &str) -> bool {
+    !update.gnmi_path.is_empty()
+        && update.gnmi_path.iter().all(|path| {
+            let mut interface_index = None;
+            for (index, elem) in path.elem.iter().enumerate() {
+                if local_elem_name(&elem.name) == "interface" {
+                    if interface_index.is_some() {
+                        return false;
+                    }
+                    interface_index = Some(index);
+                }
+            }
+            let Some(index) = interface_index else {
+                return false;
+            };
+            if path.elem[index].key.get("name").map(String::as_str) != Some(selected) {
+                return false;
+            }
+            let tail = path.elem[index + 1..]
+                .iter()
+                .map(|elem| local_elem_name(&elem.name))
+                .collect::<Vec<_>>()
+                .join("/");
+            tail.is_empty()
+                || tail == "state"
+                || tail == "oper-state"
+                || tail == "oper-status"
+                || tail == "state/oper-status"
+        })
+}
+
 fn flattened_interface_name(path: &str) -> Option<(String, String)> {
     let start = path.find("interface[name=")? + "interface[name=".len();
     let rest = &path[start..];
@@ -169,7 +205,14 @@ pub fn interface_name(update: &TelemetryUpdate) -> Option<String> {
     let name = if update.gnmi_path.is_empty() {
         flattened_name
     } else {
-        structured_interface_name(update)?
+        let structured = structured_interface_name(update)?;
+        if structured != flattened_name {
+            return None;
+        }
+        if !update.is_delete && !structured_positive_is_oper_state(update, &structured) {
+            return None;
+        }
+        structured
     };
     // Deletes are critical only at the interface container or at the exact
     // supported oper-state leaf. A delete of an unrelated child/statistics
@@ -203,9 +246,89 @@ pub fn payload_digest(path: &str, value: &serde_json::Value, is_delete: bool) ->
         "value": value,
     })
     .to_string();
+    sha256_hex(canonical.as_bytes())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
-    h.update(canonical.as_bytes());
+    h.update(bytes);
     format!("{:x}", h.finalize())
+}
+
+fn canonical_gnmi_path(path: &crate::proto::gnmi::Path) -> serde_json::Value {
+    serde_json::json!({
+        "origin": path.origin,
+        "target": path.target,
+        "elem": path.elem.iter().map(|elem| {
+            let mut keys: Vec<_> = elem.key.iter().collect();
+            keys.sort_by(|a, b| a.0.cmp(b.0));
+            serde_json::json!({
+                "name": elem.name,
+                "key": keys.into_iter().map(|(k, v)| serde_json::json!([k, v])).collect::<Vec<_>>(),
+            })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// Canonical immutable evidence fingerprint for durable receipt equivalence.
+/// It binds the source-claimed subject/session/provenance, source event-time
+/// evidence, collector receipt time, structured gNMI paths and normalized
+/// payload semantics. Core-resolved inventory metadata, mutable processing
+/// state and transport retry annotations are deliberately excluded.
+#[allow(clippy::too_many_arguments)]
+pub fn immutable_evidence_digest(
+    observation_id: &str,
+    observation_class: &str,
+    collector_id: &str,
+    collector_epoch: &str,
+    collector_sequence: u64,
+    target_address: &str,
+    plan_id: &str,
+    session_id: &str,
+    source_protocol: &str,
+    event_time_ns: i64,
+    event_time_quality: &str,
+    collector_received_at_ns: i64,
+    gnmi_path: &[crate::proto::gnmi::Path],
+    payload_sha256: &str,
+) -> String {
+    let canonical = serde_json::json!({
+        "observation_id": observation_id,
+        "observation_class": observation_class,
+        "collector_id": collector_id,
+        "collector_epoch": collector_epoch,
+        "collector_sequence": collector_sequence,
+        "target_address": target_address,
+        "plan_id": plan_id,
+        "session_id": session_id,
+        "source_protocol": source_protocol,
+        "event_time_ns": event_time_ns,
+        "event_time_quality": event_time_quality,
+        "collector_received_at_ns": collector_received_at_ns,
+        "gnmi_path": gnmi_path.iter().map(canonical_gnmi_path).collect::<Vec<_>>(),
+        "payload_sha256": payload_sha256,
+    })
+    .to_string();
+    sha256_hex(canonical.as_bytes())
+}
+
+/// Core-owned authority position used before collector-local transport order.
+/// The first four fields totally order assignment/session replacements under
+/// Core authority. Collector epoch/sequence participate only inside the same
+/// authority/execution domain, so collector clock skew in an obsolete domain
+/// cannot fence evidence from a newer authoritative assignment.
+pub type AuthorityPosition = (u64, u64, u64, u64, String, u64);
+
+pub fn authority_position_cmp(
+    left: &AuthorityPosition,
+    right: &AuthorityPosition,
+) -> std::cmp::Ordering {
+    let left_rank = (left.0, left.1, left.2, left.3);
+    let right_rank = (right.0, right.1, right.2, right.3);
+    left_rank
+        .cmp(&right_rank)
+        .then_with(|| left.4.cmp(&right.4))
+        .then_with(|| left.5.cmp(&right.5))
 }
 
 /// Classify an oper-state observation against the prior observation accepted
@@ -271,6 +394,12 @@ pub fn validate_transport_identity(
     }
     if collector_sequence == 0 {
         return Err("collector_sequence must be non-zero".to_string());
+    }
+    if collector_sequence > i64::MAX as u64 {
+        return Err(
+            "collector_sequence exceeds the supported SQLite/graph signed integer range"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -427,6 +556,118 @@ mod tests {
         assert_ne!(
             payload_digest("interface[name=x]", &value, false),
             payload_digest("interface[name=x]", &serde_json::Value::Null, true)
+        );
+    }
+
+    fn evidence_digest_fixture(
+        event_time_ns: i64,
+        collector_received_at_ns: i64,
+        plan_id: &str,
+        session_id: &str,
+        gnmi_path: &[crate::proto::gnmi::Path],
+        payload_sha256: &str,
+    ) -> String {
+        immutable_evidence_digest(
+            "obs-1",
+            CLASS_INTERFACE_OPER_STATE,
+            "collector-a",
+            "00000000000000000001",
+            1,
+            "192.0.2.1:57400",
+            plan_id,
+            session_id,
+            "gnmi",
+            event_time_ns,
+            "source_reported_unverified",
+            collector_received_at_ns,
+            gnmi_path,
+            payload_sha256,
+        )
+    }
+
+    #[test]
+    fn immutable_evidence_digest_binds_timing_provenance_path_and_payload() {
+        let path = structured_path(vec![
+            ("interfaces", None),
+            ("interface", Some("ethernet-1/1")),
+            ("state", None),
+            ("oper-status", None),
+        ]);
+        let base = evidence_digest_fixture(10, 11, "plan", "session", &[path.clone()], "payload-a");
+        assert_eq!(
+            base,
+            evidence_digest_fixture(10, 11, "plan", "session", &[path.clone()], "payload-a"),
+            "exact retry evidence is equivalent"
+        );
+        for (name, digest) in [
+            (
+                "source event time",
+                evidence_digest_fixture(11, 11, "plan", "session", &[path.clone()], "payload-a"),
+            ),
+            (
+                "collector receipt time",
+                evidence_digest_fixture(10, 12, "plan", "session", &[path.clone()], "payload-a"),
+            ),
+            (
+                "plan provenance",
+                evidence_digest_fixture(10, 11, "plan-b", "session", &[path.clone()], "payload-a"),
+            ),
+            (
+                "session provenance",
+                evidence_digest_fixture(10, 11, "plan", "session-b", &[path.clone()], "payload-a"),
+            ),
+            (
+                "normalized payload",
+                evidence_digest_fixture(10, 11, "plan", "session", &[path.clone()], "payload-b"),
+            ),
+        ] {
+            assert_ne!(
+                base, digest,
+                "{name} must change immutable evidence identity"
+            );
+        }
+
+        let mut changed_path = path.clone();
+        changed_path.elem[1]
+            .key
+            .insert("name".to_string(), "ethernet-1/2".to_string());
+        assert_ne!(
+            base,
+            evidence_digest_fixture(10, 11, "plan", "session", &[changed_path], "payload-a"),
+            "structured gnmi path must change immutable evidence identity"
+        );
+
+        let mut delete_payload = payload_digest(
+            "interface[name=ethernet-1/1]",
+            &serde_json::Value::Null,
+            true,
+        );
+        assert_ne!(
+            payload_digest(
+                "interface[name=ethernet-1/1]",
+                &serde_json::Value::Null,
+                false
+            ),
+            delete_payload,
+            "delete semantics are part of the normalized payload digest"
+        );
+        delete_payload.push('x');
+        assert_ne!(
+            base,
+            evidence_digest_fixture(10, 11, "plan", "session", &[path], &delete_payload),
+            "changed delete/payload digest must conflict"
+        );
+    }
+
+    #[test]
+    fn transport_sequence_outside_signed_storage_range_is_rejected() {
+        assert!(
+            validate_transport_identity("obs", "00000000000000000001", i64::MAX as u64).is_ok()
+        );
+        assert!(
+            validate_transport_identity("obs", "00000000000000000001", i64::MAX as u64 + 1)
+                .unwrap_err()
+                .contains("signed integer range")
         );
     }
 
