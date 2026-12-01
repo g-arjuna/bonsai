@@ -178,18 +178,32 @@ pub enum ObservationReceiptAdmission {
     QuotaExhausted,
 }
 
-/// Durable receipt row sufficient for deterministic restart replay.
+/// Durable receipt row sufficient for deterministic restart replay and for
+/// exact duplicate reconstruction without reinterpreting the evidence under
+/// newly granted authority.
 #[derive(Debug, Clone)]
 pub struct StoredObservationReceipt {
     pub receipt_pk: i64,
     pub observation_id: String,
+    pub observation_class: String,
+    pub collector_id: String,
+    pub collector_epoch: String,
+    pub collector_sequence: u64,
+    pub target_address: String,
     pub device_identity: String,
     pub scope: String,
+    pub interface_name: String,
+    pub plan_id: String,
+    pub session_id: String,
+    pub is_delete: bool,
     pub lifecycle: String,
+    pub payload_sha256: String,
+    pub evidence_sha256: String,
     pub authority_epoch: u64,
     pub authority_instance: u64,
     pub collector_session_generation: u64,
     pub execution_generation: u64,
+    pub projection_state: String,
     pub record_proto: Vec<u8>,
 }
 
@@ -653,9 +667,12 @@ impl SqliteStore {
         let db = self.db.lock().unwrap();
         let read_page = |after_pk: i64| -> Result<Vec<StoredObservationReceipt>> {
             let mut stmt = db.prepare(
-                "SELECT receipt_pk, observation_id, device_identity, scope, lifecycle,
-                        authority_epoch, authority_instance, collector_session_generation,
-                        execution_generation, record_proto
+                "SELECT receipt_pk, observation_id, observation_class, collector_id,
+                        collector_epoch, collector_sequence, target_address, device_identity,
+                        scope, interface_name, plan_id, session_id, is_delete, lifecycle,
+                        payload_sha256, evidence_sha256, authority_epoch, authority_instance,
+                        collector_session_generation, execution_generation, projection_state,
+                        record_proto
                  FROM operational_observation_receipts
                  WHERE (projection_state IN ('untracked','projection_failed')
                         OR (projection_state = 'authority_suppressed'
@@ -667,7 +684,7 @@ impl SqliteStore {
             let mut out = Vec::new();
             let mut bytes = 0usize;
             while let Some(row) = rows.next()? {
-                let record_proto: Vec<u8> = row.get(9)?;
+                let record_proto: Vec<u8> = row.get(21)?;
                 let record_len = record_proto.len();
                 if !out.is_empty() && bytes.saturating_add(record_len) > max_bytes {
                     break;
@@ -677,13 +694,25 @@ impl SqliteStore {
                     out.push(StoredObservationReceipt {
                         receipt_pk: row.get(0)?,
                         observation_id: row.get(1)?,
-                        device_identity: row.get(2)?,
-                        scope: row.get(3)?,
-                        lifecycle: row.get(4)?,
-                        authority_epoch: row.get::<_, i64>(5)?.max(0) as u64,
-                        authority_instance: row.get::<_, i64>(6)?.max(0) as u64,
-                        collector_session_generation: row.get::<_, i64>(7)?.max(0) as u64,
-                        execution_generation: row.get::<_, i64>(8)?.max(0) as u64,
+                        observation_class: row.get(2)?,
+                        collector_id: row.get(3)?,
+                        collector_epoch: row.get(4)?,
+                        collector_sequence: row.get::<_, i64>(5)?.max(0) as u64,
+                        target_address: row.get(6)?,
+                        device_identity: row.get(7)?,
+                        scope: row.get(8)?,
+                        interface_name: row.get(9)?,
+                        plan_id: row.get(10)?,
+                        session_id: row.get(11)?,
+                        is_delete: row.get::<_, i64>(12)? != 0,
+                        lifecycle: row.get(13)?,
+                        payload_sha256: row.get(14)?,
+                        evidence_sha256: row.get(15)?,
+                        authority_epoch: row.get::<_, i64>(16)?.max(0) as u64,
+                        authority_instance: row.get::<_, i64>(17)?.max(0) as u64,
+                        collector_session_generation: row.get::<_, i64>(18)?.max(0) as u64,
+                        execution_generation: row.get::<_, i64>(19)?.max(0) as u64,
+                        projection_state: row.get(20)?,
                         record_proto,
                     });
                 }
@@ -699,6 +728,55 @@ impl SqliteStore {
         }
         // Fair wraparound. This also covers a cursor left at the final row.
         read_page(0).context("read observation replay rows")
+    }
+
+    /// Fetch the complete durable identity/authority metadata for one receipt.
+    /// Exact transport retries use this original admitted context; they must
+    /// not be reinterpreted under whatever assignment/session authority happens
+    /// to be current when the retry arrives.
+    pub fn observation_receipt_durable_identity(
+        &self,
+        observation_id: &str,
+    ) -> Result<Option<StoredObservationReceipt>> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT receipt_pk, observation_id, observation_class, collector_id,
+                    collector_epoch, collector_sequence, target_address, device_identity,
+                    scope, interface_name, plan_id, session_id, is_delete, lifecycle,
+                    payload_sha256, evidence_sha256, authority_epoch, authority_instance,
+                    collector_session_generation, execution_generation, projection_state,
+                    record_proto
+             FROM operational_observation_receipts WHERE observation_id = ?1",
+            params![observation_id],
+            |row| {
+                Ok(StoredObservationReceipt {
+                    receipt_pk: row.get(0)?,
+                    observation_id: row.get(1)?,
+                    observation_class: row.get(2)?,
+                    collector_id: row.get(3)?,
+                    collector_epoch: row.get(4)?,
+                    collector_sequence: row.get::<_, i64>(5)?.max(0) as u64,
+                    target_address: row.get(6)?,
+                    device_identity: row.get(7)?,
+                    scope: row.get(8)?,
+                    interface_name: row.get(9)?,
+                    plan_id: row.get(10)?,
+                    session_id: row.get(11)?,
+                    is_delete: row.get::<_, i64>(12)? != 0,
+                    lifecycle: row.get(13)?,
+                    payload_sha256: row.get(14)?,
+                    evidence_sha256: row.get(15)?,
+                    authority_epoch: row.get::<_, i64>(16)?.max(0) as u64,
+                    authority_instance: row.get::<_, i64>(17)?.max(0) as u64,
+                    collector_session_generation: row.get::<_, i64>(18)?.max(0) as u64,
+                    execution_generation: row.get::<_, i64>(19)?.max(0) as u64,
+                    projection_state: row.get(20)?,
+                    record_proto: row.get(21)?,
+                })
+            },
+        )
+        .optional()
+        .context("query durable observation receipt identity")
     }
 
     /// Mark the graph-projection outcome for a durably received observation.
@@ -742,6 +820,31 @@ impl SqliteStore {
                AND projection_state NOT IN ('projected','historical_not_current','permanent_unresolved')"
         );
         let changed = db.execute(&sql, params![observation_id, state, detail, now])?;
+        Ok(changed == 1)
+    }
+
+    /// Explicitly requeue one authority-suppressed receipt after an operator
+    /// has restored the intended assignment/binding. Automatic periodic replay
+    /// stops at the bounded retry budget; this narrow recovery operation is
+    /// the deliberate boundary that admits the retained receipt to one fresh
+    /// bounded replay cycle. It never resurrects projected, historical or
+    /// permanently unresolved rows.
+    pub fn requeue_authority_suppressed_observation_projection(
+        &self,
+        observation_id: &str,
+    ) -> Result<bool> {
+        let now = now_ns();
+        let db = self.db.lock().unwrap();
+        let changed = db.execute(
+            "UPDATE operational_observation_receipts
+             SET projection_attempt_count = 0,
+                 projection_error = 'operator authority restoration requeue',
+                 projection_completed_at_ns = NULL,
+                 updated_at_ns = ?2
+             WHERE observation_id = ?1
+               AND projection_state = 'authority_suppressed'",
+            params![observation_id, now],
+        )?;
         Ok(changed == 1)
     }
 
@@ -5446,6 +5549,29 @@ mod tests {
             store.count_observation_receipts().expect("count"),
             1,
             "suppressed evidence remains durably retained even after automatic recovery stops"
+        );
+
+        // Automatic reconsideration deliberately ends at the budget. Recovery
+        // after authority restoration is an explicit operator requeue of the
+        // retained row, which starts one fresh bounded replay cycle rather
+        // than silently retrying forever.
+        assert!(
+            store
+                .requeue_authority_suppressed_observation_projection("obs-suppressed")
+                .expect("operator requeue")
+        );
+        assert_eq!(
+            store
+                .observation_receipts_for_replay(10, 1024, 0)
+                .expect("requeued replay page")
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .count_pending_observation_projection()
+                .expect("pending after requeue"),
+            1
         );
     }
 

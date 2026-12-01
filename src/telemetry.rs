@@ -36,6 +36,12 @@ pub struct CriticalObservationMetadata {
     /// Empty means legacy/directly constructed data that has no durable
     /// classification and must not be treated as witnessed transition evidence.
     pub lifecycle: String,
+    /// Internal core-only marker for bounded recovery republication. Replay is
+    /// allowed to requalify against current registry/binding authority without
+    /// requiring the original pre-restart session to remain open; live queued
+    /// telemetry does not receive that allowance. This flag is never accepted
+    /// from collector wire input.
+    pub recovery_replay: bool,
 }
 
 /// A single decoded gNMI update forwarded from any subscriber task.

@@ -404,6 +404,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
             collector_session_generation: 0,
             execution_generation: 0,
             lifecycle: String::new(),
+            recovery_replay: false,
         })
     };
 
@@ -707,6 +708,49 @@ pub fn replay_critical_observation_receipts(
             let telemetry = ingest_update_to_telemetry(wire.clone()).with_context(|| {
                 format!("failed to restore durable receipt '{}'", row.observation_id)
             })?;
+            // A syntactically valid protobuf is not sufficient recovery
+            // evidence: the retained bytes must reproduce the exact immutable
+            // payload/evidence fingerprints and scalar identity admitted into
+            // SQLite. This detects contradictory durable records before any
+            // current-state publication while leaving independent rows usable.
+            let payload_sha256 = crate::observation::payload_digest(
+                &telemetry.path,
+                &telemetry.value,
+                wire.is_delete,
+            );
+            let evidence_sha256 = crate::observation::immutable_evidence_digest(
+                &wire.observation_id,
+                &wire.observation_class,
+                &wire.collector_id,
+                &wire.collector_epoch,
+                wire.collector_sequence,
+                &telemetry.target,
+                &wire.plan_id,
+                &wire.session_id,
+                &wire.source_protocol,
+                wire.timestamp_ns,
+                &wire.event_time_quality,
+                wire.collector_received_at_ns,
+                &telemetry.gnmi_path,
+                &payload_sha256,
+            );
+            let identity_matches = wire.observation_id == row.observation_id
+                && wire.observation_class == row.observation_class
+                && wire.collector_id == row.collector_id
+                && wire.collector_epoch == row.collector_epoch
+                && wire.collector_sequence == row.collector_sequence
+                && telemetry.target == row.target_address
+                && wire.plan_id == row.plan_id
+                && wire.session_id == row.session_id
+                && wire.is_delete == row.is_delete
+                && payload_sha256 == row.payload_sha256
+                && evidence_sha256 == row.evidence_sha256;
+            if !identity_matches {
+                anyhow::bail!(
+                    "durable receipt '{}' retained protobuf does not match its admitted immutable receipt identity/fingerprint",
+                    row.observation_id
+                );
+            }
             Ok((wire, telemetry))
         })();
         let Ok((wire, mut telemetry)) = restored else {
@@ -737,7 +781,7 @@ pub fn replay_critical_observation_receipts(
             .list_exporter_bindings(
                 Some(&row.scope),
                 Some(crate::collector_auth::COLLECTOR_PROTOCOL),
-                true,
+                false,
             )
             .context("replay collector binding lookup failed")?
             .iter()
@@ -777,6 +821,7 @@ pub fn replay_critical_observation_receipts(
             metadata.collector_session_generation = row.collector_session_generation;
             metadata.execution_generation = row.execution_generation;
             metadata.lifecycle = row.lifecycle.clone();
+            metadata.recovery_replay = true;
         }
         telemetry.vendor = target.vendor.clone().unwrap_or_default();
         telemetry.hostname = target.hostname.clone().unwrap_or_default();

@@ -504,6 +504,14 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     let critical_projection_registry: std::sync::Arc<
         std::sync::Mutex<Option<std::sync::Arc<bonsai::registry::ApiRegistry>>>,
     > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let critical_projection_manager: std::sync::Arc<
+        std::sync::Mutex<Option<std::sync::Arc<bonsai::assignment::CollectorManager>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    // The registry is process-local and cheap to create before the writer;
+    // sharing one instance here keeps admission-time and execution-time
+    // qualification on the same authority state.
+    let session_registry =
+        std::sync::Arc::new(bonsai::subscription_sessions::SubscriptionSessionRegistry::new());
 
     let coordinator = if let Some(Store::Core(ref s)) = store {
         let playbook_library = (cfg.remediation.auto_propose || auto_investigate).then(|| {
@@ -515,6 +523,8 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
             auto_propose: cfg.remediation.auto_propose,
             investigation_tx: auto_investigate.then_some(investigation_tx),
             critical_authority_registry: Some(std::sync::Arc::clone(&critical_projection_registry)),
+            critical_authority_manager: Some(std::sync::Arc::clone(&critical_projection_manager)),
+            critical_session_registry: Some(std::sync::Arc::clone(&session_registry)),
             ..Default::default()
         };
         Some(std::sync::Arc::new(
@@ -531,7 +541,6 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     if let Some(ref coordinator) = coordinator {
         let coordinator = std::sync::Arc::clone(coordinator);
         let projection_store_slot = std::sync::Arc::clone(&critical_projection_store);
-        let projection_registry_slot = std::sync::Arc::clone(&critical_projection_registry);
         let (sub, mut rx) = bonsai::event_bus::MpscSubscriber::new(
             "graph_writer",
             cfg.event_bus.capacity.max(4096),
@@ -552,29 +561,21 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                     .map(|m| m.observation_id.clone());
 
                 if let Some(observation_id) = critical_id {
-                    let authority_valid = {
-                        let registry = projection_registry_slot.lock().unwrap().clone();
-                        match (registry, update.critical_observation.as_ref()) {
-                            (Some(registry), Some(metadata)) => registry
-                                .find_by_canonical_address(&update.target)
-                                .ok()
-                                .flatten()
-                                .is_some_and(|target| {
-                                    target.enabled
-                                        && target.collector_id.as_deref()
-                                            == Some(metadata.collector_id.as_str())
-                                        && target.external_id.as_deref()
-                                            == Some(metadata.device_identity.as_str())
-                                }),
-                            _ => false,
-                        }
-                    };
-                    if !authority_valid {
+                    let receipt_is_historical =
+                        update
+                            .critical_observation
+                            .as_ref()
+                            .is_some_and(|metadata| {
+                                metadata.lifecycle
+                                    == bonsai::observation::ObservationLifecycle::StaleEvidence
+                                        .as_str()
+                            });
+                    if receipt_is_historical {
                         if let Some(store) = projection_store_slot.lock().unwrap().clone() {
                             let _ = store.mark_observation_projection(
                                 &observation_id,
-                                "authority_suppressed",
-                                "canonical assignment withdrawn before graph projection",
+                                "historical_not_current",
+                                "receipt was classified as historical evidence at durable admission",
                             );
                         }
                         continue;
@@ -607,7 +608,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                                 if let Err(error) = store.mark_observation_projection(
                                     &observation_id,
                                     "authority_suppressed",
-                                    "canonical interface entity is owned by a conflicting scoped subject",
+                                    "current assignment/scope/session authority does not authorize projection, or the canonical subject conflicts",
                                 ) {
                                     warn!(%error, %observation_id, "failed to mark critical observation authority suppressed");
                                 }
@@ -1201,11 +1202,9 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
         required_sidecar_kinds,
     ));
 
-    // M5.2B: authoritative subscription-session registry shared by the
-    // collector manager (disconnect retirement), the gRPC lifecycle
-    // ingress, the local acquisition path and the subscription verifier.
-    let session_registry =
-        std::sync::Arc::new(bonsai::subscription_sessions::SubscriptionSessionRegistry::new());
+    // M5.2B: the authoritative subscription-session registry was created with
+    // the write coordinator so admission-time and projection-time qualification
+    // share one process-local authority state.
 
     // M6-CR-05: the assignment boundary resolves each device's effective
     // schema (explicit selection or global active catalogue) before a
@@ -1238,6 +1237,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
     } else {
         None
     };
+    *critical_projection_manager.lock().unwrap() = collector_manager.clone();
 
     // M6E restart reconciliation: durable discovery jobs stamped under a
     // superseded authority epoch or past their deadline are closed

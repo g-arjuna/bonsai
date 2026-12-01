@@ -417,6 +417,34 @@ impl CollectorManager {
         .map(|mark| mark.instance)
     }
 
+    /// Whether a core-issued authority-instance ordinal still denotes the
+    /// device's current, unwithdrawn assignment window for this collector.
+    /// Critical projection execution uses this execution-time fence because the
+    /// original assignment generation is not part of the telemetry observation
+    /// itself; authority instances are monotonic per core boot and are closed
+    /// when withdrawal records `removed_gen`.
+    pub fn authority_instance_is_current(
+        &self,
+        collector_id: &str,
+        device_address: &str,
+        authority_epoch: u64,
+        authority_instance: u64,
+    ) -> bool {
+        if authority_epoch != self.authority_epoch || authority_instance == 0 {
+            return false;
+        }
+        self.device_authority_marks
+            .lock()
+            .unwrap()
+            .get(collector_id)
+            .and_then(|marks| marks.get(device_address))
+            .is_some_and(|mark| {
+                mark.instance == authority_instance
+                    && mark.assigned_gen != 0
+                    && mark.removed_gen.is_none()
+            })
+    }
+
     /// Wire the graph event channel so collector connect/disconnect events
     /// appear on the SSE stream alongside telemetry events.
     pub fn set_event_sender(&self, tx: broadcast::Sender<BonsaiEvent>) {

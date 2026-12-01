@@ -131,21 +131,40 @@ remains `untracked`, `projection_failed` or retry-bounded
 `authority_suppressed`. Count and byte limits are enforced while reading each
 page, and a fair durable cursor prevents an early corrupt or suppressed row
 from starving independent later receipts. Replay reapplies the current
-assignment/canonical-inventory boundary: retained evidence whose collector
-assignment or canonical identity has been revoked remains durable but is not
-republished as authoritative telemetry. The graph-writer subscriber uses the
+assignment/canonical-inventory boundary and the active scoped collector
+binding: retained evidence whose collector assignment, canonical identity or
+scope authorization has been revoked remains durable but is not republished as
+authoritative telemetry. Before publication, replay also re-decodes the retained
+protobuf and verifies its scalar receipt identity plus payload/evidence
+digests against the originally admitted immutable fingerprint. A malformed or
+contradictory row is marked `permanent_unresolved` without blocking independent
+receipts. The graph-writer subscriber uses the
 single write coordinator's synchronous critical-write acknowledgement; only a
 successful graph transaction marks a receipt `projected`, while a successful
 fenced no-op is recorded distinctly as `historical_not_current` or
 `authority_suppressed`. Event-bus enqueue, writer-queue insertion and
 downstream broadcast delivery never count as projection completion. Retryable
 projection failure is bounded and becomes explicitly permanent rather than
-causing unbounded retry activity. The narrow critical family bypasses the
+causing unbounded retry activity. Authority-suppressed automatic reconsideration
+is likewise bounded at eight recorded attempts. After that budget, recovery is
+not promised to be automatic: an operator must first restore the intended
+assignment/binding and then explicitly requeue the retained receipt for one
+fresh bounded replay cycle (`requeue_authority_suppressed_observation_projection`).
+This is a narrow recovery operation, not a general-purpose recovery UI. The
+narrow critical family bypasses the
 best-effort signal-policy drop surface after authenticated admission so a
 policy-disabled gNMI write cannot masquerade as successful critical projection.
 
-Duplicate replay may be republished to recover a crash between receipt and
-volatile publication. Projection carries the immutable collector epoch/sequence
+Duplicate replay may be republished only while recovery is still needed
+(`untracked`, retryable `projection_failed` or retry-bounded
+`authority_suppressed`). An exact retry is answered from the originally admitted
+immutable evidence and authority metadata; it is not reinterpreted under newly
+granted authority. Retries after the original session completes or after
+assignment authority is replaced remain idempotent duplicates when the immutable
+evidence matches, while changed immutable evidence under the same observation
+identity is contradictory and terminal. Already `projected` or
+`historical_not_current` receipts are not unnecessarily republished. Projection
+carries the immutable collector epoch/sequence
 position and fences duplicate or stale source positions instead of fabricating
 a second transition. Collector epochs are fixed-width hexadecimal positions
 made from millisecond time, a persistent restart counter and a per-startup
@@ -161,6 +180,19 @@ projection but is not terminally destroyed as historical evidence. A different
 observation at the same collector/epoch/sequence position is a conflict and is
 terminally rejected.
 
+Session qualification distinguishes an open verified execution from fully
+synchronized coverage. The production collector emits `submitted` before initial
+baseline observations and `synchronized` only after the device sync marker, but
+lifecycle and telemetry travel on independent core-facing streams. Core critical
+admission therefore treats the verified open fence-head execution
+(`submitted`/`synchronizing`/`synchronized`) as current execution evidence while
+keeping synchronized coverage authority restricted to the existing synchronized
+session contract. If the lifecycle record has not yet arrived, admission uses a
+short bounded qualification wait for that exact verified session claim; an
+unknown or fabricated claim never acquires authority, and expiry remains an
+explicit rejection rather than unverified admission. Initial baseline values do
+not fabricate synchronized coverage or witnessed transitions.
+
 Critical interface identity is extracted from the structured gNMI path
 evidence when present and production admission requires that evidence; the
 flattened display path remains only classifier compatibility input. Physical
@@ -174,7 +206,12 @@ graph projection is restricted to subjects representable unambiguously by
 that existing canonical graph identity. Conflicting same-address scoped
 subjects are retained as receipt evidence but are explicitly suppressed from
 graph mutation rather than merged incorrectly or represented through a second
-interface authority. This is not full multi-tenant graph identity support.
+interface authority. Scope is part of the canonical projection subject: the same
+external device identity in a different scope is a conflicting scoped subject,
+not a silent migration or merge. Legitimate operator-intended scope migration is
+therefore explicit operational maintenance in this increment — retire/rebuild the
+affected canonical graph state or perform a future scoped graph migration — it is
+not inferred from telemetry. This is not full multi-tenant graph identity support.
 
 Current-state freshness is ordered first by core-owned authority position
 (`authority_epoch`, `authority_instance`, verified collector-session
@@ -189,7 +226,23 @@ as safely unpositioned state. Critical lifecycle metadata is propagated into
 graph event generation: witnessed transitions may emit transition events,
 while baseline/reconnect/unknown-interval evidence updates current state
 without fabricating an up→down transition; stale historical evidence is
-suppressed from current projection.
+suppressed from current projection. In particular, `stale_evidence` can never
+become current state merely because the graph is empty, rebuilt or contains only
+legacy unpositioned interface state.
+
+Execution-time qualification is performed again when the single write
+coordinator dequeues a critical write. Live telemetry must still match the
+canonical target, active scoped binding, current assignment-authority instance,
+collector registration generation and open fence-head execution. This fences the
+deterministic withdrawal window between durable admission and graph execution.
+Recovery replay cannot require the original pre-restart session or core-boot
+authority instance to remain active; instead it revalidates current canonical
+assignment and active scoped binding while durable lifecycle and graph authority
+positions continue to fence obsolete evidence. Authority validation and graph
+mutation are not one atomic cross-store transaction: a revocation can still
+interleave after validation and before the graph commit. The remaining race is
+narrowed by the single writer and execution-time check, but no stronger
+cross-store linearizability is claimed.
 
 Terminal critical rejections — including authenticated but undecodable
 critical payloads — are recorded in a bounded Core rejection ledger before the

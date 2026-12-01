@@ -12070,6 +12070,7 @@ struct InterfaceOperProjection {
     collector_session_generation: i64,
     execution_generation: i64,
     device_identity: String,
+    observation_scope: String,
     projection_authority_state: String,
 }
 
@@ -12085,6 +12086,7 @@ impl Default for InterfaceOperProjection {
             collector_session_generation: 0,
             execution_generation: 0,
             device_identity: String::new(),
+            observation_scope: String::new(),
             projection_authority_state: "legacy".to_string(),
         }
     }
@@ -12094,6 +12096,12 @@ fn critical_projection_is_stale(
     projection: &InterfaceOperProjection,
     metadata: &crate::telemetry::CriticalObservationMetadata,
 ) -> bool {
+    // Durable evidence classified stale at admission is historical regardless
+    // of whether any positioned graph fence exists. Absence of a fence must
+    // never promote it into authoritative current state.
+    if metadata.lifecycle == crate::observation::ObservationLifecycle::StaleEvidence.as_str() {
+        return true;
+    }
     if projection.observation_epoch.is_empty() {
         return false;
     }
@@ -12103,7 +12111,8 @@ fn critical_projection_is_stale(
     // entity; suppress it explicitly instead of creating a parallel identity.
     if !projection.device_identity.is_empty()
         && !metadata.device_identity.is_empty()
-        && projection.device_identity != metadata.device_identity
+        && (projection.device_identity != metadata.device_identity
+            || projection.observation_scope != metadata.scope)
     {
         return true;
     }
@@ -12494,6 +12503,7 @@ fn validate_interface_oper_projection(
                 projection.observation_sequence = 0;
                 projection.observation_id.clear();
                 projection.device_identity.clear();
+                projection.observation_scope.clear();
             }
         }
         // Once the fence is established, all authority rank fields and the
@@ -12529,7 +12539,7 @@ fn read_interface_oper_projection(
              RETURN i.oper_status, i.observation_epoch, i.observation_sequence,
                     i.observation_id, i.authority_epoch, i.authority_instance,
                     i.collector_session_generation, i.execution_generation,
-                    i.device_identity, i.projection_authority_state",
+                    i.device_identity, i.observation_scope, i.projection_authority_state",
         )
         .context("prepare interface oper-status lookup")?;
     let rows = conn
@@ -12551,8 +12561,9 @@ fn read_interface_oper_projection(
             )?,
             execution_generation: read_projection_i64(&row[7], "execution_generation", id)?,
             device_identity: read_projection_string(&row[8], "device_identity", id)?,
+            observation_scope: read_projection_string(&row[9], "observation_scope", id)?,
             projection_authority_state: read_projection_string(
-                &row[9],
+                &row[10],
                 "projection_authority_state",
                 id,
             )?,
@@ -12680,6 +12691,7 @@ mod tests {
                 collector_session_generation: 1,
                 execution_generation: 1,
                 lifecycle: String::new(),
+                recovery_replay: false,
             }),
         }
     }
@@ -12881,6 +12893,67 @@ mod tests {
             states,
             vec!["inventory:dc-a:device:rtr-a|scope-a|up".to_string()],
             "a different canonical device sharing the legacy management address is suppressed rather than capturing the interface"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_receipt_lifecycle_cannot_establish_current_state_on_empty_graph() {
+        let path = temp_graph_path("critical-interface-stale-empty-graph");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut stale = critical_oper_update("down", 1, 101);
+        stale.critical_observation.as_mut().unwrap().lifecycle =
+            crate::observation::ObservationLifecycle::StaleEvidence
+                .as_str()
+                .to_string();
+        store
+            .write(stale)
+            .await
+            .expect("historical evidence is a successful graph no-op");
+        let db = store.db();
+        let conn = Connection::new(&db).expect("connection");
+        let rows = conn
+            .query("MATCH (i:Interface {id: '192.0.2.20:ethernet-1/1'}) RETURN count(i)")
+            .expect("interface count")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            read_i64(&rows[0][0]),
+            0,
+            "historical-only receipt evidence must not mutate current state merely because no graph fence exists"
+        );
+    }
+
+    #[tokio::test]
+    async fn same_device_identity_in_different_scope_is_suppressed_as_scoped_collision() {
+        let path = temp_graph_path("critical-interface-same-device-scope-collision");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let identity = "inventory:shared:device:rtr-a";
+        let mut first = critical_oper_update("up", 1, 101);
+        first.critical_observation.as_mut().unwrap().device_identity = identity.to_string();
+        first.critical_observation.as_mut().unwrap().scope = "scope-a".to_string();
+        let mut second = critical_oper_update("down", 2, 102);
+        second.critical_observation.as_mut().unwrap().observation_id =
+            "obs-scope-migration-collision".to_string();
+        second
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .device_identity = identity.to_string();
+        second.critical_observation.as_mut().unwrap().scope = "scope-b".to_string();
+        store.write(first).await.expect("first scope projection");
+        store
+            .write(second)
+            .await
+            .expect("conflicting scope suppressed");
+        let projection = store
+            .critical_interface_projection_state("192.0.2.20:57400", "ethernet-1/1")
+            .await
+            .expect("projection ownership");
+        assert_eq!(projection.device_identity, identity);
+        assert_eq!(projection.observation_scope, "scope-a");
+        assert_eq!(
+            interface_oper_row(&store.db(), "192.0.2.20:ethernet-1/1").0,
+            "up",
+            "scoped canonical-subject collisions must not silently merge or migrate current state"
         );
     }
 

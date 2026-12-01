@@ -104,6 +104,27 @@ pub enum PriorityWriteRequest {
     },
 }
 
+#[cfg(test)]
+pub struct CriticalExecutionTestGate {
+    pub entered: tokio::sync::Barrier,
+    pub release: tokio::sync::Barrier,
+}
+
+#[cfg(test)]
+impl CriticalExecutionTestGate {
+    pub fn new() -> Self {
+        Self {
+            entered: tokio::sync::Barrier::new(2),
+            release: tokio::sync::Barrier::new(2),
+        }
+    }
+
+    async fn wait(&self) {
+        self.entered.wait().await;
+        self.release.wait().await;
+    }
+}
+
 #[derive(Clone)]
 pub struct WriteCoordinatorConfig {
     pub batch_size: usize,
@@ -124,6 +145,19 @@ pub struct WriteCoordinatorConfig {
     /// queue.
     pub critical_authority_registry:
         Option<Arc<std::sync::Mutex<Option<Arc<crate::registry::ApiRegistry>>>>>,
+    /// Shared collector-manager slot used to verify that the admitted
+    /// assignment-authority instance and collector registration generation are
+    /// still current when the queued write executes.
+    pub critical_authority_manager:
+        Option<Arc<std::sync::Mutex<Option<Arc<crate::assignment::CollectorManager>>>>>,
+    /// Session registry used to verify that the observation's execution is
+    /// still the open fence-head execution at projection time. Terminal or
+    /// superseded executions remain durable evidence but cannot mutate current
+    /// state merely because no newer graph fence exists.
+    pub critical_session_registry:
+        Option<Arc<crate::subscription_sessions::SubscriptionSessionRegistry>>,
+    #[cfg(test)]
+    pub critical_execution_test_gate: Option<Arc<CriticalExecutionTestGate>>,
 }
 
 impl Default for WriteCoordinatorConfig {
@@ -137,6 +171,10 @@ impl Default for WriteCoordinatorConfig {
             auto_propose: false,
             investigation_tx: None,
             critical_authority_registry: None,
+            critical_authority_manager: None,
+            critical_session_registry: None,
+            #[cfg(test)]
+            critical_execution_test_gate: None,
         }
     }
 }
@@ -222,24 +260,87 @@ impl WriteCoordinator {
 }
 
 fn critical_authority_current(
-    slot: &Arc<std::sync::Mutex<Option<Arc<crate::registry::ApiRegistry>>>>,
+    registry_slot: &Arc<std::sync::Mutex<Option<Arc<crate::registry::ApiRegistry>>>>,
+    manager_slot: &Arc<std::sync::Mutex<Option<Arc<crate::assignment::CollectorManager>>>>,
+    session_registry: &Arc<crate::subscription_sessions::SubscriptionSessionRegistry>,
     update: &TelemetryUpdate,
 ) -> bool {
     let Some(metadata) = update.critical_observation.as_ref() else {
         return false;
     };
-    let registry = slot.lock().unwrap().clone();
-    registry.is_some_and(|registry| {
-        registry
-            .find_by_canonical_address(&update.target)
-            .ok()
-            .flatten()
-            .is_some_and(|target| {
-                target.enabled
-                    && target.collector_id.as_deref() == Some(metadata.collector_id.as_str())
-                    && target.external_id.as_deref() == Some(metadata.device_identity.as_str())
-            })
-    })
+    let Some(registry) = registry_slot.lock().unwrap().clone() else {
+        return false;
+    };
+    let target_ok = registry
+        .find_by_canonical_address(&update.target)
+        .ok()
+        .flatten()
+        .is_some_and(|target| {
+            target.enabled
+                && target.collector_id.as_deref() == Some(metadata.collector_id.as_str())
+                && target.external_id.as_deref() == Some(metadata.device_identity.as_str())
+        });
+    if !target_ok {
+        return false;
+    }
+    let binding_scope_valid = registry
+        .sqlite_store()
+        .and_then(|store| {
+            store
+                .list_exporter_bindings(
+                    Some(&metadata.scope),
+                    Some(crate::collector_auth::COLLECTOR_PROTOCOL),
+                    false,
+                )
+                .ok()
+        })
+        .is_some_and(|bindings| {
+            bindings
+                .iter()
+                .any(|binding| binding.exporter_id == metadata.collector_id)
+        });
+    if !binding_scope_valid {
+        return false;
+    }
+    // Restart/periodic recovery republication carries immutable evidence from
+    // a prior execution domain. Requiring that original session or core-boot
+    // authority instance to remain active would make recovery impossible after
+    // the very restart it is meant to repair. Recovery therefore requalifies
+    // against the current canonical assignment and active scope binding above;
+    // staleness/replacement remains fenced by the durable lifecycle and graph
+    // authority position. Live queued telemetry receives no such exemption:
+    // withdrawal or execution replacement between admission and dequeue fails
+    // closed below.
+    if metadata.recovery_replay {
+        return true;
+    }
+    let Some(manager) = manager_slot.lock().unwrap().clone() else {
+        return false;
+    };
+    if !manager.authority_instance_is_current(
+        &metadata.collector_id,
+        &update.target,
+        metadata.authority_epoch,
+        metadata.authority_instance,
+    ) || manager.active_session_generation(&metadata.collector_id)
+        != Some(metadata.collector_session_generation)
+    {
+        return false;
+    }
+    session_registry
+        .verified_session_execution(
+            &update.target,
+            &update.plan_id,
+            &update.session_id,
+            &metadata.collector_id,
+        )
+        .is_some_and(|(rank, open_head_execution)| {
+            open_head_execution
+                && rank.epoch == metadata.authority_epoch
+                && rank.instance == metadata.authority_instance
+                && rank.session_gen == metadata.collector_session_generation
+                && rank.exec_gen == metadata.execution_generation
+        })
 }
 
 async fn run_coordinator(
@@ -368,11 +469,32 @@ async fn run_coordinator(
                     if !sub_status_pending.is_empty() {
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
                     }
-                    let execution_authority_valid = cfg
-                        .critical_authority_registry
-                        .as_ref()
-                        .is_none_or(|slot| critical_authority_current(slot, &update));
-                    let result = if !execution_authority_valid {
+                    #[cfg(test)]
+                    if let Some(gate) = cfg.critical_execution_test_gate.as_ref() {
+                        gate.wait().await;
+                    }
+                    let receipt_is_historical = update.critical_observation.as_ref().is_some_and(
+                        |metadata| {
+                            metadata.lifecycle
+                                == crate::observation::ObservationLifecycle::StaleEvidence.as_str()
+                        },
+                    );
+                    let execution_authority_valid = match (
+                        cfg.critical_authority_registry.as_ref(),
+                        cfg.critical_authority_manager.as_ref(),
+                        cfg.critical_session_registry.as_ref(),
+                    ) {
+                        (Some(registry), Some(manager), Some(sessions)) => {
+                            critical_authority_current(registry, manager, sessions, &update)
+                        }
+                        // In the production wiring all three authority inputs are
+                        // mandatory. Missing validation machinery must fail closed,
+                        // not silently fall back to transport-order fencing.
+                        _ => false,
+                    };
+                    let result = if receipt_is_historical {
+                        Ok(CriticalProjectionDisposition::HistoricalNotCurrent)
+                    } else if !execution_authority_valid {
                         Ok(CriticalProjectionDisposition::AuthoritySuppressed)
                     } else {
                         match store.write(update.clone()).await {
@@ -388,7 +510,8 @@ async fn run_coordinator(
                                                 CriticalProjectionDisposition::Applied
                                             } else if !metadata.device_identity.is_empty()
                                                 && !projection.device_identity.is_empty()
-                                                && projection.device_identity != metadata.device_identity
+                                                && (projection.device_identity != metadata.device_identity
+                                                    || projection.observation_scope != metadata.scope)
                                             {
                                                 CriticalProjectionDisposition::AuthoritySuppressed
                                             } else {
@@ -477,10 +600,18 @@ async fn flush_sub_status_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry_identity::{
+        BindingProvenance, BindingStatus, CanonicalDevice, TrustedBinding,
+    };
+
+    const TARGET: &str = "192.0.2.20:57400";
+    const COLLECTOR: &str = "collector-a";
+    const DEVICE_IDENTITY: &str = "inventory:dc-a:device:rtr-a";
+    const SCOPE: &str = "scope-a";
 
     fn critical_update(sequence: u64, observation_id: &str) -> TelemetryUpdate {
         TelemetryUpdate {
-            target: "192.0.2.20:57400".to_string(),
+            target: TARGET.to_string(),
             vendor: "nokia_srl".to_string(),
             hostname: "leaf-a".to_string(),
             role: "leaf".to_string(),
@@ -493,28 +624,195 @@ mod tests {
             source_protocol: "gnmi".to_string(),
             gnmi_path: Vec::new(),
             is_delete: false,
-            collector_id: "collector-a".to_string(),
+            collector_id: COLLECTOR.to_string(),
             critical_observation: Some(crate::telemetry::CriticalObservationMetadata {
                 observation_id: observation_id.to_string(),
                 observation_class: crate::observation::CLASS_INTERFACE_OPER_STATE.to_string(),
-                collector_id: "collector-a".to_string(),
+                collector_id: COLLECTOR.to_string(),
                 collector_epoch: "00000000000000000001".to_string(),
                 collector_sequence: sequence,
                 collector_received_at_ns: 101 + sequence as i64,
                 event_time_quality: "source_reported_unverified".to_string(),
-                device_identity: "inventory:dc-a:device:rtr-a".to_string(),
-                scope: "scope-a".to_string(),
-                authority_epoch: 1,
-                authority_instance: 1,
-                collector_session_generation: 1,
+                device_identity: DEVICE_IDENTITY.to_string(),
+                scope: SCOPE.to_string(),
+                authority_epoch: 0,
+                authority_instance: 0,
+                collector_session_generation: 0,
                 execution_generation: 1,
                 lifecycle: "observed_transition".to_string(),
+                recovery_replay: false,
             }),
         }
     }
 
+    struct AuthorityFixture {
+        registry: Arc<crate::registry::ApiRegistry>,
+        manager: Arc<crate::assignment::CollectorManager>,
+        sessions: Arc<crate::subscription_sessions::SubscriptionSessionRegistry>,
+        authority_epoch: u64,
+        authority_instance: u64,
+        collector_session_generation: u64,
+    }
+
+    fn bind_collector_scope(registry: &crate::registry::ApiRegistry) {
+        let sqlite = registry.sqlite_store().expect("sqlite store");
+        let device = CanonicalDevice {
+            device_id: String::new(),
+            address: format!("collector:{COLLECTOR}"),
+            site: Some(SCOPE.to_string()),
+            hostname: None,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+            created_by: String::new(),
+            updated_by: String::new(),
+        };
+        let dev = sqlite.upsert_canonical_device(&device, "test").unwrap();
+        let binding = TrustedBinding {
+            binding_id: crate::sqlite_store::SqliteStore::new_binding_id(),
+            scope: SCOPE.to_string(),
+            protocol: crate::collector_auth::COLLECTOR_PROTOCOL.to_string(),
+            exporter_id: COLLECTOR.to_string(),
+            device_id: dev.device_id,
+            match_transport: None,
+            match_reported_identity: None,
+            match_exporter_claim: None,
+            match_observation_domain: None,
+            match_ingress_credential: Some("sha256:test".to_string()),
+            provenance: BindingProvenance::OperatorProvisioned,
+            status: BindingStatus::Active,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+            created_by: String::new(),
+            updated_by: String::new(),
+        };
+        sqlite.upsert_exporter_binding(&binding, "test").unwrap();
+    }
+
+    async fn authority_fixture(dir: &tempfile::TempDir) -> AuthorityFixture {
+        unsafe { std::env::set_var("BONSAI_WC_TEST_VAULT", "test-passphrase") };
+        let registry = Arc::new(
+            crate::registry::ApiRegistry::open(dir.path().join("registry.json"), vec![])
+                .expect("registry"),
+        );
+        let target = crate::config::TargetConfig {
+            address: TARGET.to_string(),
+            enabled: true,
+            collector_id: Some(COLLECTOR.to_string()),
+            external_id: Some(DEVICE_IDENTITY.to_string()),
+            ..Default::default()
+        };
+        registry.add_device(target).expect("add target");
+        bind_collector_scope(&registry);
+        let credentials = Arc::new(
+            crate::credentials::CredentialVault::open(
+                dir.path().join("vault"),
+                "BONSAI_WC_TEST_VAULT",
+            )
+            .expect("vault"),
+        );
+        let sessions = Arc::new(crate::subscription_sessions::SubscriptionSessionRegistry::new());
+        let manager = Arc::new(
+            crate::assignment::CollectorManager::new(Arc::clone(&registry), credentials, vec![])
+                .with_session_registry(Arc::clone(&sessions)),
+        );
+        let (mut assignment_rx, collector_session_generation) = manager
+            .register_collector(
+                COLLECTOR.to_string(),
+                crate::api::PROTOCOL_VERSION_CURRENT,
+                true,
+            )
+            .await
+            .expect("register collector");
+        let first = tokio::time::timeout(Duration::from_secs(2), assignment_rx.recv())
+            .await
+            .expect("assignment sync timeout")
+            .expect("assignment sync");
+        let authority_epoch = first.authority_epoch;
+        let authority_instance = manager
+            .session_authority_instance(COLLECTOR, TARGET, authority_epoch, first.generation)
+            .expect("current authority instance");
+        let outcome = sessions.apply(
+            &crate::subscription_sessions::SessionLifecycleEvent {
+                collector_id: COLLECTOR.to_string(),
+                target: TARGET.to_string(),
+                plan_id: "plan-a".to_string(),
+                session_id: "session-a".to_string(),
+                state: crate::subscription_sessions::state::SUBMITTED.to_string(),
+                transition_seq: 1,
+                authority_epoch,
+                assignment_generation: first.generation,
+                authority_instance,
+                collector_session_generation,
+                execution_generation: 1,
+                occurred_at_ns: 1,
+                detail: String::new(),
+                submitted_paths: Vec::new(),
+                acquisition: "automatic".to_string(),
+                schema_binding: None,
+            },
+            true,
+        );
+        assert_eq!(outcome, crate::subscription_sessions::ApplyOutcome::Applied);
+        // Keep the assignment receiver alive inside the fixture lifetime by
+        // leaking only this tiny test receiver; dropping it does not withdraw
+        // authority, but keeping it avoids depending on channel-close behavior.
+        std::mem::forget(assignment_rx);
+        AuthorityFixture {
+            registry,
+            manager,
+            sessions,
+            authority_epoch,
+            authority_instance,
+            collector_session_generation,
+        }
+    }
+
+    fn qualified_update(fixture: &AuthorityFixture, sequence: u64, id: &str) -> TelemetryUpdate {
+        let mut update = critical_update(sequence, id);
+        let metadata = update.critical_observation.as_mut().unwrap();
+        metadata.authority_epoch = fixture.authority_epoch;
+        metadata.authority_instance = fixture.authority_instance;
+        metadata.collector_session_generation = fixture.collector_session_generation;
+        update
+    }
+
+    fn coordinator_fixture(
+        graph: Arc<GraphStore>,
+        fixture: &AuthorityFixture,
+        gate: Option<Arc<CriticalExecutionTestGate>>,
+    ) -> WriteCoordinator {
+        let registry_slot = Arc::new(std::sync::Mutex::new(Some(Arc::clone(&fixture.registry))));
+        let manager_slot = Arc::new(std::sync::Mutex::new(Some(Arc::clone(&fixture.manager))));
+        WriteCoordinator::new(
+            graph,
+            WriteCoordinatorConfig {
+                critical_authority_registry: Some(registry_slot),
+                critical_authority_manager: Some(manager_slot),
+                critical_session_registry: Some(Arc::clone(&fixture.sessions)),
+                critical_execution_test_gate: gate,
+                ..Default::default()
+            },
+            Arc::new(AtomicUsize::new(0)),
+        )
+    }
+
+    async fn submit_one(
+        coordinator: &WriteCoordinator,
+        update: TelemetryUpdate,
+    ) -> Result<CriticalProjectionDisposition> {
+        let (tx, rx) = oneshot::channel();
+        coordinator
+            .submit(WriteRequest::CriticalTelemetry {
+                update,
+                reply_to: tx,
+            })
+            .await
+            .expect("submit");
+        rx.await.expect("reply")
+    }
+
     #[tokio::test]
-    async fn critical_projection_revalidates_registry_authority_before_graph_write() {
+    async fn critical_projection_revalidates_full_execution_authority_before_graph_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let graph = Arc::new(
             GraphStore::open(
@@ -523,67 +821,236 @@ mod tests {
             )
             .expect("graph"),
         );
-        let registry = Arc::new(
-            crate::registry::ApiRegistry::open(dir.path().join("registry.json"), vec![])
-                .expect("registry"),
-        );
-        let target = crate::config::TargetConfig {
-            address: "192.0.2.20:57400".to_string(),
-            enabled: true,
-            collector_id: Some("collector-a".to_string()),
-            external_id: Some("inventory:dc-a:device:rtr-a".to_string()),
-            ..Default::default()
-        };
-        registry.add_device(target).expect("add target");
-        let registry_slot = Arc::new(std::sync::Mutex::new(Some(registry)));
-        let depth = Arc::new(AtomicUsize::new(0));
-        let coordinator = WriteCoordinator::new(
-            graph,
-            WriteCoordinatorConfig {
-                critical_authority_registry: Some(Arc::clone(&registry_slot)),
-                ..Default::default()
-            },
-            depth,
-        );
-
-        let (tx, rx) = oneshot::channel();
-        coordinator
-            .submit(WriteRequest::CriticalTelemetry {
-                update: critical_update(1, "obs-valid"),
-                reply_to: tx,
-            })
-            .await
-            .expect("submit valid");
+        let fixture = authority_fixture(&dir).await;
+        let coordinator = coordinator_fixture(Arc::clone(&graph), &fixture, None);
         assert_eq!(
-            rx.await.expect("valid reply").expect("valid graph write"),
+            submit_one(&coordinator, qualified_update(&fixture, 1, "obs-valid"))
+                .await
+                .expect("valid graph write"),
             CriticalProjectionDisposition::Applied
         );
 
-        // Registry authority is re-evaluated when the critical write executes,
-        // not merely when it entered the coordinator queue. A withdrawn or
-        // reassigned device therefore cannot mutate canonical current state.
-        let registry = registry_slot.lock().unwrap().clone().expect("registry");
-        let mut reassigned = registry
-            .find_by_canonical_address("192.0.2.20:57400")
-            .expect("lookup")
-            .expect("target");
-        reassigned.collector_id = Some("collector-b".to_string());
-        registry
-            .update_device_with_audit(reassigned, "test", "reassign")
-            .expect("reassign");
+        // A scope binding revoked after admission is revalidated at execution.
+        let sqlite = fixture.registry.sqlite_store().expect("sqlite");
+        let binding = sqlite
+            .list_exporter_bindings(
+                Some(SCOPE),
+                Some(crate::collector_auth::COLLECTOR_PROTOCOL),
+                false,
+            )
+            .expect("bindings")
+            .into_iter()
+            .find(|b| b.exporter_id == COLLECTOR)
+            .expect("collector binding");
+        sqlite
+            .revoke_exporter_binding(&binding.binding_id, "test")
+            .expect("revoke binding");
+        assert_eq!(
+            submit_one(
+                &coordinator,
+                qualified_update(&fixture, 2, "obs-scope-revoked")
+            )
+            .await
+            .expect("revoked graph outcome"),
+            CriticalProjectionDisposition::AuthoritySuppressed
+        );
+    }
+
+    #[tokio::test]
+    async fn authority_withdrawal_between_queue_and_dequeue_is_deterministically_suppressed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let graph = Arc::new(
+            GraphStore::open(
+                dir.path().join("graph.db").to_str().expect("utf8"),
+                128 * 1024 * 1024,
+            )
+            .expect("graph"),
+        );
+        let fixture = authority_fixture(&dir).await;
+        let gate = Arc::new(CriticalExecutionTestGate::new());
+        let coordinator =
+            coordinator_fixture(Arc::clone(&graph), &fixture, Some(Arc::clone(&gate)));
         let (tx, rx) = oneshot::channel();
         coordinator
             .submit(WriteRequest::CriticalTelemetry {
-                update: critical_update(2, "obs-revoked"),
+                update: qualified_update(&fixture, 1, "obs-withdrawn-mid-queue"),
                 reply_to: tx,
             })
             .await
-            .expect("submit revoked");
+            .expect("submit critical");
+
+        // The test gate proves the request was accepted into the coordinator
+        // lane and reached dequeue. Withdraw authority before releasing the
+        // execution-time validation point.
+        gate.entered.wait().await;
+        fixture
+            .registry
+            .assign_device_with_audit(TARGET, None, "test", "withdraw")
+            .expect("withdraw assignment");
+        fixture.manager.resync_collector(COLLECTOR).await;
+        gate.release.wait().await;
+
         assert_eq!(
-            rx.await
-                .expect("revoked reply")
-                .expect("revoked graph outcome"),
+            rx.await.expect("reply").expect("graph outcome"),
             CriticalProjectionDisposition::AuthoritySuppressed
+        );
+        let projection = graph
+            .critical_interface_projection_state(TARGET, "ethernet-1/1")
+            .await
+            .expect("projection state");
+        assert!(
+            projection.observation_id.is_empty(),
+            "withdrawn authority must not establish current graph state: {projection:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_identity_collision_returns_authority_suppressed_without_merging_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let graph = Arc::new(
+            GraphStore::open(
+                dir.path().join("graph.db").to_str().expect("utf8"),
+                128 * 1024 * 1024,
+            )
+            .expect("graph"),
+        );
+        let fixture = authority_fixture(&dir).await;
+        // Authorize a replacement collector in a second scope so ordinary
+        // execution-time assignment/binding validation passes. The collision
+        // must then be detected from the scoped canonical projection subject
+        // rather than being conflated with ordinary binding absence.
+        let sqlite = fixture.registry.sqlite_store().expect("sqlite");
+        let device = CanonicalDevice {
+            device_id: String::new(),
+            address: "collector:collector-b".to_string(),
+            site: Some("scope-b".to_string()),
+            hostname: None,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+            created_by: String::new(),
+            updated_by: String::new(),
+        };
+        let dev = sqlite.upsert_canonical_device(&device, "test").unwrap();
+        let binding = TrustedBinding {
+            binding_id: crate::sqlite_store::SqliteStore::new_binding_id(),
+            scope: "scope-b".to_string(),
+            protocol: crate::collector_auth::COLLECTOR_PROTOCOL.to_string(),
+            exporter_id: "collector-b".to_string(),
+            device_id: dev.device_id,
+            match_transport: None,
+            match_reported_identity: None,
+            match_exporter_claim: None,
+            match_observation_domain: None,
+            match_ingress_credential: Some("sha256:scope-b".to_string()),
+            provenance: BindingProvenance::OperatorProvisioned,
+            status: BindingStatus::Active,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+            created_by: String::new(),
+            updated_by: String::new(),
+        };
+        sqlite.upsert_exporter_binding(&binding, "test").unwrap();
+        let coordinator = coordinator_fixture(Arc::clone(&graph), &fixture, None);
+        assert_eq!(
+            submit_one(&coordinator, qualified_update(&fixture, 1, "obs-scope-a"))
+                .await
+                .expect("first projection"),
+            CriticalProjectionDisposition::Applied
+        );
+        fixture
+            .registry
+            .assign_device_with_audit(
+                TARGET,
+                Some("collector-b".to_string()),
+                "test",
+                "replace with scope-b collector",
+            )
+            .expect("assign replacement collector");
+
+        let mut conflicting = qualified_update(&fixture, 2, "obs-scope-b");
+        let metadata = conflicting.critical_observation.as_mut().unwrap();
+        metadata.collector_id = "collector-b".to_string();
+        metadata.scope = "scope-b".to_string();
+        // Recovery replay deliberately requalifies current assignment/binding
+        // without requiring the earlier collector's volatile execution. That
+        // isolates this regression on scoped canonical-subject suppression.
+        metadata.recovery_replay = true;
+        assert_eq!(
+            submit_one(&coordinator, conflicting)
+                .await
+                .expect("conflict outcome"),
+            CriticalProjectionDisposition::AuthoritySuppressed,
+            "same external device identity in a different scope must not silently migrate or merge"
+        );
+        let projection = graph
+            .critical_interface_projection_state(TARGET, "ethernet-1/1")
+            .await
+            .expect("projection state");
+        assert_eq!(projection.observation_id, "obs-scope-a");
+        assert_eq!(projection.observation_scope, SCOPE);
+    }
+
+    #[tokio::test]
+    async fn recovery_replay_requalifies_current_assignment_without_original_open_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let graph = Arc::new(
+            GraphStore::open(
+                dir.path().join("graph.db").to_str().expect("utf8"),
+                128 * 1024 * 1024,
+            )
+            .expect("graph"),
+        );
+        let fixture = authority_fixture(&dir).await;
+        let coordinator = coordinator_fixture(Arc::clone(&graph), &fixture, None);
+        let mut replay = qualified_update(&fixture, 1, "obs-recovery-replay");
+        replay
+            .critical_observation
+            .as_mut()
+            .unwrap()
+            .recovery_replay = true;
+        fixture
+            .sessions
+            .retire_target(TARGET, "core restart ended original session");
+        assert_eq!(
+            submit_one(&coordinator, replay)
+                .await
+                .expect("replay outcome"),
+            CriticalProjectionDisposition::Applied,
+            "bounded recovery replay must not require the pre-restart session to remain open"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_receipt_completes_historical_without_current_state_write_or_active_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let graph = Arc::new(
+            GraphStore::open(
+                dir.path().join("graph.db").to_str().expect("utf8"),
+                128 * 1024 * 1024,
+            )
+            .expect("graph"),
+        );
+        let fixture = authority_fixture(&dir).await;
+        let coordinator = coordinator_fixture(Arc::clone(&graph), &fixture, None);
+        let mut stale = qualified_update(&fixture, 1, "obs-stale");
+        stale.critical_observation.as_mut().unwrap().lifecycle =
+            crate::observation::ObservationLifecycle::StaleEvidence
+                .as_str()
+                .to_string();
+        fixture.sessions.retire_target(TARGET, "session complete");
+        assert_eq!(
+            submit_one(&coordinator, stale)
+                .await
+                .expect("historical outcome"),
+            CriticalProjectionDisposition::HistoricalNotCurrent
+        );
+        let projection = graph
+            .critical_interface_projection_state(TARGET, "ethernet-1/1")
+            .await
+            .expect("projection state");
+        assert!(
+            projection.observation_id.is_empty(),
+            "historical receipt must not establish state on an empty graph"
         );
     }
 }

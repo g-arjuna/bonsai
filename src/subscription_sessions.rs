@@ -622,8 +622,11 @@ impl SubscriptionSessionRegistry {
 
     /// Verified execution identity for a specific source-claimed session.
     /// Historical sessions remain admissible as evidence after disconnect or
-    /// replacement, but the boolean tells callers whether they are the current
-    /// fence-head execution. Fabricated/unverified claims return None.
+    /// replacement. The boolean is true for the OPEN fence-head execution —
+    /// submitted/synchronizing/synchronized — because initial baseline telemetry
+    /// naturally arrives before the sync marker. It does not mean synchronized
+    /// coverage: coverage authority remains restricted to `current_session*`.
+    /// Fabricated/unverified claims return None.
     pub fn verified_session_execution(
         &self,
         target: &str,
@@ -643,10 +646,10 @@ impl SubscriptionSessionRegistry {
             return None;
         }
         let rank = record.exec?;
-        let current = entry.current.as_ref() == Some(&key)
-            && record.state == state::SYNCHRONIZED
-            && record.exec == entry.exec_hwm;
-        Some((rank, current))
+        let open_head_execution = record.exec == entry.exec_hwm
+            && entry.exec_session.as_deref() == Some(session_id)
+            && !is_terminal(&record.state);
+        Some((rank, open_head_execution))
     }
 
     /// Identity `(session_id, plan_id)` bound to the target's execution
