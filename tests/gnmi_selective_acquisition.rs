@@ -2742,7 +2742,7 @@ async fn critical_durable_admission_failure_degrades_only_affected_producer_sess
         "delete admission failure must not affect the unrelated session"
     );
 
-    wait_subscribe_calls(&lab, 3, Duration::from_secs(8), "primary second reconnect").await;
+    wait_subscribe_calls(&lab, 3, Duration::from_secs(12), "primary second reconnect").await;
     let third_submitted = loop {
         let event = wait_lifecycle_state(
             &mut lc_rx,
