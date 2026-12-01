@@ -294,6 +294,17 @@ Exact u64 values and timestamps are decimal strings in that document; legacy
 INT64 graph/API fields are compatibility-only and remain absent when a value
 is missing, invalid, contradictory or unrepresentable.
 
+Numeric metric authority is core-generated after authenticated ingest; it is
+not a collector-supplied permission field. Qualification binds the registry
+assignment, canonical external device identity, scoped collector binding,
+verified collector session and current open fence-head execution. The single
+write coordinator revalidates that authority when a batch reaches graph
+execution. Revoked/replaced authority is marked `authority_suppressed` and
+therefore cannot update authoritative current typed metric state, although
+non-authoritative raw/compatibility evidence may still be retained. Device
+event time orders samples only inside a verified acquisition domain; it is not
+a substitute for authority ordering.
+
 This is not a general time-series database or universal metric ABI. XR/Junos
 native interface counters remain explicit unsupported typed subjects while
 their legacy compatibility projection is preserved. The processor state is
