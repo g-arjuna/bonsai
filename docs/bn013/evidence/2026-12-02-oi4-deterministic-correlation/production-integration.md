@@ -1,6 +1,6 @@
 # OI-4 production integration proof (corrected implementation)
 
-Integration base: `e33bbebe240ac686adf908c452ea25d8c083f4c9` (`main`/`origin/main` when the branch was created). The frozen implementation SHA is recorded in `README.md` after canonical validation; pre-correction SHA `5d75a5308600d4e9ea40da258e38a0bdd1f86dee` is superseded.
+Integration base: `e33bbebe240ac686adf908c452ea25d8c083f4c9` (`main`/`origin/main` when the branch was created). The frozen implementation SHA is `001682562c9a90e015ca9c37cce54d02957588d9`; pre-correction SHA `5d75a5308600d4e9ea40da258e38a0bdd1f86dee` is superseded.
 
 ## Production wiring
 

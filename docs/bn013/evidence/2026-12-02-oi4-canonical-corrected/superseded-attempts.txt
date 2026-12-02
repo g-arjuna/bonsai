@@ -1,0 +1,33 @@
+# Superseded canonical attempt at frozen SHA 79cbdb2fa80dd7838de90bd883887c1830d735eb
+
+The first canonical L0–L3 cycle on frozen implementation 79cbdb2 completed with:
+
+```text
+  l0   PASS
+  l1   PASS
+  l2   PASS
+  l3   FAIL
+GATE_EXIT:1
+```
+
+Failure: `tests/bn005_deployment_and_scope_hardening.rs::test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions`
+asserted the pre-OI-4 contract that a restricted API key is denied (403) the
+"unscoped" /api/detections route. OI-4 deliberately made /api/detections
+scope-aware (reviewer corrective contract section 11: positive scoped read
+with fail-closed filtering); the route now evaluates for restricted keys and
+the handler hides all rows that are not exact canonical-subject episode
+matches. The BN-005 assertion encoded the superseded denial contract, not a
+security regression: the key in question (routing:read:speaker=192.0.2.1)
+receives an empty row set because no canonical device equals a BMP speaker
+address and legacy rows fail closed.
+
+The BN-005 regression was updated to assert the stronger corrected contract:
+HTTP 200 with every returned row required to be an exact canonical-scope
+episode (and, in that test environment, an empty list). /api/topology remains
+denied (403) as an unscoped route. This is a deliberate scope-aware contract
+change, not a weakened assertion; the production authorization code is
+unchanged from the frozen implementation.
+
+This log is preserved as evidence history and is NOT passing evidence for the
+final frozen implementation; the authoritative canonical run is recorded in
+this directory's README.

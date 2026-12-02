@@ -1,0 +1,16 @@
+date=2026-12-02T18:51:14+05:30
+rustc=rustc 1.95.0 (59807616e 2026-04-14)
+binary: rustc
+commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860
+commit-date: 2026-04-14
+host: x86_64-unknown-linux-gnu
+release: 1.95.0
+cargo=cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+sccache=sccache 0.15.0
+mold=mold 3.0.0 (8de38c35a2df16a25f7ff87ac3ad07156a925beb; compatible with GNU ld)
+host=Linux sai 7.0.0-44-generic #44~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 10 20:33:11 UTC 2 x86_64 x86_64 x86_64 GNU/Linux
+cpu=8
+               total        used        free      shared  buff/cache   available
+Mem:            46Gi        18Gi       5.3Gi       2.2Gi        23Gi        28Gi
+/dev/nvme0n1p2  468G  316G  128G  72% /
+lbug_bundle="bundle_id": "2b38794b29bd4307f5945da07637e9a9866944ebf3a06b0c74633b60cae58031"
