@@ -1,0 +1,11 @@
+L2 required integration targets: 38/38 result lines; passed=592 failed=0 ignored=2 filtered=0
+L3 required integration targets: 14/14 result lines; passed=82 failed=0 ignored=1 filtered=0
+Complete bonsai library: passed=1126 failed=0 ignored=12 filtered=0
+Focused igp::tests pre-pass: passed=38 failed=0 ignored=1 filtered/not-run=1099
+Python/browser output: 4 passed
+Python/browser output: 62 passed, 24 skipped
+Python/browser output: 316 passed, 3 skipped, 1 deselected, 8 warnings
+
+No Rust test failures occurred. Ignored tests remained ignored; skips,
+deselections and filtered tests were not counted as passes. The full canonical
+log is canonical-gates-l0l3.log.

@@ -1,0 +1,12 @@
+801bacccd4dccaa2bf151425af098fc0afa111cdcf9577c3c1ca389aa04fed5d  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/canonical-end-epoch.txt
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/canonical-exit.txt
+c1bdccbc959abf03e8ce27e26acb6f162648d8dd9d33e2e2d1cfa6e0daa93fcc  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/canonical-gates-l0l3.log
+20f2da49bcfc1d21bdf35104ec885e1ef744b1b3d080030ca4d798097ace8223  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/canonical-start-epoch.txt
+b7f9e22d74105658af0d271992f76e8a124f1c1b91c3d4cf4b196c8fe3dc120d  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/canonical-time.txt
+c844c106b8233bba6035c084f9701383cc86238efe364142e825c78dd45a96be  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/canonical-wall-seconds.txt
+8fa32af0d07867f20e6dd97101d4f4b6a252ec0ccd384bbdec5e1c1745120143  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/environment.txt
+e9da5041df4d29300f05341e2f32ee7c7aef2e18c8be44c42ba5e60be4ef2ca1  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/preflight-script.sh
+4546011e1b14b448e49365316bc38d24e514458d6ce792bb404975484978185f  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/preflight.txt
+af1e7da6c2d7e6693013a566b38320674f8ffcaf2d80cd7816ae35d75ce2f5e9  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/README.md
+360ac1b0f7afe4b5d1484141b7d4d750bc0c25db01d92f003a6b7540d6903071  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/sccache-stats-after.txt
+d3ed2f7511d4373378247fdfc7534383ba911a65d54be654e55f9b07d396be4a  docs/bn025/evidence/2026-12-02-oi3-closure-canonical-5fd6310/test-count-summary.txt
