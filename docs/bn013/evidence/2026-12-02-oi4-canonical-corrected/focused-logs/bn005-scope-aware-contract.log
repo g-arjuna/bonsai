@@ -1,0 +1,13 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test bn005_deployment_and_scope_hardening --profile ci --offline -- test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 15.94s
+     Running tests/bn005_deployment_and_scope_hardening.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn005_deployment_and_scope_hardening-8e98d16f67d41f02)
+
+running 1 test
+test test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 1.83s
+
+EXIT:0

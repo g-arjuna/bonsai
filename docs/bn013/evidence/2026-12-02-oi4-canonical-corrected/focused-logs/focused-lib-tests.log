@@ -1,0 +1,47 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --lib --profile ci --offline -- typed_metric_interval_broadcast event_time_correlation::tests stable_detection_identity observability_tests write_coordinator
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 6m 10s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 35 tests
+test event_time_correlation::tests::explicit_metric_invalidation_is_a_lifecycle_revision_not_duplicate ... ok
+test event_time_correlation::tests::broadcast_loss_is_propagated_to_open_episode_coverage ... ok
+test event_time_correlation::tests::delayed_evidence_inside_lateness_joins_and_outside_is_late ... ok
+test event_time_correlation::tests::continuous_metric_traffic_finalizes_without_subject_inactivity ... ok
+test event_time_correlation::tests::missing_lifecycle_is_rejected_not_witnessed_transition ... ok
+test event_time_correlation::tests::idle_fallback_is_explicitly_incomplete_not_current_state ... ok
+test event_time_correlation::tests::nonzero_metric_is_temporal_context_not_positive_corroboration ... ok
+test event_time_correlation::tests::obsolete_session_higher_timestamp_does_not_close_newer_failure ... ok
+test event_time_correlation::tests::provisional_is_not_finalized_corroboration_and_exact_replay_deduplicates ... ok
+test event_time_correlation::tests::overlapping_exact_up_is_genuine_contradiction ... ok
+test event_time_correlation::tests::receipt_time_range_describes_only_episode_evidence ... ok
+test event_time_correlation::tests::reconnect_baseline_up_is_uncertainty_not_witnessed_recovery ... ok
+test event_time_correlation::tests::recovery_after_finalized_open_association_is_not_retroactive_or_current_down ... ok
+test event_time_correlation::tests::replacement_session_ordering_uses_authority_not_device_clock ... ok
+test event_time_correlation::tests::resource_accounting_includes_bookkeeping_and_bounds_oversized_evidence ... ok
+test event_time_correlation::tests::repeated_transitions_are_distinct_episodes ... ok
+test event_time_correlation::tests::same_retained_evidence_is_deterministic_across_processing_delays ... ok
+test event_time_correlation::tests::same_timestamp_down_up_is_unknown_order_not_fingerprint_resolved ... ok
+test event_time_correlation::tests::unresolved_subject_is_never_wildcard_promoted ... ok
+test event_time_correlation::tests::up_after_recovery_is_subsequent_compatible_state ... ok
+test event_time_correlation::tests::up_preceding_down_is_prior_compatible_state_not_contradiction ... ok
+test event_time_correlation::tests::typed_metric_conversion_preserves_finalized_lifecycle_and_revision_contract ... ok
+test event_time_correlation::tests::withdrawal_while_open_is_not_operational_recovery ... ok
+test event_time_correlation::tests::zero_rate_covering_witnessed_failure_is_narrow_qualified_corroboration ... ok
+test http_server::observability::observability_tests::association_only_evidence_produces_no_incident_or_root ... ok
+test http_server::observability::observability_tests::legacy_and_oi4_representations_are_not_independent_failures ... ok
+test http_server::observability::observability_tests::simultaneous_unrelated_failures_are_temporal_candidates_not_common_cause ... ok
+test write_coordinator::tests::metric_authority_revalidation_is_exact_and_fail_closed ... ok
+test graph::tests::typed_metric_interval_broadcast_reflects_committed_accepted_effects ... ok
+test write_coordinator::tests::stale_receipt_completes_historical_without_current_state_write_or_active_session ... ok
+test write_coordinator::tests::authority_withdrawal_between_queue_and_dequeue_is_deterministically_suppressed ... ok
+test write_coordinator::tests::recovery_replay_requalifies_current_assignment_without_original_open_session ... ok
+test graph::tests::stable_detection_identity_replay_is_idempotent_and_conflict_is_rejected ... ok
+test write_coordinator::tests::critical_projection_revalidates_full_execution_authority_before_graph_write ... ok
+test write_coordinator::tests::scoped_identity_collision_returns_authority_suppressed_without_merging_state ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 1132 filtered out; finished in 4.29s
+
+EXIT:0

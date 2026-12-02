@@ -1,0 +1,27 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test gnmi_subscription_e2e --test event_time_correlation_resource --profile ci --offline
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 27.78s
+     Running tests/event_time_correlation_resource.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/event_time_correlation_resource-8faed43f55aff8f8)
+
+running 2 tests
+test bounded_populations_survive_repeated_pressure_and_slow_consumer ... ok
+test controlled_workload_reports_pre_and_post_finalize_bounds ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/gnmi_subscription_e2e.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/gnmi_subscription_e2e-01661ce089ac5e9d)
+
+running 6 tests
+test lifecycle_manifest_must_agree_with_assignment ... ok
+test stale_collector_session_generation_cannot_establish_authority ... ok
+test lifecycle_admission_requires_active_registration ... ok
+test distributed_subscription_evidence_reaches_verified_coverage ... ok
+test foreign_collector_observations_never_satisfy_coverage ... ok
+test authority_renewal_recovers_coverage_across_core_restart has been running for over 60 seconds
+test authority_renewal_recovers_coverage_across_core_restart ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 133.31s
+
+EXIT:0
