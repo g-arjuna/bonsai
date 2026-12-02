@@ -9,8 +9,8 @@ use std::sync::Arc;
 use bonsai::graph::{ConfigItemRecord, GraphStore};
 use bonsai::http_server::{build_public_routing_web_router, mint_jwt};
 use bonsai::routing_service::{
-    RoutingServiceConfig, RoutingServiceState, build_internal_routing_router,
-    sample_bmp_session_frames,
+    build_internal_routing_router, sample_bmp_session_frames, RoutingServiceConfig,
+    RoutingServiceState,
 };
 use rbmp_core::bmp::types::{EventKey, ObservationSource};
 use rbmp_rib::event::{RibEvent, RibEventPayload};
@@ -404,12 +404,10 @@ async fn test_bn005_identity_derived_tenant_and_exporter_scoping() {
     assert_eq!(cross_spk.status(), reqwest::StatusCode::FORBIDDEN);
     let cross_spk_body: serde_json::Value = cross_spk.json().await.unwrap();
     assert_eq!(cross_spk_body["error"], "routing_scope_violation");
-    assert!(
-        cross_spk_body["message"]
-            .as_str()
-            .unwrap()
-            .contains("violates token scope '192.0.2.1'")
-    );
+    assert!(cross_spk_body["message"]
+        .as_str()
+        .unwrap()
+        .contains("violates token scope '192.0.2.1'"));
 
     // B. Cross-VRF GET /api/routing/v1/routes is rejected
     let cross_vrf = client
@@ -421,12 +419,10 @@ async fn test_bn005_identity_derived_tenant_and_exporter_scoping() {
     assert_eq!(cross_vrf.status(), reqwest::StatusCode::FORBIDDEN);
     let cross_vrf_body: serde_json::Value = cross_vrf.json().await.unwrap();
     assert_eq!(cross_vrf_body["error"], "routing_scope_violation");
-    assert!(
-        cross_vrf_body["message"]
-            .as_str()
-            .unwrap()
-            .contains("violates token scope '65000:100'")
-    );
+    assert!(cross_vrf_body["message"]
+        .as_str()
+        .unwrap()
+        .contains("violates token scope '65000:100'"));
 
     // C. Cross-tenant GET /api/routing/v1/routes is rejected
     let cross_tenant = client
@@ -1380,12 +1376,10 @@ async fn test_bn005_authenticated_mcp_scoped_tool_authorization_and_denial() {
         res_br_foreign.get("error").is_some(),
         "blast radius for 192.0.2.2 must be denied: {res_br_foreign}"
     );
-    assert!(
-        res_br_foreign["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("routing_scope_violation")
-    );
+    assert!(res_br_foreign["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("routing_scope_violation"));
 
     // C2. get_device_blast_radius for own device SUCCEEDS
     let res_br_own = call_mcp(
@@ -1410,12 +1404,10 @@ async fn test_bn005_authenticated_mcp_scoped_tool_authorization_and_denial() {
         res_inc_foreign.get("error").is_some(),
         "incident for foreign device must be denied: {res_inc_foreign}"
     );
-    assert!(
-        res_inc_foreign["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("routing_scope_violation")
-    );
+    assert!(res_inc_foreign["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("routing_scope_violation"));
 
     // D2. get_incident for own detection SUCCEEDS
     let res_inc_own = call_mcp(
@@ -1487,12 +1479,10 @@ async fn test_bn005_authenticated_mcp_scoped_tool_authorization_and_denial() {
         res_ro_qg.get("error").is_some(),
         "ApiReadonly must be denied query_graph: {res_ro_qg}"
     );
-    assert!(
-        res_ro_qg["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("insufficient_permissions")
-    );
+    assert!(res_ro_qg["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("insufficient_permissions"));
 
     // H2. ApiReadonly key calling evaluate_change_plan is DENIED with insufficient_permissions
     let res_ro_plan = call_mcp(
@@ -1505,12 +1495,10 @@ async fn test_bn005_authenticated_mcp_scoped_tool_authorization_and_denial() {
         res_ro_plan.get("error").is_some(),
         "ApiReadonly must be denied evaluate_change_plan: {res_ro_plan}"
     );
-    assert!(
-        res_ro_plan["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("insufficient_permissions")
-    );
+    assert!(res_ro_plan["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("insufficient_permissions"));
 
     // I1. Scoped operator key calling evaluate_change_plan with foreign device plan is DENIED
     let sample_twin = serde_json::json!({
@@ -1561,12 +1549,10 @@ async fn test_bn005_authenticated_mcp_scoped_tool_authorization_and_denial() {
         res_op_foreign.get("error").is_some(),
         "operator plan with foreign device must be denied: {res_op_foreign}"
     );
-    assert!(
-        res_op_foreign["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("routing_scope_violation")
-    );
+    assert!(res_op_foreign["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("routing_scope_violation"));
 
     // I2. Scoped operator key calling evaluate_change_plan with own device plan SUCCEEDS
     let mut own_plan = foreign_plan.clone();
@@ -1827,12 +1813,10 @@ async fn test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions(
     let body_cs_to: serde_json::Value = resp_cs_to.json().await.unwrap();
     assert!(body_cs_to.get("error").is_some());
     assert_eq!(body_cs_to["error"]["code"], -32000);
-    assert!(
-        body_cs_to["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("does not support tenant-only scoping")
-    );
+    assert!(body_cs_to["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("does not support tenant-only scoping"));
 
     // Unknown tool called with restricted key fails closed
     let resp_unk = call_mcp_raw(
@@ -1845,12 +1829,10 @@ async fn test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions(
     let body_unk: serde_json::Value = resp_unk.json().await.unwrap();
     assert!(body_unk.get("error").is_some());
     assert_eq!(body_unk["error"]["code"], -32000);
-    assert!(
-        body_unk["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("routing_scope_violation")
-    );
+    assert!(body_unk["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("routing_scope_violation"));
 
     // --- Subaction 2: Client-supplied _scoped_* arguments are stripped ---
     let resp_spoof = call_mcp_raw(
@@ -1892,14 +1874,18 @@ async fn test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions(
         "Scope-aware /api/detections must evaluate for a restricted key"
     );
     let detections_body: serde_json::Value = detections_resp.json().await.unwrap();
-    let rows = detections_body["detections"].as_array().cloned().unwrap_or_default();
+    let rows = detections_body["detections"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     for row in &rows {
         assert_eq!(
             row["rule_id"].as_str().unwrap_or_default(),
             "interface_operational_episode",
             "restricted key must never receive legacy/unscoped detection rows: {row}"
         );
-        let features: serde_json::Value = serde_json::from_str(row["features_json"].as_str().unwrap_or("{}")).unwrap_or_default();
+        let features: serde_json::Value =
+            serde_json::from_str(row["features_json"].as_str().unwrap_or("{}")).unwrap_or_default();
         let canonical = features["canonical_subject"].as_str().unwrap_or_default();
         let device = canonical.split('\u{0}').nth(1).unwrap_or_default();
         assert_eq!(
