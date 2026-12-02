@@ -73,6 +73,7 @@ impl HealthEmitter {
             path: "health_event".to_string(),
             value: serde_json::Value::String(event_json),
 
+            metric_authority: None,
             critical_observation: None,
         };
         self.bus.publish(update);

@@ -343,6 +343,78 @@ fn critical_authority_current(
         })
 }
 
+fn metric_authority_current(
+    registry_slot: &Arc<std::sync::Mutex<Option<Arc<crate::registry::ApiRegistry>>>>,
+    manager_slot: &Arc<std::sync::Mutex<Option<Arc<crate::assignment::CollectorManager>>>>,
+    session_registry: &Arc<crate::subscription_sessions::SubscriptionSessionRegistry>,
+    update: &TelemetryUpdate,
+) -> bool {
+    let Some(metadata) = update.metric_authority.as_ref() else {
+        return false;
+    };
+    let Some(registry) = registry_slot.lock().unwrap().clone() else {
+        return false;
+    };
+    let target_ok = registry
+        .find_by_canonical_address(&update.target)
+        .ok()
+        .flatten()
+        .is_some_and(|target| {
+            target.enabled
+                && target.collector_id.as_deref() == Some(metadata.collector_id.as_str())
+                && target.external_id.as_deref() == Some(metadata.device_identity.as_str())
+        });
+    if !target_ok {
+        return false;
+    }
+    let binding_scope_valid = registry
+        .sqlite_store()
+        .and_then(|store| {
+            store
+                .list_exporter_bindings(
+                    Some(&metadata.scope),
+                    Some(crate::collector_auth::COLLECTOR_PROTOCOL),
+                    false,
+                )
+                .ok()
+        })
+        .is_some_and(|bindings| {
+            bindings
+                .iter()
+                .any(|binding| binding.exporter_id == metadata.collector_id)
+        });
+    if !binding_scope_valid {
+        return false;
+    }
+    let Some(manager) = manager_slot.lock().unwrap().clone() else {
+        return false;
+    };
+    if !manager.authority_instance_is_current(
+        &metadata.collector_id,
+        &update.target,
+        metadata.authority_epoch,
+        metadata.authority_instance,
+    ) || manager.active_session_generation(&metadata.collector_id)
+        != Some(metadata.collector_session_generation)
+    {
+        return false;
+    }
+    session_registry
+        .verified_session_execution(
+            &update.target,
+            &update.plan_id,
+            &update.session_id,
+            &metadata.collector_id,
+        )
+        .is_some_and(|(rank, open_head_execution)| {
+            open_head_execution
+                && rank.epoch == metadata.authority_epoch
+                && rank.instance == metadata.authority_instance
+                && rank.session_gen == metadata.collector_session_generation
+                && rank.exec_gen == metadata.execution_generation
+        })
+}
+
 async fn run_coordinator(
     mut rx: mpsc::Receiver<WriteRequest>,
     mut priority_rx: mpsc::Receiver<PriorityWriteRequest>,
@@ -383,7 +455,7 @@ async fn run_coordinator(
                 Some(PriorityWriteRequest::Detection { device_address, rule_id, severity, features_json, source_types_json, latency_ns, fired_at_ns, state_change_event_id, source_event_ids, reply_to }) => {
                     // Flush pending telemetry so the detection sees the latest graph state.
                     if !telemetry_batch.is_empty() {
-                        flush_telemetry_batch(&store, &mut telemetry_batch).await;
+                        flush_telemetry_batch(&store, &cfg, &mut telemetry_batch).await;
                     }
                     if !sub_status_pending.is_empty() {
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
@@ -440,7 +512,7 @@ async fn run_coordinator(
                 }
                 Some(PriorityWriteRequest::Remediation { detection_id, action, status, detail_json, attempted_at_ns, completed_at_ns, reply_to }) => {
                     if !telemetry_batch.is_empty() {
-                        flush_telemetry_batch(&store, &mut telemetry_batch).await;
+                        flush_telemetry_batch(&store, &cfg, &mut telemetry_batch).await;
                     }
                     if !sub_status_pending.is_empty() {
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
@@ -454,7 +526,7 @@ async fn run_coordinator(
                 Some(WriteRequest::Telemetry(u)) => {
                     telemetry_batch.push(u);
                     if telemetry_batch.len() >= effective_batch {
-                        flush_telemetry_batch(&store, &mut telemetry_batch).await;
+                        flush_telemetry_batch(&store, &cfg, &mut telemetry_batch).await;
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
                     }
                 }
@@ -464,7 +536,7 @@ async fn run_coordinator(
                     // acknowledged graph write. This reuses the single graph
                     // writer/store; it is not a second projection path.
                     if !telemetry_batch.is_empty() {
-                        flush_telemetry_batch(&store, &mut telemetry_batch).await;
+                        flush_telemetry_batch(&store, &cfg, &mut telemetry_batch).await;
                     }
                     if !sub_status_pending.is_empty() {
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
@@ -542,7 +614,7 @@ async fn run_coordinator(
             },
             _ = flush_timer.tick() => {
                 if !telemetry_batch.is_empty() {
-                    flush_telemetry_batch(&store, &mut telemetry_batch).await;
+                    flush_telemetry_batch(&store, &cfg, &mut telemetry_batch).await;
                 }
                 if !sub_status_pending.is_empty() {
                     flush_sub_status_batch(&store, &mut sub_status_pending).await;
@@ -559,8 +631,51 @@ async fn run_coordinator(
     info!("write coordinator stopping");
 }
 
-async fn flush_telemetry_batch(store: &Arc<GraphStore>, batch: &mut Vec<TelemetryUpdate>) {
-    let updates = std::mem::replace(batch, Vec::with_capacity(batch.capacity()));
+fn revalidate_metric_authority_batch(
+    cfg: &WriteCoordinatorConfig,
+    updates: &mut [TelemetryUpdate],
+) {
+    // Metric authority is revalidated at graph execution time, not only at
+    // authenticated ingress. Revocation/replacement while the bounded write
+    // queue waited must not let device timestamps or stale sessions mutate
+    // authoritative typed measurements. The raw update remains eligible for
+    // legacy compatibility projection with the authority removed.
+    if let (Some(registry), Some(manager), Some(sessions)) = (
+        cfg.critical_authority_registry.as_ref(),
+        cfg.critical_authority_manager.as_ref(),
+        cfg.critical_session_registry.as_ref(),
+    ) {
+        for update in updates {
+            if update.metric_authority.is_some()
+                && !metric_authority_current(registry, manager, sessions, update)
+            {
+                metrics::counter!("bonsai_interface_metric_authority_suppressed_total")
+                    .increment(1);
+                if let Some(metadata) = update.metric_authority.as_mut() {
+                    metadata.authority_suppressed = true;
+                }
+            }
+        }
+    } else {
+        for update in updates {
+            if update.metric_authority.is_some() {
+                metrics::counter!("bonsai_interface_metric_authority_suppressed_total")
+                    .increment(1);
+                if let Some(metadata) = update.metric_authority.as_mut() {
+                    metadata.authority_suppressed = true;
+                }
+            }
+        }
+    }
+}
+
+async fn flush_telemetry_batch(
+    store: &Arc<GraphStore>,
+    cfg: &WriteCoordinatorConfig,
+    batch: &mut Vec<TelemetryUpdate>,
+) {
+    let mut updates = std::mem::replace(batch, Vec::with_capacity(batch.capacity()));
+    revalidate_metric_authority_batch(cfg, &mut updates);
     let otlp_count = updates
         .iter()
         .filter(|u| u.path == "streaming/otlp/span" || u.path == "streaming/otlp/metrics")
@@ -625,6 +740,7 @@ mod tests {
             gnmi_path: Vec::new(),
             is_delete: false,
             collector_id: COLLECTOR.to_string(),
+            metric_authority: None,
             critical_observation: Some(crate::telemetry::CriticalObservationMetadata {
                 observation_id: observation_id.to_string(),
                 observation_class: crate::observation::CLASS_INTERFACE_OPER_STATE.to_string(),
@@ -776,6 +892,39 @@ mod tests {
         update
     }
 
+    fn metric_authority_update(
+        fixture: &AuthorityFixture,
+        session_id: &str,
+        execution_generation: u64,
+    ) -> TelemetryUpdate {
+        let mut update = critical_update(1, "metric-obs");
+        update.critical_observation = None;
+        update.metric_authority = Some(crate::telemetry::MetricAuthorityMetadata {
+            device_identity: DEVICE_IDENTITY.to_string(),
+            scope: SCOPE.to_string(),
+            collector_id: COLLECTOR.to_string(),
+            authority_epoch: fixture.authority_epoch,
+            authority_instance: fixture.authority_instance,
+            collector_session_generation: fixture.collector_session_generation,
+            execution_generation,
+            authority_suppressed: false,
+        });
+        update.session_id = session_id.to_string();
+        update
+    }
+
+    fn metric_authority_config(
+        fixture: &AuthorityFixture,
+    ) -> (
+        Arc<std::sync::Mutex<Option<Arc<crate::registry::ApiRegistry>>>>,
+        Arc<std::sync::Mutex<Option<Arc<crate::assignment::CollectorManager>>>>,
+    ) {
+        (
+            Arc::new(std::sync::Mutex::new(Some(Arc::clone(&fixture.registry)))),
+            Arc::new(std::sync::Mutex::new(Some(Arc::clone(&fixture.manager)))),
+        )
+    }
+
     fn coordinator_fixture(
         graph: Arc<GraphStore>,
         fixture: &AuthorityFixture,
@@ -809,6 +958,141 @@ mod tests {
             .await
             .expect("submit");
         rx.await.expect("reply")
+    }
+
+    #[tokio::test]
+    async fn metric_authority_revalidation_is_exact_and_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture = authority_fixture(&dir).await;
+        let (registry_slot, manager_slot) = metric_authority_config(&fixture);
+
+        let valid = metric_authority_update(&fixture, "session-a", 1);
+        assert!(metric_authority_current(
+            &registry_slot,
+            &manager_slot,
+            &fixture.sessions,
+            &valid
+        ));
+        let cfg = WriteCoordinatorConfig {
+            critical_authority_registry: Some(Arc::clone(&registry_slot)),
+            critical_authority_manager: Some(Arc::clone(&manager_slot)),
+            critical_session_registry: Some(Arc::clone(&fixture.sessions)),
+            ..Default::default()
+        };
+        let mut batch = vec![valid.clone()];
+        revalidate_metric_authority_batch(&cfg, &mut batch);
+        assert!(
+            batch[0].metric_authority.is_some(),
+            "currently valid authority must survive graph-time revalidation"
+        );
+
+        for (label, mut update) in [
+            (
+                "fabricated session identity",
+                metric_authority_update(&fixture, "fabricated-session", 1),
+            ),
+            (
+                "obsolete execution generation",
+                metric_authority_update(&fixture, "session-a", 99),
+            ),
+        ] {
+            assert!(
+                !metric_authority_current(
+                    &registry_slot,
+                    &manager_slot,
+                    &fixture.sessions,
+                    &update
+                ),
+                "{label} must not validate"
+            );
+            update.metric_authority.as_mut().unwrap().authority_epoch = fixture.authority_epoch;
+            let mut batch = vec![update];
+            revalidate_metric_authority_batch(&cfg, &mut batch);
+            assert!(
+                batch[0]
+                    .metric_authority
+                    .as_ref()
+                    .is_some_and(|authority| authority.authority_suppressed),
+                "{label} must be fail-closed marked authority-suppressed"
+            );
+        }
+
+        // Assignment revocation/reassignment invalidates authority even when
+        // the session record is still present.
+        let mut target = fixture
+            .registry
+            .find_by_canonical_address(TARGET)
+            .expect("lookup")
+            .expect("target");
+        target.collector_id = Some("other-collector".to_string());
+        fixture
+            .registry
+            .update_device(target)
+            .expect("reassign target");
+        let reassigned = metric_authority_update(&fixture, "session-a", 1);
+        assert!(!metric_authority_current(
+            &registry_slot,
+            &manager_slot,
+            &fixture.sessions,
+            &reassigned
+        ));
+
+        // Restore the assignment so the next negative result is attributable
+        // to execution replacement rather than the revocation just tested.
+        let mut target = fixture
+            .registry
+            .find_by_canonical_address(TARGET)
+            .expect("lookup")
+            .expect("target");
+        target.collector_id = Some(COLLECTOR.to_string());
+        fixture
+            .registry
+            .update_device(target)
+            .expect("restore assignment");
+
+        // A replacement execution becomes the open head; the prior execution
+        // remains historical evidence but cannot mutate current authoritative
+        // metric state regardless of its device timestamp.
+        let replacement = crate::subscription_sessions::SessionLifecycleEvent {
+            collector_id: COLLECTOR.to_string(),
+            target: TARGET.to_string(),
+            plan_id: "plan-a".to_string(),
+            session_id: "session-b".to_string(),
+            state: crate::subscription_sessions::state::SUBMITTED.to_string(),
+            transition_seq: 1,
+            authority_epoch: fixture.authority_epoch,
+            assignment_generation: 1,
+            authority_instance: fixture.authority_instance,
+            collector_session_generation: fixture.collector_session_generation,
+            execution_generation: 2,
+            occurred_at_ns: 2,
+            detail: String::new(),
+            submitted_paths: Vec::new(),
+            acquisition: "automatic".to_string(),
+            schema_binding: None,
+        };
+        assert_eq!(
+            fixture.sessions.apply(&replacement, true),
+            crate::subscription_sessions::ApplyOutcome::Applied
+        );
+        let old_execution = metric_authority_update(&fixture, "session-a", 1);
+        assert!(!metric_authority_current(
+            &registry_slot,
+            &manager_slot,
+            &fixture.sessions,
+            &old_execution
+        ));
+
+        // Missing validation machinery is not permissive: authority is removed
+        // before typed processing rather than trusted on transport order.
+        let mut batch = vec![metric_authority_update(&fixture, "session-b", 2)];
+        revalidate_metric_authority_batch(&WriteCoordinatorConfig::default(), &mut batch);
+        assert!(
+            batch[0]
+                .metric_authority
+                .as_ref()
+                .is_some_and(|authority| authority.authority_suppressed)
+        );
     }
 
     #[tokio::test]

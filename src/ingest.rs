@@ -376,6 +376,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
             path: format!("{}/summary", update.path),
             value: interface_summary_to_json(summary),
 
+            metric_authority: None,
             critical_observation: None,
         });
     }
@@ -424,6 +425,7 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
         path: update.path,
         value,
         critical_observation,
+        metric_authority: None,
     })
 }
 
@@ -1244,7 +1246,9 @@ async fn queue_bus_updates_debounced(
 
         match update {
             Some(update) => {
-                if mode != "raw" {
+                let session_bearing_gnmi =
+                    update.source_protocol == "gnmi" && !update.session_id.is_empty();
+                if mode != "raw" && !session_bearing_gnmi {
                     let classified = update.classify();
                     if let TelemetryEvent::InterfaceStats { if_name } = classified {
                         let key = format!("{}:{}", update.target, if_name);
@@ -2206,10 +2210,12 @@ mod tests {
 
     use super::{
         CollectorQueue, RawQueuedRecord, client_tls_config, connect_core_channel,
-        create_ingest_client, drain_queue_to_core, ingest_update_to_telemetry,
+        create_ingest_client, drain_queue_to_core, ingest_update_to_telemetry, queue_bus_updates,
         telemetry_to_ingest_update, zstd_size,
     };
-    use crate::config::{CollectorQueueConfig, RuntimeConfig, RuntimeTlsConfig};
+    use crate::config::{
+        CollectorFilterConfig, CollectorQueueConfig, RuntimeConfig, RuntimeTlsConfig,
+    };
     use crate::event_bus::InProcessBus;
     use crate::telemetry::TelemetryUpdate;
     use std::time::Duration;
@@ -2232,6 +2238,7 @@ mod tests {
             path: "interface[name=ethernet-1/1]/statistics".to_string(),
             value: json!({"in-packets": "42"}),
 
+            metric_authority: None,
             critical_observation: None,
         };
 
@@ -2273,6 +2280,7 @@ mod tests {
                     .to_string(),
                 value: json!(1_234_567_890_123_456_789_u64 + index),
 
+                metric_authority: None,
                 critical_observation: None,
             };
 
@@ -2327,6 +2335,7 @@ mod tests {
                     "out-packets": 55_000_i64 + index
                 }),
 
+                metric_authority: None,
                 critical_observation: None,
             };
             let proto = telemetry_to_ingest_update("collector-a", &update).unwrap();
@@ -2706,6 +2715,7 @@ mod tests {
             path: "interface[name=ethernet-1/1]".to_string(),
             value: json!({"oper-state": state}),
 
+            metric_authority: None,
             critical_observation: None,
         }
     }
@@ -2912,6 +2922,110 @@ mod tests {
         size
     }
 
+    fn session_bearing_metric_update(
+        path: &str,
+        value: serde_json::Value,
+        timestamp_ns: i64,
+        delete: bool,
+    ) -> TelemetryUpdate {
+        TelemetryUpdate {
+            plan_id: "plan-forwarding".to_string(),
+            session_id: "session-forwarding".to_string(),
+            source_protocol: "gnmi".to_string(),
+            gnmi_path: Vec::new(),
+            is_delete: delete,
+            collector_id: "collector-forwarding".to_string(),
+            target: "10.0.0.1:57400".to_string(),
+            vendor: "srlinux".to_string(),
+            hostname: "srl1".to_string(),
+            role: "leaf".to_string(),
+            site: "dc-a".to_string(),
+            timestamp_ns,
+            path: path.to_string(),
+            value,
+            metric_authority: None,
+            critical_observation: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn collector_forwarding_modes_preserve_session_bearing_metric_evidence() {
+        for mode in ["raw", "debounced", "summary"] {
+            let tempdir = tempfile::tempdir().unwrap();
+            let bus = InProcessBus::new(64);
+            let queue = std::sync::Arc::new(
+                CollectorQueue::open(queue_config(tempdir.path(), 1024 * 1024, 24)).unwrap(),
+            );
+            let filter = CollectorFilterConfig {
+                counter_debounce_secs: 3600,
+                counter_forward_mode: mode.to_string(),
+                counter_window_secs: 3600,
+                counter_flush_idle_secs: 3600,
+            };
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            let worker = tokio::spawn(queue_bus_updates(
+                std::sync::Arc::clone(&bus),
+                "collector-forwarding".to_string(),
+                std::sync::Arc::clone(&queue),
+                filter,
+                shutdown_rx,
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            let counter_path = "interfaces/interface[name=Ethernet1]/state/counters";
+            let speed_path = "interfaces/interface[name=Ethernet1]/ethernet/state";
+            for update in [
+                session_bearing_metric_update(counter_path, json!({"in-octets": 100}), 1, false),
+                // Session-bearing counter evidence must not be debounced or
+                // summarized away even when it arrives inside the window.
+                session_bearing_metric_update(counter_path, json!({"in-octets": 200}), 2, false),
+                session_bearing_metric_update(
+                    speed_path,
+                    json!({"negotiated-port-speed": "SPEED_1GB"}),
+                    3,
+                    false,
+                ),
+                session_bearing_metric_update(
+                    "interfaces/interface[name=Ethernet1]/state/counters/in-octets",
+                    serde_json::Value::Null,
+                    4,
+                    true,
+                ),
+            ] {
+                assert_eq!(
+                    bus.publish(update),
+                    crate::event_bus::PublishOutcome::Enqueued
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = shutdown_tx.send(true);
+            let _ = tokio::time::timeout(Duration::from_secs(2), worker).await;
+            let batch = queue.next_batch("collector-forwarding").unwrap();
+            assert_eq!(
+                batch.records.len(),
+                4,
+                "mode {mode} dropped or transformed session-bearing metric evidence"
+            );
+            assert!(
+                batch.records.iter().all(|record| {
+                    record.update.session_id == "session-forwarding"
+                        && record.update.plan_id == "plan-forwarding"
+                        && record.update.source_protocol == "gnmi"
+                }),
+                "mode {mode} lost required session provenance: {:?}",
+                batch.records.len()
+            );
+            assert!(
+                batch
+                    .records
+                    .iter()
+                    .any(|record| record.update.is_delete
+                        && record.update.path.ends_with("in-octets")),
+                "mode {mode} did not forward withdrawal evidence"
+            );
+        }
+    }
+
     fn sample_proto(collector_id: &str, index: i64) -> crate::api::pb::TelemetryIngestUpdate {
         telemetry_to_ingest_update(
             collector_id,
@@ -2931,6 +3045,7 @@ mod tests {
                 path: "interface[name=ethernet-1/1]/statistics".to_string(),
                 value: json!({"in-packets": index}),
 
+                metric_authority: None,
                 critical_observation: None,
             },
         )

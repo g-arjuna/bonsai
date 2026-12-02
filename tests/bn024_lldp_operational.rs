@@ -28,6 +28,7 @@ fn xrd_multi_update(is_delete: bool, timestamp_ns: i64) -> TelemetryUpdate {
         gnmi_path: vec![],
         is_delete,
         collector_id: String::new(),
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -117,6 +118,7 @@ fn ceos_update(is_delete: bool, timestamp_ns: i64, chassis_id: &str) -> Telemetr
         is_delete,
         collector_id: "collector-a".into(),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -241,6 +243,7 @@ fn interface_update(
         is_delete: false,
         collector_id: String::new(),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -270,6 +273,7 @@ fn ceos_projection_update(neighbor_id: &str, timestamp_ns: i64) -> TelemetryUpda
         is_delete: false,
         collector_id: "collector-a".into(),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

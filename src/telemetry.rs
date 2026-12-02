@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 /// Transport/receipt metadata for the narrowly selected critical
@@ -42,6 +43,45 @@ pub struct CriticalObservationMetadata {
     /// telemetry does not receive that allowance. This flag is never accepted
     /// from collector wire input.
     pub recovery_replay: bool,
+}
+
+/// Core-qualified acquisition authority for typed metric evidence. This is
+/// deliberately lighter than the critical receipt metadata: it carries the
+/// canonical scoped subject and execution rank needed for deterministic metric
+/// continuity, but it is not a durable receipt position and does not make the
+/// numeric path critical evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricAuthorityMetadata {
+    /// Canonical inventory external identity resolved by the trusted core.
+    pub device_identity: String,
+    /// Collector binding/inventory scope resolved by the trusted core.
+    pub scope: String,
+    /// Authenticated collector that owns the verified acquisition execution.
+    pub collector_id: String,
+    pub authority_epoch: u64,
+    pub authority_instance: u64,
+    pub collector_session_generation: u64,
+    pub execution_generation: u64,
+    /// Set only by the trusted core write path when authority that was valid
+    /// at ingress failed graph-execution-time revalidation. The metadata is
+    /// retained so the typed processor can suppress the exact prior continuity
+    /// domain fail-closed; it is no longer proof of current authority.
+    pub authority_suppressed: bool,
+}
+
+impl MetricAuthorityMetadata {
+    pub fn rank(&self) -> (u64, u64, u64, u64) {
+        (
+            self.authority_epoch,
+            self.authority_instance,
+            self.collector_session_generation,
+            self.execution_generation,
+        )
+    }
+
+    pub fn canonical_subject(&self) -> String {
+        format!("{}\u{0}{}", self.scope, self.device_identity)
+    }
 }
 
 /// A single decoded gNMI update forwarded from any subscriber task.
@@ -96,6 +136,11 @@ pub struct TelemetryUpdate {
     /// family. Legacy/best-effort telemetry leaves this absent and follows
     /// the pre-existing volatile projection semantics.
     pub critical_observation: Option<CriticalObservationMetadata>,
+    /// Core-qualified acquisition authority for the narrow typed interface
+    /// metric family. This is populated only after registry assignment and
+    /// subscription-session verification; absent means compatibility or
+    /// provisional evidence, never authoritative typed measurement state.
+    pub metric_authority: Option<MetricAuthorityMetadata>,
 }
 
 /// Classified form of a TelemetryUpdate after path parsing.
@@ -1072,7 +1117,7 @@ mod tests {
             gnmi_path: vec![],
             is_delete: false,
             collector_id: String::new(),
-
+            metric_authority: None,
             critical_observation: None,
         };
         let TelemetryEvent::LldpNeighbor { state_value, .. } = update.classify() else {
@@ -1105,7 +1150,7 @@ pub(crate) fn extract_bracketed(path: &str, prefix: &str) -> Option<String> {
 
 /// Look up a JSON key, also accepting namespace-prefixed variants (cEOS JSON_IETF
 /// returns keys like `"openconfig-interfaces:in-pkts"` instead of `"in-pkts"`).
-fn json_find<'a>(obj: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+pub(crate) fn json_find<'a>(obj: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
     if let Some(v) = obj.get(key) {
         return Some(v);
     }

@@ -657,6 +657,7 @@ pub async fn run_snmp_receiver(
                             timestamp_ns: event.timestamp_ns,
                             path: format!("signals/snmp/{}", event.event_type),
                             value,
+                            metric_authority: None,
                             critical_observation: None,
                         });
 
@@ -684,6 +685,7 @@ pub async fn run_snmp_receiver(
                                 timestamp_ns: event.timestamp_ns,
                                 path: fact_path,
                                 value: fact_value,
+                                metric_authority: None,
                                 critical_observation: None,
                             });
                         }

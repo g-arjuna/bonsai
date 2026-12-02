@@ -24,6 +24,7 @@ use bonsai::registry::ApiRegistry;
 use bonsai::sidecar_registry::SidecarRegistry;
 use bonsai::sqlite_store::SqliteStore;
 use bonsai::store::BonsaiStore;
+use bonsai::telemetry::{MetricAuthorityMetadata, TelemetryUpdate as CoreTelemetryUpdate};
 use bonsai::telemetry_identity::{
     BindingProvenance, BindingStatus, CanonicalDevice, TrustedBinding, VerifiedIngressPrincipal,
 };
@@ -2486,6 +2487,207 @@ async fn detection_ingest_requires_verified_nonprovisional_evidence() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// OI-3 — narrow authorized typed interface metric query boundary
+
+fn metric_path_elem(name: &str, key: Option<(&str, &str)>) -> bonsai::proto::gnmi::PathElem {
+    let mut keys = std::collections::HashMap::new();
+    if let Some((k, v)) = key {
+        keys.insert(k.to_string(), v.to_string());
+    }
+    bonsai::proto::gnmi::PathElem {
+        name: name.to_string(),
+        key: keys,
+    }
+}
+
+fn counter_metric_gnmi_path(interface: &str, leaf: &str) -> bonsai::proto::gnmi::Path {
+    bonsai::proto::gnmi::Path {
+        origin: "openconfig".to_string(),
+        elem: vec![
+            metric_path_elem("openconfig-interfaces:interfaces", None),
+            metric_path_elem("openconfig-interfaces:interface", Some(("name", interface))),
+            metric_path_elem("openconfig-interfaces:state", None),
+            metric_path_elem("openconfig-interfaces:counters", None),
+            metric_path_elem(&format!("openconfig-interfaces:{leaf}"), None),
+        ],
+        ..Default::default()
+    }
+}
+
+fn typed_counter_update(
+    target_addr: &str,
+    interface: &str,
+    value: u64,
+    timestamp_ns: i64,
+    delete: bool,
+) -> CoreTelemetryUpdate {
+    let path = if delete {
+        format!("interfaces/interface[name={interface}]/state/counters/in-octets")
+    } else {
+        format!("interfaces/interface[name={interface}]/state/counters")
+    };
+    CoreTelemetryUpdate {
+        target: target_addr.to_string(),
+        vendor: "arista_eos".to_string(),
+        hostname: "rtr-a".to_string(),
+        role: "leaf".to_string(),
+        site: "dc-a".to_string(),
+        timestamp_ns,
+        path,
+        value: if delete {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({
+                "in-octets": value.to_string(),
+                "last-clear": "2026-12-01T00:00:00Z",
+            })
+        },
+        plan_id: "plan-query".to_string(),
+        session_id: "session-query".to_string(),
+        source_protocol: "gnmi".to_string(),
+        gnmi_path: if delete {
+            vec![counter_metric_gnmi_path(interface, "in-octets")]
+        } else {
+            vec![
+                counter_metric_gnmi_path(interface, "in-octets"),
+                counter_metric_gnmi_path(interface, "last-clear"),
+            ]
+        },
+        is_delete: delete,
+        collector_id: "site-a".to_string(),
+        critical_observation: None,
+        metric_authority: Some(MetricAuthorityMetadata {
+            device_identity: "test:device:rtr-a".to_string(),
+            scope: "dc-a".to_string(),
+            collector_id: "site-a".to_string(),
+            authority_epoch: 1,
+            authority_instance: 1,
+            collector_session_generation: 1,
+            execution_generation: 1,
+            authority_suppressed: false,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn typed_interface_metric_query_preserves_exact_evidence_and_read_scope() {
+    let pki = make_pki();
+    let lab = start_lab(&pki).await;
+    let cert_col = issue_leaf(&pki, "collector-a", false);
+    let cert_operator = issue_leaf(&pki, "operator", false);
+    bind_collector(&lab.sqlite, "site-a", &cert_col.fingerprint);
+    bind_capability(
+        &lab.sqlite,
+        bonsai::collector_auth::OPERATOR_READ_PROTOCOL,
+        &cert_operator.fingerprint,
+    );
+    add_device(
+        &lab.registry,
+        target("10.0.0.1", Some("site-a"), "dc-a", "leaf", "rtr-a", "ios"),
+    );
+    add_device(
+        &lab.registry,
+        target(
+            "10.0.0.2",
+            Some("site-b"),
+            "dc-b",
+            "spine",
+            "rtr-b",
+            "junos",
+        ),
+    );
+
+    let interface = "Ethernet1";
+    let start = u64::MAX - 1_250_000_000;
+    for (value, ts) in [
+        (start, 1_000_000_000),
+        (u64::MAX, 11_000_000_000),
+        (u64::MAX, 21_000_000_000),
+    ] {
+        BonsaiStore::write(
+            lab.graph.as_ref(),
+            typed_counter_update("10.0.0.1", interface, value, ts, false),
+        )
+        .await
+        .expect("typed counter write");
+    }
+
+    let mut collector = mtls_client(&lab, &pki, &cert_col).await;
+    let mut operator = mtls_client(&lab, &pki, &cert_operator).await;
+    let response = collector
+        .get_interfaces(Request::new(GetInterfacesRequest {
+            device_address: "10.0.0.1".to_string(),
+        }))
+        .await
+        .expect("collector-scoped typed interface query")
+        .into_inner();
+    let row = response
+        .interfaces
+        .iter()
+        .find(|interface| interface.name == "Ethernet1")
+        .expect("Ethernet1 interface row");
+    assert_eq!(
+        row.in_octets, None,
+        "lossless u64 must not fabricate legacy INT64"
+    );
+    let typed: serde_json::Value = serde_json::from_str(&row.typed_interface_metrics_json)
+        .expect("typed interface metrics json");
+    let metric = &typed["metrics"]["interface.receive_octets.v1"];
+    assert_eq!(metric["value"], u64::MAX.to_string());
+    assert_eq!(metric["width"], 64);
+    let interval = &typed["intervals"]["interface.receive_octets.v1"];
+    assert_eq!(interval["delta"], 1_250_000_000_u64.to_string());
+    assert_eq!(interval["rate"], 1_000_000_000.0);
+    assert_eq!(interval["status"], "finalized");
+    assert_eq!(interval["qualification"], "valid_monotonic_delta");
+    let provisional = &typed["provisional_intervals"]["interface.receive_octets.v1"];
+    assert_eq!(provisional["status"], "provisional");
+    assert_eq!(provisional["end_event_time_ns"], "21000000000");
+    assert_eq!(provisional["qualification"], "valid_monotonic_delta");
+    assert_eq!(
+        provisional["utilization_qualification"],
+        "operational_speed_unknown"
+    );
+
+    // Explicit withdrawal is visible through the same authorized query while
+    // unrelated/foreign device access remains denied.
+    BonsaiStore::write(
+        lab.graph.as_ref(),
+        typed_counter_update("10.0.0.1", interface, 0, 22_000_000_000, true),
+    )
+    .await
+    .expect("typed counter withdrawal");
+    let response = operator
+        .get_interfaces(Request::new(GetInterfacesRequest {
+            device_address: "10.0.0.1".to_string(),
+        }))
+        .await
+        .expect("operator typed interface query")
+        .into_inner();
+    let row = response
+        .interfaces
+        .iter()
+        .find(|interface| interface.name == "Ethernet1")
+        .expect("Ethernet1 interface row after withdrawal");
+    let typed: serde_json::Value = serde_json::from_str(&row.typed_interface_metrics_json)
+        .expect("typed interface metrics json after withdrawal");
+    assert_eq!(
+        typed["metrics"]["interface.receive_octets.v1"]["lifecycle"],
+        "invalidated_not_current"
+    );
+    assert_eq!(
+        typed["intervals"]["interface.receive_octets.v1"]["lifecycle"],
+        "invalidated_not_current"
+    );
+    let denied = collector
+        .get_interfaces(Request::new(GetInterfacesRequest {
+            device_address: "10.0.0.2".to_string(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+}
+
 // H5 — consistent ambiguity rules for collector-scoped reads
 // ═══════════════════════════════════════════════════════════════════════════
 

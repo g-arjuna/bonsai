@@ -18,7 +18,8 @@ verify them at runtime.
 - `[retention] max_state_change_events` (default 10000) hard-caps total event count.
 - `[event_bus] capacity` (default 512) caps broadcast channel queue depth. Worst-case bound: `capacity × max_message_size × subscriber_count`.
 - `[archive] max_batch_rows` (default 1000) caps in-flight archive buffer.
-- `CounterSummarizer.max_entries` (default 1024) caps summarizer state.
+- `CounterSummarizer.max_entries` (default 1024) caps legacy compatibility summarizer state.
+- `[graph.typed_interface_metrics] max_series` (default 8192) caps live typed interface metric series in the volatile continuity processor; `max_samples_per_series` (default 32) caps same-source event-time reorder state per series. `max_duplicate_ids_per_series` (default 64) and `max_invalid_interval_ids_per_series` (default 128) cap retry/invalid-interval identity bookkeeping independently, `max_pending_eviction_notices` (default 1024, clamped to 2–8192) caps unacknowledged eviction tombstones, and `max_retained_bytes` (default 32 MiB) is the approximate processor-wide retained-state budget. Bounds are enforced after counter/gauge insertion and invalidation; if enforcement evicts or rejects the currently processed series, the result is explicit coverage loss/resource rejection rather than a panic or silent reuse. Eviction is explicit coverage loss (`bonsai_interface_metric_series_evictions_total` / `bonsai_interface_metric_sample_evictions_total`), never silent reuse; evicted series invalidate persisted current projections instead of leaving stale rates current when their tombstone is delivered. Pending-notice overflow increments `bonsai_interface_metric_eviction_notice_drops_total` and remains explicit coverage loss, but that global counter does not prove which persisted series was invalidated. Persisted typed samples are therefore explicitly `last_known_unvalidated`: a dropped notice, core restart, inactive source or authority withdrawal without a subsequent metric observation leaves only historical/last-known evidence, not presently authoritative current state. Consumers must positively revalidate exact authority/session/continuity before present-state reasoning. `max_reorder_ns`, `max_interval_ns`, `max_baseline_age_ns`, and `speed_max_age_ns` bound ordering/freshness decisions and are restart-required startup configuration. Observable processor state includes `bonsai_interface_metric_active_series`, `bonsai_interface_metric_pending_samples`, `bonsai_interface_metric_retained_bytes_estimate`, `bonsai_interface_metric_duplicate_bookkeeping_entries`, and `bonsai_interface_metric_invalid_interval_bookkeeping_entries`.
 - Graph-writer debounce map: LruCache, capacity 1024 entries (bounded; pre-v12 was an unbounded HashMap).
 
 **Observable**: `bonsai_memory_rss_bytes` (Prometheus gauge, sampled every 60s).
@@ -103,6 +104,14 @@ max_graph_bytes = 10737418240     # 10 GB
 
 [archive]
 compression_level = 12      # keep at 12; level 22 not worth CPU cost
+
+[graph.typed_interface_metrics]
+max_series = 8192
+max_samples_per_series = 32
+max_reorder_ns = 5000000000
+max_interval_ns = 180000000000
+max_baseline_age_ns = 300000000000
+speed_max_age_ns = 86400000000000
 ```
 
 Memory footprint scales approximately as:

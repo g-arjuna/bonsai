@@ -27,8 +27,8 @@ use super::{
     IncidentsResponse, IsisAdjJson, LinkJson, OperationsResponse, PathParams, PathResponse,
     RSS_BUDGET_BYTES, ReadinessResponse, SsePayload, TestStatusResponse, TopologyResponse,
     TraceResponse, UpsertEmbeddingsBody, WeeklyTrendDay, WeeklyTrendResponse,
-    build_site_path_by_id, compute_health, now_ns, read_i64, read_str, read_subscription_statuses,
-    read_ts_ns, resolve_site_metadata,
+    build_site_path_by_id, compute_health, now_ns, read_i64, read_opt_i64, read_str,
+    read_subscription_statuses, read_ts_ns, resolve_site_metadata,
 };
 use crate::config::TargetConfig;
 use crate::graph::{DetectionRow, REMEDIATION_TRUST_CUTOFF_ISO};
@@ -56,7 +56,7 @@ pub(super) async fn topology_handler(
             .query(
                 "MATCH (i:Interface) \
                  RETURN i.device_address, i.name, i.in_errors, i.out_errors, i.in_octets, i.out_octets, \
-                        i.carrier_transitions, i.updated_at",
+                        i.carrier_transitions, i.updated_at, i.typed_interface_metrics_json",
             )
             .map_err(|e| e.to_string())?;
         let interfaces_raw: Vec<(String, InterfaceDetailJson)> = iface_rows
@@ -65,12 +65,13 @@ pub(super) async fn topology_handler(
                     read_str(&row[0]),
                     InterfaceDetailJson {
                         name: read_str(&row[1]),
-                        in_errors: read_i64(&row[2]),
-                        out_errors: read_i64(&row[3]),
-                        in_octets: read_i64(&row[4]),
-                        out_octets: read_i64(&row[5]),
-                        carrier_transitions: read_i64(&row[6]),
+                        in_errors: read_opt_i64(&row[2]),
+                        out_errors: read_opt_i64(&row[3]),
+                        in_octets: read_opt_i64(&row[4]),
+                        out_octets: read_opt_i64(&row[5]),
+                        carrier_transitions: read_opt_i64(&row[6]),
                         updated_at_ns: read_ts_ns(&row[7]),
+                        typed_metrics: serde_json::from_str(&read_str(&row[8])).ok(),
                     },
                 )
             })
@@ -84,14 +85,14 @@ pub(super) async fn topology_handler(
                         a.in_octets + a.out_octets + b.in_octets + b.out_octets",
             )
             .map_err(|e| e.to_string())?;
-        let links_raw: Vec<(String, String, String, String, i64, bool)> = link_rows
+        let links_raw: Vec<(String, String, String, String, Option<i64>, bool)> = link_rows
             .map(|row| {
                 (
                     read_str(&row[0]),
                     read_str(&row[1]),
                     read_str(&row[2]),
                     read_str(&row[3]),
-                    read_i64(&row[4]),
+                    read_opt_i64(&row[4]),
                     false,
                 )
             })
@@ -104,19 +105,19 @@ pub(super) async fn topology_handler(
                  RETURN a.device_address, a.name, b.device_address, b.name",
             )
             .map_err(|e| e.to_string())?;
-        let mgmt_raw: Vec<(String, String, String, String, i64, bool)> = mgmt_rows
+        let mgmt_raw: Vec<(String, String, String, String, Option<i64>, bool)> = mgmt_rows
             .map(|row| {
                 (
                     read_str(&row[0]),
                     read_str(&row[1]),
                     read_str(&row[2]),
                     read_str(&row[3]),
-                    0i64,
+                    None,
                     true,
                 )
             })
             .collect();
-        let links_raw: Vec<(String, String, String, String, i64, bool)> =
+        let links_raw: Vec<(String, String, String, String, Option<i64>, bool)> =
             links_raw.into_iter().chain(mgmt_raw).collect();
 
         // BGP neighbors (protocol-level BgpNeighbor session nodes).
@@ -372,7 +373,7 @@ pub(super) async fn topology_handler(
             src_iface: format!("BFD[{state}]"),
             dst_device,
             dst_iface: String::new(),
-            bytes_total: 0,
+            bytes_total: None,
             is_mgmt: false,
         })
         .collect();
@@ -386,7 +387,7 @@ pub(super) async fn topology_handler(
             src_iface: format!("ISIS[{state}]"),
             dst_device,
             dst_iface: String::new(),
-            bytes_total: 0,
+            bytes_total: None,
             is_mgmt: false,
         })
         .collect();

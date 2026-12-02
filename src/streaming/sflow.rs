@@ -553,6 +553,7 @@ fn publish_flow(
         path: "streaming/sflow/flow".to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     });
 }
@@ -609,6 +610,7 @@ fn publish_counters(
         path: "streaming/sflow/counters".to_string(),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     });
 }

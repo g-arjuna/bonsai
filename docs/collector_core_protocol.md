@@ -279,15 +279,87 @@ durable-receipt claim; core-only mode does not acquire device telemetry. Remote
 collector replay/forwarded records already carry collector identity and cannot
 re-enter the collector admission hook.
 
-## OI-3 prepared metric descriptor boundary
+## OI-3 typed interface metric boundary
 
 The durable receipt contract intentionally carries observation time, receipt
 time, canonical scoped interface identity, lifecycle and source/session
-provenance as separate fields so typed counters can reuse them. OI-3 must add
-metric kind, typed value, semantic unit, direction, counter width/reset
-domain, sampling cadence and coverage explicitly; it must not infer missing
-counter values as zero or treat wall-clock ingestion time as device event
-time. Counter summarization remains outside this increment.
+provenance as separate fields so typed counters can reuse them. OI-3 implements
+that narrow production slice for positively supported physical-interface
+OpenConfig and SR Linux counter paths plus OpenConfig operational speed:
+metric kind, lossless unsigned value, semantic unit, direction, counter width,
+source continuity domain, source event time, bounded same-source reorder,
+reset/wrap qualification, interval status and directional utilization are
+represented in the versioned `typed_interface_metrics_json` evidence document.
+Both the structured object form and the explicitly qualified scalar leaf form
+of those same supported counter paths use the production typed metric path;
+scalar support does not broaden the metric-family or NOS profile.
+Exact u64 values and timestamps are decimal strings in that document; legacy
+INT64 graph/API fields are compatibility-only and remain absent when a value
+is missing, invalid, contradictory or unrepresentable.
+
+Numeric metric authority is core-generated after authenticated ingest; it is
+not a collector-supplied permission field. Qualification binds the registry
+assignment, canonical external device identity, scoped collector binding,
+verified collector session and current open fence-head execution. The single
+write coordinator revalidates that authority when a batch reaches graph
+execution. Revoked/replaced authority is marked `authority_suppressed` and
+therefore cannot update authoritative current typed metric state, although
+non-authoritative raw/compatibility evidence may still be retained. Device
+event time orders samples only inside a verified acquisition domain; it is not
+a substitute for authority ordering.
+
+Persisted typed metric effects share one authority fence: current sample
+replacement/invalidation, finalized and provisional interval mutation,
+eviction tombstones and legacy compatibility updates are each qualified by the
+canonical scoped subject, external device identity, collector binding, source
+session/continuity generation and core-generated authority execution. A merge
+decision of `Keep` is not permission to mutate persisted state, and missing or
+obsolete invalidation authority cannot erase newer evidence. Eviction notices
+are routed by the evicted owner identity rather than the triggering device or
+interface-name collision, and delayed eviction/invalidation cannot invalidate
+a newer continuity generation. Finalized historical intervals are immutable;
+speed establishment, change, withdrawal, contradiction or eviction requalifies
+only current/provisional utilization state and is emitted for graph
+persistence immediately rather than waiting for an unrelated counter sample.
+Legacy counter compatibility follows the accepted typed disposition, so
+suppressed, stale, scoped-colliding or unrepresentable observations cannot
+independently replace or clear compatibility fields.
+
+The persisted document also has an interface-level ownership fence. The legacy
+`Interface` node remains keyed by management address and interface name, so it
+cannot represent two canonical scoped subjects at once. The first verified
+typed effect establishes the document's canonical scoped owner; effects for a
+different canonical scoped subject are suppressed fail-closed even when their
+metric IDs do not collide (for example scope A receive-octets versus scope B
+transmit-octets). This is a correctness fence, not a multi-tenant graph
+migration.
+
+`lifecycle = "current"` in `typed_interface_metrics_json` means latest
+persisted evidence in its continuity, not proof of present authority. Every
+sample is explicitly `last_known_unvalidated` for consumer purposes and every
+interval carries a conservative eligibility classification. If an eviction
+notice is dropped, the core restarts, a source stops producing observations,
+or authority is withdrawn without a subsequent metric observation, the exact
+persisted measurement may remain visible only as historical/last-known
+evidence. A global eviction-notice drop counter does not prove per-series
+invalidation. Correlation and other consumers must not use such a sample as a
+presently authoritative condition unless they positively revalidate the exact
+canonical subject, continuity domain, authority and session at consumption
+time. Finalized intervals remain usable as historical event-time measurements
+within their documented qualification; they are not current-state proof.
+
+This is not a general time-series database or universal metric ABI. XR/Junos
+native interface counters remain explicit unsupported typed subjects while
+their legacy compatibility projection is preserved. The processor state is
+volatile and bounded; restart creates a fresh conservative baseline rather
+than claiming cross-restart source continuity. Prometheus remote-write remains
+an f64 output conversion boundary and is not the canonical exact metric
+representation.
+
+Legacy counter summarization is compatibility evidence only. Session-bearing
+gNMI counter observations bypass both debounce dropping and mixed-session
+summary substitution so per-session event-time evidence reaches the core raw.
+Mixed legacy summaries never overwrite newer typed metric evidence.
 
 ## Forwarding Modes
 
@@ -297,12 +369,10 @@ The collector can be configured in one of three forwarding modes via `[collector
 Every decoded gNMI update is forwarded immediately to the core. No filtering is performed.
 
 ### 2. `debounced` (Default)
-Counter updates (Interface statistics) are filtered at the collector side. If multiple updates for the same (device, interface) arrive within the `counter_debounce_secs` window, only the first one is forwarded; others are dropped.
+Legacy counter updates without authoritative gNMI session provenance are filtered at the collector side. If multiple updates for the same (device, interface) arrive within the `counter_debounce_secs` window, only the first one is forwarded; others are dropped. Session-bearing gNMI counter observations are always forwarded raw because debounce would destroy event-time continuity evidence.
 
 ### 3. `summary`
-Counter updates are aggregated into 60-second UTC-aligned windows. A single `InterfaceSummary` message is sent per interface per minute, containing:
-- `min`, `max`, `mean` for each counter.
-- `delta` (difference between last and first value in the window).
+Legacy counter updates without authoritative gNMI session provenance are aggregated into 60-second UTC-aligned windows. A single `InterfaceSummary` message is sent per interface per minute, containing compatibility `min`, `max`, `mean` and wall-clock `delta` values. These summaries are not typed OI-3 rates and are not reset/counter-wrap qualified. Session-bearing gNMI counter observations bypass summarization and are forwarded raw.
 
 Non-counter events (e.g., BGP state changes, interface oper-status) are always forwarded immediately regardless of the mode.
 

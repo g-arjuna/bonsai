@@ -1,0 +1,68 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: /usr/bin/time -v sh -c cargo test -p bonsai --lib --offline --profile ci interface_metrics -- --nocapture && cargo test -p bonsai --lib --offline --profile ci typed_interface -- --nocapture && cargo test -p bonsai --lib --offline --profile ci collector_forwarding_modes_preserve_session_bearing_metric_evidence -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 6m 29s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 28 tests
+test interface_metrics::tests::interface_metrics_authority_replacement_ignores_device_timestamp_order ... ok
+test interface_metrics::tests::interface_metrics_authority_suppression_invalidates_matching_current_series ... ok
+test interface_metrics::tests::interface_metrics_delayed_eviction_fence_does_not_beat_newer_current_evidence ... ok
+test interface_metrics::tests::interface_metrics_bounded_series_eviction_and_duplicate_bookkeeping ... ok
+test interface_metrics::tests::interface_metrics_late_withdrawal_cannot_rewrite_finalized_interval ... ok
+test interface_metrics::tests::interface_metrics_invalid_interval_bookkeeping_is_nonzero_and_bounded ... ok
+test interface_metrics::tests::interface_metrics_distinct_gauge_invalidation_evidence_is_bounded ... ok
+test interface_metrics::tests::interface_metrics_merge_withdrawal_removes_stale_current_interval ... ok
+test interface_metrics::tests::interface_metrics_event_time_invalidation_ordering_is_deterministic ... ok
+test interface_metrics::tests::interface_metrics_rejects_foreign_speed_identityref ... ok
+test interface_metrics::tests::interface_metrics_same_timestamp_contradiction_suppresses_authoritative_rate ... ok
+test interface_metrics::tests::interface_metrics_persisted_replacement_is_authority_ordered_not_timestamp_ordered ... ok
+test interface_metrics::tests::interface_metrics_reordered_event_time_replay_is_deterministic ... ok
+test interface_metrics::tests::interface_metrics_persisted_invalidation_respects_authority_and_scope_fence ... ok
+test interface_metrics::tests::interface_metrics_repeated_eviction_notice_generations_are_unique ... ok
+test interface_metrics::tests::interface_metrics_scoped_or_stale_eviction_notice_cannot_erase_newer_persisted_evidence ... ok
+test interface_metrics::tests::interface_metrics_speed_as_of_and_finalized_interval_stability ... ok
+test interface_metrics::tests::interface_metrics_speed_change_repeated_speed_and_lifecycle_contradiction_are_explicit ... ok
+test interface_metrics::tests::interface_metrics_speed_unknown_and_withdrawal_invalidate_speed_evidence ... ok
+test interface_metrics::tests::interface_metrics_withdrawal_breaks_continuity_but_omission_does_not ... ok
+test interface_metrics::tests::interface_metrics_self_eviction_is_coverage_loss_not_panic ... ok
+test interface_metrics::tests::interface_metrics_unverified_authority_is_compatibility_only ... ok
+test interface_metrics::tests::interface_metrics_stale_provisional_output_cannot_replace_newer_persisted_projection ... ok
+test interface_metrics::tests::interface_metrics_speed_projection_is_returned_immediately_for_dependent_counters ... ok
+test interface_metrics::tests::interface_metrics_withdrawal_clears_only_affected_metric_and_provisional_interval ... ok
+oi3_invalidation_workload updates=360 wall_ms=29 rate_updates_per_sec=12195 active_series=32 invalid_interval_bookkeeping=16 retained_estimate_bytes=43768 evictions=208 dropped_eviction_notices=0 peak_or_current_rss_bytes=31576064
+test interface_metrics::tests::interface_metrics_invalidation_heavy_resource_workload_is_bounded ... ok
+oi3_resource_workload updates=8411 wall_ms=730 rate_updates_per_sec=11506 active_series=64 pending_samples=184 duplicate_bookkeeping=320 invalid_interval_bookkeeping=0 retained_estimate_bytes=187476 evictions=7852 peak_or_current_rss_bytes=232329216
+test interface_metrics::tests::interface_metrics_resource_workload_reaches_configured_ceiling ... ok
+test graph::tests::typed_interface_metrics_are_lossless_and_legacy_unrepresentable_values_stay_absent ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 1108 filtered out; finished in 1.70s
+
+    Finished `ci` profile [optimized] target(s) in 0.33s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 12 tests
+test graph::tests::typed_interface_metrics_are_lossless_and_legacy_unrepresentable_values_stay_absent ... ok
+test graph::tests::typed_interface_cross_device_eviction_uses_evicted_owner_identity ... ok
+test graph::tests::typed_interface_persisted_authority_fence_survives_processor_restart ... ok
+test graph::tests::typed_interface_counter_and_speed_evictions_use_owner_identity_in_both_directions ... ok
+test graph::tests::typed_interface_legacy_compatibility_preserves_omission_and_clears_unknown_values ... ok
+test graph::tests::typed_interface_metric_write_failure_retry_repairs_projection_and_eviction_notice ... ok
+test graph::tests::typed_interface_legacy_compatibility_follows_accepted_typed_authority ... ok
+test graph::tests::typed_interface_multi_device_eviction_scope_collision_and_rebaseline ... ok
+test graph::tests::typed_interface_speed_changes_reach_graph_without_waiting_for_counter ... ok
+test graph::tests::typed_interface_processor_eviction_invalidates_persisted_owner_series ... ok
+test graph::tests::typed_interface_structured_scalar_counter_leaf_uses_production_metric_path ... ok
+test graph::tests::typed_interface_utilization_uses_bn025_speed_semantics ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1124 filtered out; finished in 5.44s
+
+    Finished `ci` profile [optimized] target(s) in 0.40s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 1 test
+test ingest::tests::collector_forwarding_modes_preserve_session_bearing_metric_evidence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1135 filtered out; finished in 0.79s
+

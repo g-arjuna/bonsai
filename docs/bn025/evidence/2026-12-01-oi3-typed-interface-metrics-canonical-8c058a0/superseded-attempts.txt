@@ -1,0 +1,21 @@
+OI-3 canonical evidence development notes
+=========================================
+
+No canonical gate attempt was superseded: the single canonical L0-L3 invocation
+recorded in canonical-gates-l0l3.log completed with exit status 0.
+
+Before canonical validation, one focused integration capture using --nocapture
+was truncated by the interactive capture layer after very verbose rustls/h2
+debug output. Its final result was observed as PASS (43/43 BN-021g and 6/6
+gnmi_subscription_e2e, total wall 22m27.89s, peak RSS 6,066,756 KiB), but the
+captured artifact was incomplete. The focused integration binaries were
+therefore rerun without --nocapture after canonical completion so the published
+focused log is complete and retrievable. The concise rerun is the authoritative
+focused-log artifact in focused-logs/bn021g-gnmi-integration.log.
+
+sccache note: the mandatory rustc wrapper remained configured and active. The
+long-lived server had restarted before the focused compile, resetting counters;
+preflight confirmed the server responding. Cache effectiveness for this
+changed-code canonical run was low because most heavyweight local crate-shaped
+units were non-cacheable (see preflight.txt and sccache-stats-after.txt). The
+wrapper was never bypassed.

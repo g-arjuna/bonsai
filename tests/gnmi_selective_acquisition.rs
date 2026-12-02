@@ -1048,6 +1048,7 @@ async fn stale_session_observation_never_projects_coverage() {
         path: "interfaces/interface[name=Ethernet1/1]/state/counters/in-octets".to_string(),
         value: serde_json::json!({"in-octets": 42}),
 
+        metric_authority: None,
         critical_observation: None,
     };
     publish_bus.publish(stale_update);
@@ -1077,6 +1078,7 @@ async fn stale_session_observation_never_projects_coverage() {
         path: "interfaces/interface[name=Ethernet1/1]/state/counters/in-octets".to_string(),
         value: serde_json::json!({"in-octets": 43}),
 
+        metric_authority: None,
         critical_observation: None,
     };
     publish_bus.publish(current.clone());
@@ -1226,6 +1228,7 @@ async fn delete_evidence_and_sample_freshness_invalidate_coverage() {
                 serde_json::json!({"in-octets": ts})
             },
 
+            metric_authority: None,
             critical_observation: None,
         }
     }
@@ -1401,6 +1404,7 @@ fn gnmi_obs(
         path: path.to_string(),
         value: serde_json::json!({"leaf": 1}),
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

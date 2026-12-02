@@ -725,6 +725,7 @@ fn snmp_trap_update(
         path: format!("signals/snmp/{event_type}"),
         value,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }
@@ -780,6 +781,7 @@ fn snmp_fact_update(
         path: format!("signals/snmp_fact/{fact_type}"),
         value: fact,
 
+        metric_authority: None,
         critical_observation: None,
     }
 }

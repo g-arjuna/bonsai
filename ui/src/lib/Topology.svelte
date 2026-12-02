@@ -360,7 +360,7 @@
       : l.isBgp  ? `BGP  ${l.src_device} ↔ ${l.dst_device}  [${l.state}]`
       : l.isBfd  ? `BFD  ${l.src_device} ↔ ${l.dst_device}  [${l.src_iface}]`
       : l.isIsis ? `ISIS  ${l.src_device} ↔ ${l.dst_device}  [${l.src_iface}]`
-      : `${l.src_iface} ↔ ${l.dst_iface}  (${(l.bytes_total / 1e9).toFixed(2)} GB)`
+      : `${l.src_iface} ↔ ${l.dst_iface}  (${l.bytes_total == null ? "counters unavailable" : (l.bytes_total / 1e9).toFixed(2) + " GB"})`
     );
 
     // Host endpoint diamonds

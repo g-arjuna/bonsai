@@ -192,13 +192,20 @@ message DiscoveryReport {
 message Interface {
   string device_address = 1;
   string name           = 2;
-  int64  in_pkts        = 3;
-  int64  out_pkts       = 4;
-  int64  in_octets      = 5;
-  int64  out_octets     = 6;
-  int64  in_errors      = 7;
-  int64  out_errors     = 8;
+  // Legacy compatibility counters use proto3 optional presence. Absent,
+  // invalid, contradictory or u64-unrepresentable evidence is omitted rather
+  // than exported as zero; new consumers must use typed_interface_metrics_json.
+  optional int64 in_pkts    = 3;
+  optional int64 out_pkts   = 4;
+  optional int64 in_octets  = 5;
+  optional int64 out_octets = 6;
+  optional int64 in_errors  = 7;
+  optional int64 out_errors = 8;
   int64  updated_at_ns  = 9;
+  // OI-3 versioned typed metric evidence JSON. Exact u64 counters/timestamps
+  // are decimal strings inside this document; legacy int64 fields above are
+  // compatibility-only and cannot represent the full unsigned range.
+  string typed_interface_metrics_json = 10;
 }
 
 message GetInterfacesRequest  { string device_address = 1; }  // empty = all

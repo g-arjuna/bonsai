@@ -193,6 +193,7 @@ mod tests {
             path: format!("interfaces/interface[name={if_name}]/state/counters"),
             value: json!({"in-octets": value, "out-octets": value * 2}),
 
+            metric_authority: None,
             critical_observation: None,
         }
     }
@@ -258,6 +259,7 @@ mod tests {
             path: "network-instances/network-instance[name=default]/protocols/protocol[name=BGP]/bgp/neighbors/neighbor[neighbor-address=192.168.1.1]/state/session-state".to_string(),
             value: json!("ESTABLISHED"),
 
+    metric_authority: None,
     critical_observation: None,
 };
         assert!(summarizer.observe(&bgp_update).is_none());

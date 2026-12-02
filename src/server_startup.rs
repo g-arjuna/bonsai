@@ -350,6 +350,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
         .await
         .context("graph open panicked")?
         .context("graph open failed")?;
+        s.configure_interface_metrics(&cfg.graph.typed_interface_metrics);
         info!(
             phase = "graph_open",
             elapsed_ms = t.elapsed().as_millis() as u64,
