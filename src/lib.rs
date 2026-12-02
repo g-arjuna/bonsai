@@ -21,6 +21,7 @@ pub mod discovery;
 pub mod disk_guard;
 pub mod enrichment;
 pub mod event_bus;
+pub mod event_time_correlation;
 pub mod forwarding_domain_derivation;
 pub mod forwarding_domain_queries;
 pub mod frr_interface_json;

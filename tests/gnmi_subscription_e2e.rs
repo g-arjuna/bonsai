@@ -14,14 +14,15 @@ use bonsai::api::{BonsaiGraphServer, CoreService, PROTOCOL_VERSION_CURRENT};
 use bonsai::assignment::CollectorManager;
 use bonsai::collector_auth::AuthPolicy;
 use bonsai::config::{
-    AcquisitionMode, GnmiSecurityMode, RuntimeConfig, RuntimeTlsConfig, SelectedSubscriptionPath,
-    TargetConfig,
+    AcquisitionMode, CollectorConfig, CollectorQueueConfig, GnmiSecurityMode, RuntimeConfig,
+    RuntimeTlsConfig, SelectedSubscriptionPath, TargetConfig,
 };
 use bonsai::credentials::CredentialVault;
 use bonsai::event_bus::InProcessBus;
 use bonsai::graph::GraphStore;
 use bonsai::ingest::{
-    handle_assignment_update, run_lifecycle_forwarder, telemetry_to_ingest_update,
+    CollectorQueue, CriticalObservationAdmission, handle_assignment_update, run_core_forwarder,
+    run_lifecycle_forwarder, telemetry_to_ingest_update,
 };
 use bonsai::proto::gnmi::g_nmi_server::{GNmi, GNmiServer};
 use bonsai::proto::gnmi::{
@@ -44,8 +45,10 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::codec::CompressionEncoding;
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status, Streaming, transport::Channel};
+use tower::ServiceExt;
 
 // ── Synthetic PKI (same convention as bn021g tests) ─────────────────────────
 
@@ -482,6 +485,7 @@ struct Lab {
     sqlite: Arc<SqliteStore>,
     manager: Arc<CollectorManager>,
     sessions: Arc<SubscriptionSessionRegistry>,
+    coordinator: Arc<bonsai::write_coordinator::WriteCoordinator>,
     _dir: TempDir,
     _server: tokio::task::JoinHandle<()>,
     _graph_writer: tokio::task::JoinHandle<()>,
@@ -532,6 +536,7 @@ async fn start_lab(pki: &Pki, device: TargetConfig) -> Lab {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     ));
     let mut graph_rx = bus.subscribe();
+    let graph_writer_coordinator = Arc::clone(&coordinator);
     let graph_writer = tokio::spawn(async move {
         while let Ok(update) = graph_rx.recv().await {
             let u = Arc::unwrap_or_clone(update);
@@ -541,14 +546,14 @@ async fn start_lab(pki: &Pki, device: TargetConfig) -> Lab {
             });
             if critical {
                 let (reply_to, _reply) = tokio::sync::oneshot::channel();
-                let _ = coordinator
+                let _ = graph_writer_coordinator
                     .submit(bonsai::write_coordinator::WriteRequest::CriticalTelemetry {
                         update: u,
                         reply_to,
                     })
                     .await;
             } else {
-                let _ = coordinator
+                let _ = graph_writer_coordinator
                     .submit(bonsai::write_coordinator::WriteRequest::Telemetry(u))
                     .await;
             }
@@ -615,7 +620,7 @@ async fn start_lab(pki: &Pki, device: TargetConfig) -> Lab {
         Server::builder()
             .tls_config(tls)
             .unwrap()
-            .add_service(BonsaiGraphServer::new(svc))
+            .add_service(BonsaiGraphServer::new(svc).accept_compressed(CompressionEncoding::Zstd))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
             .unwrap();
@@ -629,6 +634,7 @@ async fn start_lab(pki: &Pki, device: TargetConfig) -> Lab {
         sqlite,
         manager,
         sessions,
+        coordinator,
         _dir: dir,
         _server: server,
         _graph_writer: graph_writer,
@@ -909,6 +915,20 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         .unwrap();
     bind_collector(&lab.sqlite, "e2e-col", &collector_leaf.fingerprint);
 
+    // OI-4 production-path consumer: the same graph-event boundary used by
+    // server startup. The test uses a short idle scheduler only to keep the
+    // integration bounded; event-time membership is unchanged.
+    let correlation_task =
+        bonsai::event_time_correlation::spawn_graph_event_correlation_with_config(
+            Arc::clone(&lab.graph),
+            Some(Arc::clone(&lab.coordinator)),
+            lab.graph.subscribe_events(),
+            bonsai::event_time_correlation::EventTimeCorrelationConfig {
+                idle_finalize_ns: 1_000_000_000,
+                ..Default::default()
+            },
+        );
+
     // Collector registration → assignment authority generation.
     let collector_client = connect_client(&pki, &collector_leaf, lab.addr).await;
     let epoch = lab.manager.authority_epoch();
@@ -939,37 +959,43 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
     let (fsd, fsrx) = watch::channel(false);
     let lifecycle_fwd = tokio::spawn(run_lifecycle_forwarder(fwd_cfg, fwd_id, lc_rx, fsrx));
 
-    // Collector bus → TelemetryIngest RPC (same wire path as production).
+    // Collector bus → journal-first critical admission → bounded collector
+    // queue → production core forwarder → authenticated TelemetryIngest RPC.
+    // OI-4 must not bypass the OI-1/OI-2 durable receipt and authority path:
+    // critical oper-state observations are decorated/admitted into the same
+    // queue implementation used by collector-mode server startup, while
+    // non-critical telemetry is queued by the production queue-writer lane.
     let collector_bus = InProcessBus::new(256);
-    let mut ingest_rx = collector_bus.subscribe();
-    let ingest_client = connect_client(&pki, &collector_leaf, lab.addr).await;
-    let ingest_cfg = Arc::clone(&runtime_cfg);
-    let ingest_id = "e2e-col".to_string();
-    let (isd, mut is_rx) = watch::channel(false);
-    let ingest_fwd = tokio::spawn(async move {
-        let client = ingest_client;
-        loop {
-            tokio::select! {
-                _ = is_rx.changed() => break,
-                update = ingest_rx.recv() => {
-                    let Ok(update) = update else { break };
-                    let proto = match telemetry_to_ingest_update(&ingest_id, &update) {
-                        Ok(p) => p,
-                        Err(_) => continue,
-                    };
-                    let mut c = client.clone();
-                    // Preserve collector bus order through the wire path. The
-                    // production forwarder acknowledges ordered batches; concurrent
-                    // one-shot RPCs would make lifecycle/withdrawal ordering an
-                    // artifact of network scheduling rather than implementation behavior.
-                    let _ = c
-                        .telemetry_ingest(Request::new(tokio_stream::iter(vec![proto])))
-                        .await;
-                }
-            }
-        }
-    });
-    let _ = ingest_cfg;
+    let mut queue_cfg = CollectorQueueConfig::default();
+    queue_cfg.path = lab
+        ._dir
+        .path()
+        .join("collector-queue")
+        .display()
+        .to_string();
+    queue_cfg.max_bytes = 16 * 1024 * 1024;
+    queue_cfg.max_age_hours = 1;
+    let collector_queue =
+        Arc::new(CollectorQueue::open(queue_cfg.clone()).expect("open test collector queue"));
+    CriticalObservationAdmission::install(&collector_bus, Arc::clone(&collector_queue), "e2e-col")
+        .expect("install critical admission");
+    let mut collector_cfg = CollectorConfig::default();
+    collector_cfg.queue = queue_cfg;
+    let (isd, is_rx) = watch::channel(false);
+    let forwarder_bus = Arc::clone(&collector_bus);
+    let ingest_fwd = tokio::spawn(run_core_forwarder(
+        forwarder_bus,
+        format!("https://{}", lab.addr),
+        "e2e-col".to_string(),
+        collector_cfg,
+        collector_queue,
+        runtime_cfg.tls.clone(),
+        is_rx,
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicU64::new(0)),
+        None,
+    ));
 
     // Real subscriber against the mock device.
     let lifecycle = LifecycleHandle {
@@ -1174,7 +1200,24 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
                 .unwrap();
         }
         // Critical interface operational-state evidence continues through the
-        // same authenticated path while numeric metrics are processed.
+        // same authenticated path while numeric metrics are processed. The
+        // Ethernet1/1 baseline is deliberately followed by a witnessed DOWN and
+        // UP so OI-4 can corroborate the already finalized counter interval;
+        // event times overlap even though the notifications arrive after the
+        // numeric samples.
+        for (state, at) in [
+            ("up", 19_500_000_000),
+            ("down", 20_500_000_000),
+            ("up", 22_500_000_000),
+        ] {
+            tx.send(Ok(update_string_notification_at(
+                &oper_status_path("Ethernet1/1"),
+                state,
+                at,
+            )))
+            .await
+            .unwrap();
+        }
         tx.send(Ok(update_string_notification_at(
             &oper_status_path("Ethernet1/2"),
             "up",
@@ -1271,6 +1314,131 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(oper_status.as_deref(), Some("up"));
+
+    // OI-4 production-path proof: the correlated episode is written through
+    // the existing DetectionEvent authority and is visible through the same
+    // read model backing the authorized observability detections API.
+    let mut episode_features = None;
+    for _ in 0..100 {
+        let detections = lab
+            .graph
+            .read_detections(50)
+            .await
+            .expect("read detections");
+        if let Some(row) = detections
+            .iter()
+            .find(|row| row.rule_id == "interface_operational_episode")
+        {
+            episode_features = Some(
+                serde_json::from_str::<serde_json::Value>(&row.features_json)
+                    .expect("episode features json"),
+            );
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let episode = episode_features.expect("deterministic interface episode detection");
+    assert_eq!(episode["canonical_subject"], "dc-e2e\0test:device:e2e-dut");
+    assert_eq!(episode["interface_name"], "Ethernet1/1");
+    assert_eq!(
+        episode["causal_conclusion"],
+        "unresolved_no_root_cause_claimed"
+    );
+    assert_eq!(episode["opening_event_time_ns"], 20_500_000_000_u64);
+    assert_eq!(episode["closing_event_time_ns"], 22_500_000_000_u64);
+    assert!(
+        episode["supporting_evidence"]
+            .as_array()
+            .is_some_and(|refs| { refs.iter().any(|r| r["kind"] == "metric_interval") }),
+        "metric interval evidence missing from episode: {episode}"
+    );
+    assert!(
+        episode["opening_evidence"].as_array().is_some_and(|refs| {
+            refs.iter()
+                .any(|r| r["relationship"] == "opening_witnessed_transition")
+        }),
+        "opening witnessed transition missing: {episode}"
+    );
+
+    // Query the same episode through the production authorized HTTP detection
+    // surface rather than treating the direct graph read as operator evidence.
+    // The minimal app state shares this exact graph store while keeping its
+    // auxiliary registry/vault files isolated in a subdirectory.
+    lab.graph
+        .auth_store
+        .upsert_user(&bonsai::auth_store::AuthUser {
+            username: "oi4-viewer".into(),
+            password_hash: "test-verifier".into(),
+            role: "viewer".into(),
+            enabled: true,
+            last_login_ns: 0,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+        })
+        .expect("upsert viewer");
+    let http_runtime = lab._dir.path().join("http-runtime");
+    std::fs::create_dir_all(&http_runtime).expect("create http runtime dir");
+    let http_state = bonsai::http_server::AppState::new_minimal_with_runtime_dir(
+        Arc::clone(&lab.graph),
+        http_runtime.to_str().expect("utf8 http runtime"),
+    );
+    let http_router = bonsai::http_server::router_from_state(http_state);
+    let unauthenticated = http_router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/detections?limit=50")
+                .body(axum::body::Body::empty())
+                .expect("unauthenticated request"),
+        )
+        .await
+        .expect("unauthenticated response");
+    assert_eq!(
+        unauthenticated.status(),
+        axum::http::StatusCode::UNAUTHORIZED
+    );
+    let viewer_token = bonsai::http_server::mint_jwt("oi4-viewer", "viewer", &lab.graph)
+        .await
+        .expect("mint viewer jwt");
+    let authorized = http_router
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri("/api/detections?limit=50")
+                .header("authorization", format!("Bearer {viewer_token}"))
+                .body(axum::body::Body::empty())
+                .expect("authorized request"),
+        )
+        .await
+        .expect("authorized response");
+    assert_eq!(authorized.status(), axum::http::StatusCode::OK);
+    let authorized_body = axum::body::to_bytes(authorized.into_body(), usize::MAX)
+        .await
+        .expect("authorized body");
+    let authorized_json: serde_json::Value =
+        serde_json::from_slice(&authorized_body).expect("authorized detections json");
+    let authorized_episode = authorized_json["detections"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["rule_id"] == "interface_operational_episode")
+        })
+        .expect("episode visible through authorized detections API");
+    let authorized_features: serde_json::Value = serde_json::from_str(
+        authorized_episode["features_json"]
+            .as_str()
+            .expect("authorized features string"),
+    )
+    .expect("authorized episode features json");
+    assert_eq!(
+        authorized_features["canonical_subject"],
+        "dc-e2e\0test:device:e2e-dut"
+    );
+    assert_eq!(
+        authorized_features["causal_conclusion"],
+        "unresolved_no_root_cause_claimed"
+    );
 
     // Authenticated session replacement is a continuity break even when the
     // replacement evidence has a lower device timestamp or numerically lower
@@ -1385,6 +1553,7 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
 
     let _ = replacement_ssd.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), replacement_handle).await;
+    correlation_task.abort();
 
     let _ = fsd.send(true);
     let _ = isd.send(true);

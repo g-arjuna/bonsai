@@ -6446,7 +6446,7 @@ fn write_blocking(
     {
         let extraction = crate::interface_metrics::extract_interface_metrics(update);
         if let Some(if_name) = extraction.interface_name {
-            return write_interface(conn, update, &if_name, metric_processor);
+            return write_interface(conn, update, &if_name, metric_processor, event_tx);
         }
     }
 
@@ -6458,7 +6458,7 @@ fn write_blocking(
         && update.path.contains("/ethernet/state")
         && !update.path.contains("/subinterface")
     {
-        return write_interface_metric_evidence_only(conn, update, metric_processor);
+        return write_interface_metric_evidence_only(conn, update, metric_processor, event_tx);
     }
 
     // Structured scalar counter leaves are positively supported by the typed
@@ -6474,7 +6474,7 @@ fn write_blocking(
         if let Some(if_name) = extraction.interface_name
             && (!extraction.samples.is_empty() || !extraction.invalidations.is_empty())
         {
-            return write_interface(conn, update, &if_name, metric_processor);
+            return write_interface(conn, update, &if_name, metric_processor, event_tx);
         }
     }
 
@@ -6489,7 +6489,7 @@ fn write_blocking(
             {
                 return Ok(());
             }
-            write_interface(conn, update, &if_name, metric_processor)
+            write_interface(conn, update, &if_name, metric_processor, event_tx)
         }
         TelemetryEvent::InterfaceSummary { if_name } => {
             write_interface_summary(conn, update, &if_name)
@@ -8089,6 +8089,71 @@ fn persist_typed_metric_output(
     Ok(())
 }
 
+fn broadcast_metric_interval_evidence(
+    u: &TelemetryUpdate,
+    output: &crate::interface_metrics::MetricProcessOutput,
+    event_tx: &broadcast::Sender<BonsaiEvent>,
+) {
+    let bare = crate::registry::strip_port(&u.target);
+    for projection in output.projections.values() {
+        for (interval, disposition) in [
+            (&projection.interval, &projection.interval_disposition),
+            (
+                &projection.provisional_interval,
+                &projection.provisional_disposition,
+            ),
+        ] {
+            let Some(interval) = interval else { continue };
+            if *disposition == crate::interface_metrics::ProjectionDisposition::NoChange {
+                continue;
+            }
+            let mut detail =
+                serde_json::to_value(interval).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(obj) = detail.as_object_mut() {
+                obj.insert(
+                    "interface".to_string(),
+                    serde_json::json!(interval.interface_name),
+                );
+                obj.insert("device_address".to_string(), serde_json::json!(bare));
+                if let Some(authority) = interval.authority.as_ref() {
+                    obj.insert(
+                        "authority".to_string(),
+                        serde_json::json!({
+                            "class": if authority.authority_suppressed {
+                                "authority_suppressed_core_execution"
+                            } else {
+                                "verified_core_acquisition_execution"
+                            },
+                            "authority_suppressed": authority.authority_suppressed,
+                            "device_identity": authority.device_identity,
+                            "scope": authority.scope,
+                            "collector_id": authority.collector_id,
+                            "authority_epoch": authority.authority_epoch,
+                            "authority_instance": authority.authority_instance,
+                            "collector_session_generation": authority.collector_session_generation,
+                            "execution_generation": authority.execution_generation,
+                        }),
+                    );
+                }
+            }
+            if event_tx
+                .send(BonsaiEvent {
+                    device_address: bare.to_string(),
+                    event_type: "typed_interface_metric_interval".to_string(),
+                    detail_json: detail.to_string(),
+                    occurred_at_ns: i64::try_from(interval.end_event_time_ns)
+                        .unwrap_or(u.timestamp_ns),
+                    state_change_event_id: String::new(),
+                    source_type: "gnmi_metrics".to_string(),
+                })
+                .is_err()
+            {
+                metrics::counter!("bonsai_broadcast_drops_total").increment(1);
+            }
+        }
+    }
+}
+
 /// Speed/gauge-only evidence writer. Counter updates use write_interface so
 /// legacy compatibility projection and typed evidence share one read-merge-write
 /// boundary and cannot overwrite newer typed evidence with a late legacy value.
@@ -8096,6 +8161,7 @@ fn write_interface_metric_evidence_only(
     conn: &Connection<'_>,
     u: &TelemetryUpdate,
     metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
+    event_tx: &broadcast::Sender<BonsaiEvent>,
 ) -> Result<()> {
     let mut output = {
         metric_processor
@@ -8127,6 +8193,7 @@ fn write_interface_metric_evidence_only(
         }
     }
     persist_typed_metric_output(conn, &id, existing.as_ref(), &output)?;
+    broadcast_metric_interval_evidence(u, &output, event_tx);
     acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
     let _ = backfill_connected_to(conn, crate::registry::strip_port(&u.target), &if_name);
     Ok(())
@@ -8173,6 +8240,7 @@ fn write_interface(
     u: &TelemetryUpdate,
     if_name: &str,
     metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
+    event_tx: &broadcast::Sender<BonsaiEvent>,
 ) -> Result<()> {
     // Subinterface counters are structured evidence for a different subject;
     // never collapse them into the physical parent interface.
@@ -8399,6 +8467,7 @@ fn write_interface(
     }
 
     persist_typed_metric_output(conn, &id, typed_existing.as_ref(), &output)?;
+    broadcast_metric_interval_evidence(u, &output, event_tx);
     acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
 
     // Retroactively build CONNECTED_TO for any LldpNeighbor rows that arrived
@@ -12831,6 +12900,29 @@ fn interface_projection_id(_u: &TelemetryUpdate, bare: &str, if_name: &str) -> S
     format!("{}:{}", bare, if_name)
 }
 
+fn critical_observation_json(u: &TelemetryUpdate) -> JsonValue {
+    u.critical_observation
+        .as_ref()
+        .map_or(JsonValue::Null, |m| {
+            serde_json::json!({
+                "observation_id": m.observation_id,
+                "observation_class": m.observation_class,
+                "collector_id": m.collector_id,
+                "collector_epoch": m.collector_epoch,
+                "collector_sequence": m.collector_sequence,
+                "collector_received_at_ns": m.collector_received_at_ns,
+                "event_time_quality": m.event_time_quality,
+                "device_identity": m.device_identity,
+                "scope": m.scope,
+                "authority_epoch": m.authority_epoch,
+                "authority_instance": m.authority_instance,
+                "collector_session_generation": m.collector_session_generation,
+                "execution_generation": m.execution_generation,
+                "lifecycle": m.lifecycle,
+            })
+        })
+}
+
 fn emit_oper_status_event(
     conn: &Connection<'_>,
     u: &TelemetryUpdate,
@@ -12933,6 +13025,35 @@ fn emit_oper_status_event(
     if previous_oper_status.as_deref() == Some(normalized_oper_status.as_str())
         || !transition_witnessed
     {
+        if !transition_witnessed && !lifecycle.is_empty() {
+            let mut detail = serde_json::json!({
+                "if_name": if_name,
+                "interface_name": if_name,
+                "old_state": previous_oper_status.clone().unwrap_or_default(),
+                "new_state": normalized_oper_status.clone(),
+                "oper_status": normalized_oper_status.clone(),
+                "baseline": true,
+            });
+            detail["critical_observation"] = critical_observation_json(u);
+            let event_type = match lifecycle {
+                "reconnect_baseline" => "interface_oper_status_baseline",
+                "baseline_observation" | "initial_baseline" => "interface_oper_status_baseline",
+                _ => "interface_oper_status_lifecycle",
+            };
+            if event_tx
+                .send(BonsaiEvent {
+                    device_address: bare.to_string(),
+                    event_type: event_type.to_string(),
+                    detail_json: detail.to_string(),
+                    occurred_at_ns: u.timestamp_ns,
+                    state_change_event_id: String::new(),
+                    source_type: "gnmi".to_string(),
+                })
+                .is_err()
+            {
+                metrics::counter!("bonsai_broadcast_drops_total").increment(1);
+            }
+        }
         debug!(
             target = %u.target,
             if_name,
@@ -12948,14 +13069,15 @@ fn emit_oper_status_event(
         "up" => "interface_up",
         _ => "interface_oper_status_change",
     };
-    let detail = serde_json::json!({
+    let mut detail_value = serde_json::json!({
         "if_name": if_name,
         "interface_name": if_name,
         "old_state": previous_oper_status.clone().unwrap_or_default(),
         "new_state": normalized_oper_status,
         "oper_status": normalized_oper_status,
-    })
-    .to_string();
+    });
+    detail_value["critical_observation"] = critical_observation_json(u);
+    let detail = detail_value.to_string();
     debug!(target = %u.target, if_name, oper_status, "interface oper-status event emitted");
     write_state_change_event(
         conn,
@@ -13052,14 +13174,15 @@ fn emit_oper_status_withdrawal(
     if previous_oper_status.as_deref() == Some("unknown") {
         return Ok(());
     }
-    let detail = serde_json::json!({
+    let mut detail_value = serde_json::json!({
         "if_name": if_name,
         "interface_name": if_name,
         "old_state": previous_oper_status.unwrap_or_default(),
         "new_state": "unknown",
         "withdrawal": true,
-    })
-    .to_string();
+    });
+    detail_value["critical_observation"] = critical_observation_json(u);
+    let detail = detail_value.to_string();
     write_state_change_event(
         conn,
         &u.target,
