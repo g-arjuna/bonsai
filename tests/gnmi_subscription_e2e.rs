@@ -1199,6 +1199,30 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
                 .await
                 .unwrap();
         }
+        // Continuous in-packets metric traffic on the same interface subject
+        // continues through and beyond the witnessed transitions. The receive/
+        // transmit-octets assertions above intentionally remain undisturbed;
+        // this independent metric family keeps the interface producing
+        // measurements while its finalized intervals advance event-time
+        // progress beyond the association boundary (closing 22.5s + horizon
+        // 10s + lateness 2s = 34.5s), proving that production finalization does
+        // not require interface inactivity. The final 52s sample finalizes the
+        // interval ending at 41s under the processor reorder contract.
+        // out-pkts (OpenConfig leaf name) is deliberately unused by any other
+        // phase of this test.
+        let pkts_leaf = counter_leaf_path("Ethernet1/1", "out-pkts");
+        for (value, at) in [
+            (0u64, 1_000_000_000),
+            (1000, 11_000_000_000),
+            (2000, 21_000_000_000),
+            (3000, 31_000_000_000),
+            (4000, 41_000_000_000),
+            (5000, 52_000_000_000),
+        ] {
+            tx.send(Ok(update_uint_notification_at(&pkts_leaf, value, at)))
+                .await
+                .unwrap();
+        }
         // Critical interface operational-state evidence continues through the
         // same authenticated path while numeric metrics are processed. The
         // Ethernet1/1 baseline is deliberately followed by a witnessed DOWN and
@@ -1360,6 +1384,67 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         "opening witnessed transition missing: {episode}"
     );
 
+    assert_eq!(episode["finalization"], "event_time_progress");
+    assert!(
+        episode["supporting_evidence"]
+            .as_array()
+            .is_some_and(|refs| {
+                refs.iter().any(|r| {
+                    r["kind"] == "metric_interval"
+                        && r["relationship"].as_str().is_some_and(|relationship| {
+                            relationship.starts_with("temporal_metric_context")
+                                || relationship == "qualified_zero_rate_corroboration"
+                        })
+                })
+            }),
+        "finalized metric evidence is not honest temporal/qualified context: {episode}"
+    );
+
+    // Exact publication replay is idempotent: reusing the stable episode identity
+    // returns the existing detection rather than multiplying rows.
+    let episode_row = lab
+        .graph
+        .read_detections(50)
+        .await
+        .expect("read episode row")
+        .into_iter()
+        .find(|row| row.rule_id == "interface_operational_episode")
+        .expect("episode row");
+    let before_count = lab
+        .graph
+        .read_detections(100)
+        .await
+        .expect("count before replay")
+        .iter()
+        .filter(|row| row.rule_id == "interface_operational_episode")
+        .count();
+    let replayed_id = lab
+        .graph
+        .write_detection_with_identity(
+            episode_row.device_address.clone(),
+            episode_row.rule_id.clone(),
+            episode_row.severity.clone(),
+            episode_row.features_json.clone(),
+            serde_json::to_string(&episode_row.source_types).expect("source types json"),
+            episode_row.latency_ns,
+            episode_row.fired_at_ns + 1,
+            String::new(),
+            Vec::new(),
+            Some(episode_row.id.clone()),
+        )
+        .await
+        .expect("exact episode replay");
+    assert_eq!(replayed_id, episode_row.id);
+    let after_count = lab
+        .graph
+        .read_detections(100)
+        .await
+        .expect("count after replay")
+        .iter()
+        .filter(|row| row.rule_id == "interface_operational_episode")
+        .count();
+    assert_eq!(before_count, after_count);
+
     // Query the same episode through the production authorized HTTP detection
     // surface rather than treating the direct graph read as operator evidence.
     // The minimal app state shares this exact graph store while keeping its
@@ -1402,6 +1487,7 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         .await
         .expect("mint viewer jwt");
     let authorized = http_router
+        .clone()
         .oneshot(
             axum::http::Request::builder()
                 .method("GET")
@@ -1439,6 +1525,72 @@ async fn distributed_subscription_evidence_reaches_verified_coverage() {
         authorized_features["causal_conclusion"],
         "unresolved_no_root_cause_claimed"
     );
+
+    // Scoped authorization is narrower than authentication: a restricted key
+    // for the canonical device can read the OI-4 episode, while foreign-scope
+    // and management-address-alias keys receive no scoped detection evidence.
+    let (_, correct_scope_key) = lab
+        .graph
+        .auth_store
+        .create_api_key(
+            "oi4-correct-scope-reader",
+            "routing:read:speaker=test:device:e2e-dut",
+            0,
+        )
+        .expect("create correct-scope key");
+    let (_, foreign_scope_key) = lab
+        .graph
+        .auth_store
+        .create_api_key(
+            "oi4-foreign-scope-reader",
+            "routing:read:speaker=test:device:foreign",
+            0,
+        )
+        .expect("create foreign-scope key");
+    let (_, address_alias_key) = lab
+        .graph
+        .auth_store
+        .create_api_key(
+            "oi4-address-alias-reader",
+            &format!(
+                "routing:read:speaker={}",
+                bonsai::registry::strip_port(&device_addr)
+            ),
+            0,
+        )
+        .expect("create address-alias key");
+
+    async fn scoped_detections(router: axum::Router, key: &str) -> serde_json::Value {
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/detections?limit=50")
+                    .header("authorization", format!("Bearer {key}"))
+                    .body(axum::body::Body::empty())
+                    .expect("scoped request"),
+            )
+            .await
+            .expect("scoped response");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("scoped body");
+        serde_json::from_slice(&body).expect("scoped detections json")
+    }
+
+    let correct_scoped = scoped_detections(http_router.clone(), &correct_scope_key).await;
+    assert!(correct_scoped["detections"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["rule_id"] == "interface_operational_episode")
+    }));
+    for key in [foreign_scope_key, address_alias_key] {
+        let foreign = scoped_detections(http_router.clone(), &key).await;
+        assert!(foreign["detections"].as_array().is_none_or(|rows| {
+            rows.iter()
+                .all(|row| row["rule_id"] != "interface_operational_episode")
+        }));
+    }
 
     // Authenticated session replacement is a continuity break even when the
     // replacement evidence has a lower device timestamp or numerically lower

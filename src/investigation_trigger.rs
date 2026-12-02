@@ -114,6 +114,12 @@ pub async fn run_investigation_trigger(
                     continue;
                 }
 
+                let rule_id = detail["rule_id"].as_str().unwrap_or_default();
+                if rule_id == "interface_operational_episode" {
+                    debug!(detection_id, "skipping association-only operational episode auto-investigation");
+                    continue;
+                }
+
                 // Only auto-investigate critical/high severity.
                 if !AUTO_INVESTIGATE_SEVERITIES.iter().any(|s| s.eq_ignore_ascii_case(severity)) {
                     debug!(detection_id, severity, "skipping auto-investigation (severity below threshold)");

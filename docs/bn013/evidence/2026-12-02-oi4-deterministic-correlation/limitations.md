@@ -1,11 +1,18 @@
 # OI-4 remaining limitations
 
-- Canonical L0–L3: NOT_EXECUTED for this draft candidate, by directive. Focused semantic/resource and production-path regressions are the review evidence.
-- L4/live qualification: NOT_EXECUTED. The mock-gNMI integration is production-path code, not live device qualification.
-- Correlation state is volatile. Restart-safe association state and end-to-end exactly-once correlation are not claimed. Duplicate identity bookkeeping is bounded; very delayed replay after that bounded bookkeeping has been evicted can be reconsidered as new evidence, so exactly-once replay is not claimed.
-- Production finalization is bounded idle finalization, not proof that all expected sources reported. A watermark closes local association under configured policy only.
-- No cross-source clock synchronization is invented. Source timestamps remain `source_reported_unverified`; ordering uncertainty outside exact canonical event-time overlap remains unresolved.
-- Syslog/SNMP facts remain unauthenticated candidate evidence. They are never wildcard-promoted and do not currently provide positive exact corroboration.
-- The legacy `correlation_buffer` remains as compatibility notification coalescing. It is not authoritative evidence correlation.
-- The selected family is narrow: canonical physical interface lifecycle plus qualified typed interface metric intervals. IGP/LSDB/SPF/BMP dependency reconciliation is OI-5 scope.
-- DetectionEvent is a compatibility/read surface. Full incident lifecycle, operator workbench and investigation semantics remain BN-013/OI-7.
+- Canonical L0–L3 results for the frozen corrected implementation are recorded in `../2026-12-02-oi4-canonical-corrected/`; prior focused results for superseded SHAs are preserved as history but are not evidence for the frozen correction.
+- L4/live qualification: NOT_EXECUTED. The mock-gNMI integration exercises production-path code, not live device qualification.
+- Correlation state is volatile and bounded. Restart-safe association state and end-to-end exactly-once correlation are not claimed. Idempotent DetectionEvent persistence protects exact episode publication replay; it is not exactly-once distributed delivery.
+- Duplicate identity and finalized-watermark bookkeeping have finite configured horizons. Very delayed input beyond those fences can be reconsidered as new input, but stable detection identity prevents multiplication of the same episode publication when its deterministic content is unchanged.
+- Event-time progress is a bounded local watermark mechanism, not proof that every expected source reported or that independent clocks are synchronized. Source timestamps remain `source_reported_unverified`; cross-domain temporal compatibility is configured, not verified clock synchronization.
+- Processing-time idle fallback output is explicitly incomplete event-time coverage and is not current operational state.
+- Detection publication retry is bounded. A permanently failed write is counted/logged as delivery loss; the episode is not durably buffered for unlimited retry.
+- Syslog/SNMP candidate facts do not currently establish complete positive exact interface-subject mapping. Transport/exporter binding may authenticate narrower parts of a lineage, but no exact canonical interface mapping is claimed in this increment.
+- gNMI lifecycle evidence and gNMI metric intervals may be distinct evidence families while sharing acquisition lineage; they are not represented as independently authenticated multi-source confirmation.
+- The legacy `correlation_buffer` remains compatibility notification coalescing. It is not authoritative evidence correlation.
+- The downstream correction is narrow: association-only OI-4 rows are excluded/qualified in directly affected incident, investigation and remediation paths. It is not a complete redesign of incident grouping or operator workflows. The legacy incident reducer still groups other detection types by temporal proximity; its representative selection is schema compatibility, not causal diagnosis, and is labeled accordingly.
+- Scoped detection filtering is fail-closed and narrow. Legacy detection rows without canonical scoped subject identity are hidden from restricted keys rather than reclassified by inference. VRF/tenant-restricted keys receive no detection evidence because the schema has no positive VRF/tenant ownership for detections.
+- The selected family remains narrow: canonical physical-interface lifecycle plus qualified typed interface metric intervals. IGP/LSDB/SPF/BMP dependency reconciliation is OI-5 scope.
+- Exact duplicate metric retry deliberately re-projects for write-failure repair; the persisted explicit discontinuity document revision metadata (`last_outcome`/`reason`) can change on duplicate input, causing a same-identity re-emission that downstream revision deduplication absorbs. This is documented noise, not fabricated evidence.
+- Exact replay deduplication of typed intervals depends on the finite duplicate-bookkeeping horizon; eviction of very old duplicate identities can re-admit ancient exact replays as new input, but stable detection identity prevents multiplied publication of unchanged episodes.
+- OI-5 cross-evidence reconciliation (IGP/LSDB/SPF/BMP) is explicitly out of scope.

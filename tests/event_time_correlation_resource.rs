@@ -10,6 +10,7 @@ fn transition(subject: &str, iface: &str, id: &str, state: &str, t: u64) -> Corr
     CorrelationEvidence {
         evidence_id: id.into(),
         evidence_ref: format!("sce-{id}"),
+        evidence_revision: String::new(),
         kind: EvidenceKind::InterfaceTransition,
         semantic_type: format!("interface_{state}"),
         canonical_subject: subject.into(),
@@ -18,6 +19,15 @@ fn transition(subject: &str, iface: &str, id: &str, state: &str, t: u64) -> Corr
         subject_qualification: SubjectQualification::Exact,
         source_type: "gnmi".into(),
         authority_class: "verified_core_acquisition_execution".into(),
+        collector_id: "col".into(),
+        collector_epoch: "00000000000000000001".into(),
+        collector_sequence: t / 10 + 1,
+        authority_epoch: 1,
+        authority_instance: 1,
+        collector_session_generation: 1,
+        execution_generation: 1,
+        continuity_domain: "exec1".into(),
+        session_id: "session".into(),
         event_time_ns: t,
         receipt_time_ns: t + 1,
         time_quality: "source_reported_unverified".into(),
@@ -35,6 +45,7 @@ fn metric(subject: &str, iface: &str, id: &str, start: u64, end: u64) -> Correla
     CorrelationEvidence {
         evidence_id: id.into(),
         evidence_ref: id.into(),
+        evidence_revision: format!("finalized:{start}:{end}"),
         kind: EvidenceKind::MetricInterval,
         semantic_type: "metric_interval:interface.receive_octets.v1".into(),
         canonical_subject: subject.into(),
@@ -43,6 +54,15 @@ fn metric(subject: &str, iface: &str, id: &str, start: u64, end: u64) -> Correla
         subject_qualification: SubjectQualification::Exact,
         source_type: "gnmi_metrics".into(),
         authority_class: "verified_core_acquisition_execution".into(),
+        collector_id: "col".into(),
+        collector_epoch: String::new(),
+        collector_sequence: 0,
+        authority_epoch: 1,
+        authority_instance: 1,
+        collector_session_generation: 1,
+        execution_generation: 1,
+        continuity_domain: "exec1".into(),
+        session_id: "session".into(),
         event_time_ns: end,
         receipt_time_ns: end + 1,
         time_quality: "source_reported_unverified".into(),
@@ -145,4 +165,154 @@ fn controlled_workload_reports_pre_and_post_finalize_bounds() {
     assert_eq!(post_drain.unresolved, 128);
     assert_eq!(post_drain.coverage_lost, 0);
     assert!(pre_finalize.retained_bytes <= correlator.config().max_retained_bytes);
+}
+
+#[test]
+fn bounded_populations_survive_repeated_pressure_and_slow_consumer() {
+    use bonsai::event_time_correlation::EventTimeCorrelationConfig;
+    use std::time::{Duration, Instant};
+
+    let config = EventTimeCorrelationConfig {
+        association_horizon_ns: 50,
+        allowed_lateness_ns: 10,
+        max_subjects: 8,
+        max_evidence_per_subject: 4,
+        max_unresolved_evidence: 128,
+        max_pending_outputs: 8,
+        max_retained_bytes: 64 * 1024,
+        idle_finalize_ns: 1_000_000_000,
+        max_duplicate_evidence_ids: 128,
+        max_finalized_subjects: 8,
+        max_evidence_bytes: 1024,
+        max_output_episode_bytes: 16 * 1024,
+    };
+    let mut correlator = EventTimeCorrelator::new(config);
+    let subject = "scope\0pressure-dev";
+
+    // Continuous metric traffic must not prevent event-time finalization, while
+    // per-subject capacity pressure must be explicit coverage loss.
+    correlator.record(transition(
+        subject,
+        "eth-c",
+        "continuous-down",
+        "down",
+        1_000,
+    ));
+    let mut continuous_episodes = 0usize;
+    for i in 0..80u64 {
+        let end = 1_100 + i * 100;
+        correlator.record(metric(
+            subject,
+            "eth-c",
+            &format!("continuous-metric-{i}"),
+            end - 90,
+            end,
+        ));
+        // Production scheduling is the periodic event-time finalization pass,
+        // not input arrival itself.
+        correlator.process_periodic(Instant::now());
+        continuous_episodes += correlator.drain_outputs().len();
+    }
+    assert!(continuous_episodes >= 1);
+    let continuous_stats = correlator.stats();
+    assert!(continuous_stats.coverage_lost > 0);
+    assert!(continuous_stats.retained_bytes <= config.max_retained_bytes);
+
+    // Oversized evidence is explicitly rejected rather than truncated into
+    // exact authoritative evidence.
+    let mut oversized = transition(subject, "eth-c", "oversized", "down", 20_000);
+    oversized.detail_json = "x".repeat(4096);
+    assert_eq!(
+        correlator.record(oversized),
+        bonsai::event_time_correlation::RecordOutcome::Rejected
+    );
+
+    // Long-lived duplicate bookkeeping is bounded. Replaying exact evidence is
+    // deduplicated within the finite configured replay horizon; unique inputs
+    // eventually evict old duplicate identities without unbounded growth.
+    let original = transition(subject, "eth-c", "duplicate-anchor", "down", 21_000);
+    correlator.record(original.clone());
+    for _ in 0..200 {
+        correlator.record(original.clone());
+    }
+    for i in 0..180u64 {
+        correlator.record(metric(
+            subject,
+            "eth-c",
+            &format!("duplicate-churn-{i}"),
+            22_000 + i * 10,
+            22_005 + i * 10,
+        ));
+    }
+
+    // Large unresolved evidence remains isolated and bounded.
+    for i in 0..200u64 {
+        correlator.record(unresolved(
+            "eth-unknown",
+            &format!("unresolved-{i}"),
+            30_000 + i,
+        ));
+    }
+
+    // Slow output consumer: produce repeated finalized subject churn while
+    // deliberately not draining outputs. Pending episodes and finalized
+    // watermarks remain independently bounded and eviction is counted.
+    for batch in 0..4u64 {
+        for n in 0..8u64 {
+            let subject = format!("scope\0churn-dev-{batch}-{n}");
+            let base = 100_000 + batch * 10_000 + n * 1_000;
+            correlator.record(transition(
+                &subject,
+                "eth0",
+                &format!("churn-down-{batch}-{n}"),
+                "down",
+                base,
+            ));
+            correlator.record(transition(
+                &subject,
+                "eth0",
+                &format!("churn-up-{batch}-{n}"),
+                "up",
+                base + 10,
+            ));
+            correlator.record(metric(
+                &subject,
+                "eth0",
+                &format!("churn-progress-{batch}-{n}"),
+                base + 20,
+                base + 200,
+            ));
+        }
+        correlator.drain_idle_at(Instant::now() + Duration::from_secs(10));
+    }
+
+    let stats = correlator.stats();
+    println!(
+        "oi4_pressure_measurement active_subjects={} retained_evidence={} retained_bytes={} \
+         unresolved_retained={} pending_outputs={} duplicate_identities={} finalized_watermarks={} \
+         duplicates={} unresolved_inputs={} coverage_lost={} output_capacity_loss={} rejected={}",
+        stats.active_subjects,
+        stats.retained_evidence,
+        stats.retained_bytes,
+        correlator.unresolved_evidence().len(),
+        stats.pending_outputs,
+        stats.duplicate_identities,
+        stats.finalized_subject_watermarks,
+        stats.duplicates,
+        stats.unresolved,
+        stats.coverage_lost,
+        stats.output_capacity_loss,
+        stats.rejected,
+    );
+    assert!(stats.duplicates >= 199);
+    assert!(stats.unresolved >= 200);
+    assert!(correlator.unresolved_evidence().len() <= config.max_unresolved_evidence);
+    assert!(stats.pending_outputs <= config.max_pending_outputs);
+    assert!(stats.duplicate_identities <= config.max_duplicate_evidence_ids);
+    assert!(stats.finalized_subject_watermarks <= config.max_finalized_subjects);
+    assert!(stats.active_subjects <= config.max_subjects);
+    assert!(stats.retained_bytes <= config.max_retained_bytes);
+    assert!(stats.coverage_lost > 0);
+    assert!(stats.output_capacity_loss > 0);
+    assert!(stats.rejected >= 1);
 }

@@ -716,6 +716,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                                     fired_at_ns: slot.first_signal_ns,
                                     state_change_event_id: first_sce_id,
                                     source_event_ids: slot.state_change_event_ids.clone(),
+                                    detection_id: None,
                                     reply_to,
                                 },
                             )

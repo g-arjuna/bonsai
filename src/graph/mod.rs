@@ -3402,7 +3402,8 @@ impl GraphStore {
         Ok(())
     }
 
-    /// Write a DetectionEvent into the graph; returns the new node UUID.
+    /// Write a DetectionEvent into the graph using generated UUID identity;
+    /// returns the new node UUID. This preserves ordinary detection behavior.
     pub async fn write_detection(
         &self,
         device_address: String,
@@ -3415,7 +3416,41 @@ impl GraphStore {
         state_change_event_id: String,
         source_event_ids: Vec<String>,
     ) -> Result<String> {
-        // G6: Emit metric for detection write
+        self.write_detection_with_identity(
+            device_address,
+            rule_id,
+            severity,
+            features_json,
+            source_types_json,
+            latency_ns,
+            fired_at_ns,
+            state_change_event_id,
+            source_event_ids,
+            None,
+        )
+        .await
+    }
+
+    /// Write a DetectionEvent, optionally using a caller-supplied stable
+    /// idempotent identity. Replaying the same semantic detection with the
+    /// same identity is an idempotent no-op returning the existing id. A same-id
+    /// contradictory write is rejected; MERGE must never silently overwrite
+    /// finalized evidence. `fired_at` remains first-publication time and is not
+    /// part of idempotence equality because a lost acknowledgement can be
+    /// retried at a later wall-clock time.
+    pub async fn write_detection_with_identity(
+        &self,
+        device_address: String,
+        rule_id: String,
+        severity: String,
+        features_json: String,
+        source_types_json: String,
+        latency_ns: i64,
+        fired_at_ns: i64,
+        state_change_event_id: String,
+        source_event_ids: Vec<String>,
+        detection_id: Option<String>,
+    ) -> Result<String> {
         metrics::counter!("bonsai_graph_detection_write_total", "severity" => severity.clone())
             .increment(1);
 
@@ -3424,12 +3459,12 @@ impl GraphStore {
         let event_sev = severity.clone();
         let db = Arc::clone(&self.db);
         let write_lock = Arc::clone(&self.write_lock);
-        let id = tokio::task::spawn_blocking(move || {
+        let (id, created) = tokio::task::spawn_blocking(move || {
             let _guard = write_lock.lock().expect("write lock poisoned");
             let conn = Connection::new(&db).context("detection write connection")?;
             conn.query("BEGIN TRANSACTION")
                 .context("detection begin transaction")?;
-            let id = Uuid::new_v4().to_string();
+            let id = detection_id.unwrap_or_else(|| Uuid::new_v4().to_string());
             let now = ts(fired_at_ns);
             let metric_rule_id = rule_id.clone();
             let metric_severity = severity.clone();
@@ -3439,6 +3474,37 @@ impl GraphStore {
             }
             trigger_event_ids.sort();
             trigger_event_ids.dedup();
+
+            let mut existing_stmt = conn
+                .prepare(
+                    "MATCH (e:DetectionEvent {id: $id}) \
+                     RETURN e.device_address, e.rule_id, e.severity, e.features_json, e.source_types",
+                )
+                .context("prepare DetectionEvent idempotence lookup")?;
+            let existing_rows = conn
+                .execute(
+                    &mut existing_stmt,
+                    vec![("id", Value::String(id.clone()))],
+                )
+                .context("execute DetectionEvent idempotence lookup")?
+                .collect::<Vec<_>>();
+            if let Some(row) = existing_rows.first() {
+                let same_semantics = read_str(&row[0]) == device_address
+                    && read_str(&row[1]) == rule_id
+                    && read_str(&row[2]) == severity
+                    && read_str(&row[3]) == features_json
+                    && read_str(&row[4]) == source_types_json;
+                if same_semantics {
+                    conn.query("COMMIT")
+                        .context("commit idempotent detection no-op")?;
+                    return Ok::<(String, bool), anyhow::Error>((id, false));
+                }
+                let _ = conn.query("ROLLBACK");
+                anyhow::bail!(
+                    "contradictory detection content for stable identity {id}; refusing overwrite"
+                );
+            }
+
             let mut stmt = conn
                 .prepare(
                     "MERGE (e:DetectionEvent {id: $id}) \
@@ -3463,7 +3529,6 @@ impl GraphStore {
                 ],
             )
             .context("execute DetectionEvent insert")?;
-            // TRIGGERED edge Device → DetectionEvent
             let mut edge = conn
                 .prepare(
                     "MATCH (d:Device {address: $addr}), (e:DetectionEvent {id: $id})\
@@ -3478,8 +3543,11 @@ impl GraphStore {
                 ],
             )
             .context("execute TRIGGERED edge")?;
-            // TRIGGERED_BY edge DetectionEvent → StateChangeEvent (when available)
             if !trigger_event_ids.is_empty() {
+                // Kuzu CREATE in a MATCH pattern can duplicate relationship rows
+                // on retried partial writes. Idempotent replay normally returns
+                // before this point because the node already exists; for first
+                // creation there is no prior relationship in the same transaction.
                 let mut tb = conn
                     .prepare(
                         "MATCH (e:DetectionEvent {id: $eid}), (s:StateChangeEvent {id: $sid})\
@@ -3505,23 +3573,25 @@ impl GraphStore {
                 "severity" => metric_severity
             )
             .increment(1);
-            Ok::<String, anyhow::Error>(id)
+            Ok::<(String, bool), anyhow::Error>((id, true))
         })
         .await
         .context("spawn_blocking panicked")?
         .context("detection write")?;
 
-        self.publish_event(BonsaiEvent {
-            device_address: event_addr,
-            event_type: "detection_fired".to_string(),
-            detail_json: format!(
-                r#"{{"id":"{}","rule_id":"{}","severity":"{}"}}"#,
-                id, event_rule, event_sev
-            ),
-            occurred_at_ns: fired_at_ns,
-            state_change_event_id: String::new(),
-            source_type: "detection".to_string(),
-        });
+        if created {
+            self.publish_event(BonsaiEvent {
+                device_address: event_addr,
+                event_type: "detection_fired".to_string(),
+                detail_json: format!(
+                    r#"{{"id":"{}","rule_id":"{}","severity":"{}"}}"#,
+                    id, event_rule, event_sev
+                ),
+                occurred_at_ns: fired_at_ns,
+                state_change_event_id: String::new(),
+                source_type: "detection".to_string(),
+            });
+        }
 
         Ok(id)
     }
@@ -4282,6 +4352,7 @@ impl GraphStore {
             // their own.
             conn.query("BEGIN TRANSACTION")
                 .context("begin single-write transaction")?;
+            let mut metric_outbox = Vec::new();
             let result = write_blocking(
                 &conn,
                 &update,
@@ -4289,6 +4360,7 @@ impl GraphStore {
                 &corr_buf,
                 &sig_filter,
                 &metric_processor,
+                &mut metric_outbox,
             );
             match result {
                 Ok(()) => {
@@ -4299,14 +4371,23 @@ impl GraphStore {
                     // auto-committed individually, so there is nothing
                     // left to commit; report success with a warning
                     // rather than a spurious write failure.
-                    if let Err(error) = conn
+                    match conn
                         .query("COMMIT")
                         .context("commit single-write transaction")
                     {
-                        if error.to_string().contains("No active transaction") {
-                            warn!(%error, "write transaction already rolled back; statements auto-committed");
-                        } else {
-                            return Err(error);
+                        Ok(_) => {
+                            for event in metric_outbox {
+                                if event_tx.send(event).is_err() {
+                                    metrics::counter!("bonsai_broadcast_drops_total").increment(1);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if error.to_string().contains("No active transaction") {
+                                warn!(%error, "write transaction already rolled back; typed metric evidence broadcast withheld as uncertain");
+                            } else {
+                                return Err(error);
+                            }
                         }
                     }
                 }
@@ -4383,9 +4464,11 @@ impl GraphStore {
             // transaction alive. Only the COMMIT result tells us which
             // happened, so collect failures and decide after COMMIT.
             let mut failed_updates: Vec<TelemetryUpdate> = Vec::new();
+            let mut committed_metric_events: Vec<BonsaiEvent> = Vec::new();
             for update in &updates {
                 metrics::counter!("bonsai_telemetry_updates_total", "target" => update.target.clone())
                     .increment(1);
+                let mut update_metric_outbox = Vec::new();
                 if let Err(error) = write_blocking(
                     &conn,
                     update,
@@ -4393,6 +4476,7 @@ impl GraphStore {
                     &corr_buf,
                     &sig_filter,
                     &metric_processor,
+                    &mut update_metric_outbox,
                 ) {
                     // Log individual failures but keep processing — a single bad update
                     // from buggy device firmware must not poison the entire batch (C-1).
@@ -4406,10 +4490,17 @@ impl GraphStore {
                     failed_updates.push(update.clone());
                     metrics::counter!("bonsai_graph_write_errors_total", "target" => update.target.clone())
                         .increment(1);
+                } else {
+                    committed_metric_events.extend(update_metric_outbox);
                 }
             }
             match conn.query("COMMIT") {
                 Ok(_) => {
+                    for event in committed_metric_events {
+                        if event_tx.send(event).is_err() {
+                            metrics::counter!("bonsai_broadcast_drops_total").increment(1);
+                        }
+                    }
                     // Batch committed; retry ONLY the failed updates,
                     // each in its own transaction.
                     for update in failed_updates {
@@ -6345,6 +6436,7 @@ fn retry_update_individually(
         single_conn
             .query("BEGIN TRANSACTION")
             .context("begin fallback write transaction")?;
+        let mut metric_outbox = Vec::new();
         let write_result = write_blocking(
             &single_conn,
             &update,
@@ -6352,12 +6444,19 @@ fn retry_update_individually(
             corr_buf,
             sig_filter,
             metric_processor,
+            &mut metric_outbox,
         );
         match write_result {
             Ok(()) => single_conn
                 .query("COMMIT")
                 .context("commit fallback write transaction")
-                .map(|_| ()),
+                .map(|_| {
+                    for event in metric_outbox {
+                        if event_tx.send(event).is_err() {
+                            metrics::counter!("bonsai_broadcast_drops_total").increment(1);
+                        }
+                    }
+                }),
             Err(error) => {
                 let _ = single_conn.query("ROLLBACK");
                 Err(error)
@@ -6411,6 +6510,7 @@ fn write_blocking(
     corr_buf: &CorrelationBuffer,
     sig_filter: &SignalFilter,
     metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
+    metric_outbox: &mut Vec<BonsaiEvent>,
 ) -> Result<()> {
     let critical_interface = update
         .critical_observation
@@ -6446,7 +6546,7 @@ fn write_blocking(
     {
         let extraction = crate::interface_metrics::extract_interface_metrics(update);
         if let Some(if_name) = extraction.interface_name {
-            return write_interface(conn, update, &if_name, metric_processor, event_tx);
+            return write_interface(conn, update, &if_name, metric_processor, metric_outbox);
         }
     }
 
@@ -6458,7 +6558,7 @@ fn write_blocking(
         && update.path.contains("/ethernet/state")
         && !update.path.contains("/subinterface")
     {
-        return write_interface_metric_evidence_only(conn, update, metric_processor, event_tx);
+        return write_interface_metric_evidence_only(conn, update, metric_processor, metric_outbox);
     }
 
     // Structured scalar counter leaves are positively supported by the typed
@@ -6474,7 +6574,7 @@ fn write_blocking(
         if let Some(if_name) = extraction.interface_name
             && (!extraction.samples.is_empty() || !extraction.invalidations.is_empty())
         {
-            return write_interface(conn, update, &if_name, metric_processor, event_tx);
+            return write_interface(conn, update, &if_name, metric_processor, metric_outbox);
         }
     }
 
@@ -6489,7 +6589,7 @@ fn write_blocking(
             {
                 return Ok(());
             }
-            write_interface(conn, update, &if_name, metric_processor, event_tx)
+            write_interface(conn, update, &if_name, metric_processor, metric_outbox)
         }
         TelemetryEvent::InterfaceSummary { if_name } => {
             write_interface_summary(conn, update, &if_name)
@@ -8032,7 +8132,15 @@ fn persist_foreign_metric_eviction_notices(
             compatibility_only: false,
             eviction_notices: notices,
         };
-        persist_typed_metric_output(conn, &owner_id, existing.as_ref(), &notice_output)?;
+        // Foreign eviction persistence is not interval evidence publication;
+        // accepted interval events, if any, are emitted only by the owning update.
+        let _ = persist_typed_metric_output(
+            conn,
+            &owner_id,
+            triggering_update,
+            existing.as_ref(),
+            &notice_output,
+        )?;
         for notice in &notice_output.eviction_notices {
             if crate::interface_metrics::typed_eviction_effect_wins(
                 existing.as_ref(),
@@ -8059,18 +8167,97 @@ fn acknowledge_metric_eviction_notices(
         .acknowledge_eviction_notices(notices);
 }
 
+fn json_u64_text(value: Option<&JsonValue>) -> Option<u64> {
+    value.and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|text| text.parse::<u64>().ok()))
+    })
+}
+
+/// Build broadcast events from the typed metric state actually accepted by the
+/// graph merge. Processor intent alone is not publishable evidence: scoped
+/// collisions, obsolete authority and merge suppression must not produce
+/// successful correlation evidence. The caller publishes these events only
+/// after the surrounding graph transaction commits.
+fn accepted_metric_events_from_merge(
+    u: &TelemetryUpdate,
+    existing: Option<&JsonValue>,
+    merged_json: &str,
+) -> Vec<BonsaiEvent> {
+    let Ok(merged) = serde_json::from_str::<JsonValue>(merged_json) else {
+        return Vec::new();
+    };
+    let bare = crate::registry::strip_port(&u.target);
+    let mut events = Vec::new();
+    for section in ["intervals", "provisional_intervals"] {
+        let Some(after_obj) = merged.get(section).and_then(JsonValue::as_object) else {
+            continue;
+        };
+        let before_obj = existing
+            .and_then(|value| value.get(section))
+            .and_then(JsonValue::as_object);
+        for (metric_id, after) in after_obj {
+            if after.is_null() || before_obj.and_then(|before| before.get(metric_id)) == Some(after)
+            {
+                continue;
+            }
+            let Some(obj) = after.as_object() else {
+                continue;
+            };
+            let mut detail = JsonValue::Object(obj.clone());
+            if let Some(map) = detail.as_object_mut() {
+                if !map.contains_key("interface") {
+                    let nested_interface = map
+                        .get("subject")
+                        .and_then(|subject| subject.get("interface"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    map.insert("interface".to_string(), serde_json::json!(nested_interface));
+                }
+                if !map.contains_key("canonical_subject") {
+                    let nested_subject = map
+                        .get("subject")
+                        .and_then(|subject| subject.get("canonical_subject"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    map.insert(
+                        "canonical_subject".to_string(),
+                        serde_json::json!(nested_subject),
+                    );
+                }
+                map.insert("device_address".to_string(), serde_json::json!(bare));
+                map.insert("persisted_effect".to_string(), serde_json::json!(section));
+            }
+            let occurred = json_u64_text(detail.get("end_event_time_ns"))
+                .or_else(|| json_u64_text(detail.get("event_time_ns")))
+                .and_then(|v| i64::try_from(v).ok())
+                .unwrap_or(u.timestamp_ns);
+            events.push(BonsaiEvent {
+                device_address: bare.to_string(),
+                event_type: "typed_interface_metric_interval".to_string(),
+                detail_json: detail.to_string(),
+                occurred_at_ns: occurred,
+                state_change_event_id: String::new(),
+                source_type: "gnmi_metrics".to_string(),
+            });
+        }
+    }
+    events
+}
+
 fn persist_typed_metric_output(
     conn: &Connection<'_>,
     id: &str,
+    u: &TelemetryUpdate,
     existing: Option<&JsonValue>,
     output: &crate::interface_metrics::MetricProcessOutput,
-) -> Result<()> {
+) -> Result<Vec<BonsaiEvent>> {
     if output.projections.is_empty()
         && output.issues.is_empty()
         && output.eviction_notices.is_empty()
         && !output.unsupported_subject
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let existing_raw = existing.map(|v| v.to_string());
     let merged =
@@ -8082,76 +8269,11 @@ fn persist_typed_metric_output(
         &mut stmt,
         vec![
             ("id", Value::String(id.to_string())),
-            ("metrics_json", Value::String(merged)),
+            ("metrics_json", Value::String(merged.clone())),
         ],
     )
     .context("execute typed interface metric evidence write")?;
-    Ok(())
-}
-
-fn broadcast_metric_interval_evidence(
-    u: &TelemetryUpdate,
-    output: &crate::interface_metrics::MetricProcessOutput,
-    event_tx: &broadcast::Sender<BonsaiEvent>,
-) {
-    let bare = crate::registry::strip_port(&u.target);
-    for projection in output.projections.values() {
-        for (interval, disposition) in [
-            (&projection.interval, &projection.interval_disposition),
-            (
-                &projection.provisional_interval,
-                &projection.provisional_disposition,
-            ),
-        ] {
-            let Some(interval) = interval else { continue };
-            if *disposition == crate::interface_metrics::ProjectionDisposition::NoChange {
-                continue;
-            }
-            let mut detail =
-                serde_json::to_value(interval).unwrap_or_else(|_| serde_json::json!({}));
-            if let Some(obj) = detail.as_object_mut() {
-                obj.insert(
-                    "interface".to_string(),
-                    serde_json::json!(interval.interface_name),
-                );
-                obj.insert("device_address".to_string(), serde_json::json!(bare));
-                if let Some(authority) = interval.authority.as_ref() {
-                    obj.insert(
-                        "authority".to_string(),
-                        serde_json::json!({
-                            "class": if authority.authority_suppressed {
-                                "authority_suppressed_core_execution"
-                            } else {
-                                "verified_core_acquisition_execution"
-                            },
-                            "authority_suppressed": authority.authority_suppressed,
-                            "device_identity": authority.device_identity,
-                            "scope": authority.scope,
-                            "collector_id": authority.collector_id,
-                            "authority_epoch": authority.authority_epoch,
-                            "authority_instance": authority.authority_instance,
-                            "collector_session_generation": authority.collector_session_generation,
-                            "execution_generation": authority.execution_generation,
-                        }),
-                    );
-                }
-            }
-            if event_tx
-                .send(BonsaiEvent {
-                    device_address: bare.to_string(),
-                    event_type: "typed_interface_metric_interval".to_string(),
-                    detail_json: detail.to_string(),
-                    occurred_at_ns: i64::try_from(interval.end_event_time_ns)
-                        .unwrap_or(u.timestamp_ns),
-                    state_change_event_id: String::new(),
-                    source_type: "gnmi_metrics".to_string(),
-                })
-                .is_err()
-            {
-                metrics::counter!("bonsai_broadcast_drops_total").increment(1);
-            }
-        }
-    }
+    Ok(accepted_metric_events_from_merge(u, existing, &merged))
 }
 
 /// Speed/gauge-only evidence writer. Counter updates use write_interface so
@@ -8161,7 +8283,7 @@ fn write_interface_metric_evidence_only(
     conn: &Connection<'_>,
     u: &TelemetryUpdate,
     metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
-    event_tx: &broadcast::Sender<BonsaiEvent>,
+    metric_outbox: &mut Vec<BonsaiEvent>,
 ) -> Result<()> {
     let mut output = {
         metric_processor
@@ -8192,8 +8314,13 @@ fn write_interface_metric_evidence_only(
             clear_legacy_counter_column(conn, &id, notice.metric_id.as_str())?;
         }
     }
-    persist_typed_metric_output(conn, &id, existing.as_ref(), &output)?;
-    broadcast_metric_interval_evidence(u, &output, event_tx);
+    metric_outbox.extend(persist_typed_metric_output(
+        conn,
+        &id,
+        u,
+        existing.as_ref(),
+        &output,
+    )?);
     acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
     let _ = backfill_connected_to(conn, crate::registry::strip_port(&u.target), &if_name);
     Ok(())
@@ -8240,7 +8367,7 @@ fn write_interface(
     u: &TelemetryUpdate,
     if_name: &str,
     metric_processor: &Arc<Mutex<InterfaceMetricProcessor>>,
-    event_tx: &broadcast::Sender<BonsaiEvent>,
+    metric_outbox: &mut Vec<BonsaiEvent>,
 ) -> Result<()> {
     // Subinterface counters are structured evidence for a different subject;
     // never collapse them into the physical parent interface.
@@ -8466,8 +8593,13 @@ fn write_interface(
             .context("execute partial interface counter compatibility write")?;
     }
 
-    persist_typed_metric_output(conn, &id, typed_existing.as_ref(), &output)?;
-    broadcast_metric_interval_evidence(u, &output, event_tx);
+    metric_outbox.extend(persist_typed_metric_output(
+        conn,
+        &id,
+        u,
+        typed_existing.as_ref(),
+        &output,
+    )?);
     acknowledge_metric_eviction_notices(metric_processor, &eviction_notices_to_ack);
 
     // Retroactively build CONNECTED_TO for any LldpNeighbor rows that arrived
@@ -13499,6 +13631,173 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stable_detection_identity_replay_is_idempotent_and_conflict_is_rejected() {
+        let path = temp_graph_path("stable-detection-idempotence");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let features = serde_json::json!({
+            "episode_id": "episode-stable",
+            "causal_conclusion": "unresolved_no_root_cause_claimed"
+        })
+        .to_string();
+        async fn write_once(
+            store: &GraphStore,
+            features: String,
+            fired_at: i64,
+        ) -> anyhow::Result<String> {
+            store
+                .write_detection_with_identity(
+                    "192.0.2.30".to_string(),
+                    "interface_operational_episode".to_string(),
+                    "critical".to_string(),
+                    features,
+                    "[\"gnmi\"]".to_string(),
+                    0,
+                    fired_at,
+                    String::new(),
+                    Vec::new(),
+                    Some("episode-stable".to_string()),
+                )
+                .await
+        }
+        let first = write_once(&store, features.clone(), 1_000)
+            .await
+            .expect("first detection write");
+        let replay = write_once(&store, features.clone(), 2_000)
+            .await
+            .expect("exact replay");
+        assert_eq!(first, replay);
+        assert_eq!(store.read_detections(10).await.expect("read").len(), 1);
+        drop(store);
+
+        // Replaying after reopening the graph is the same idempotent publication.
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("reopen graph store");
+        let restarted = write_once(&store, features.clone(), 3_000)
+            .await
+            .expect("post-restart exact replay");
+        assert_eq!(first, restarted);
+        assert_eq!(store.read_detections(10).await.expect("read").len(), 1);
+
+        let conflict = store
+            .write_detection_with_identity(
+                "192.0.2.30".to_string(),
+                "interface_operational_episode".to_string(),
+                "critical".to_string(),
+                "{\"different\":true}".to_string(),
+                "[\"gnmi\"]".to_string(),
+                0,
+                4_000,
+                String::new(),
+                Vec::new(),
+                Some("episode-stable".to_string()),
+            )
+            .await;
+        assert!(
+            conflict.is_err(),
+            "contradictory stable identity must fail closed"
+        );
+        assert_eq!(store.read_detections(10).await.expect("read").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn typed_metric_interval_broadcast_reflects_committed_accepted_effects() {
+        let path = temp_graph_path("typed-metric-committed-broadcast");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut rx = store.subscribe_events();
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        let update = |value: u64, ts: i64| {
+            interface_metric_update(counter_path, serde_json::json!({"in-octets": value}), ts)
+        };
+        fn typed_events(
+            rx: &mut tokio::sync::broadcast::Receiver<BonsaiEvent>,
+        ) -> Vec<BonsaiEvent> {
+            let mut out = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                if event.event_type == "typed_interface_metric_interval" {
+                    out.push(event);
+                }
+            }
+            out
+        }
+
+        let mut all_events = Vec::new();
+        store
+            .write(update(100, 1_000_000_000))
+            .await
+            .expect("first sample");
+        all_events.extend(typed_events(&mut rx));
+        // Exact retransmission is deliberately re-projected so a retry can
+        // repair a previously lost graph projection. It must never fabricate a
+        // new interval identity or an effect absent from accepted persisted
+        // state; exact content replay is deduplicated downstream.
+        store
+            .write(update(100, 1_000_000_000))
+            .await
+            .expect("exact first retransmission");
+        all_events.extend(typed_events(&mut rx));
+
+        store
+            .write(update(200, 2_000_000_000))
+            .await
+            .expect("second sample");
+        all_events.extend(typed_events(&mut rx));
+        store
+            .write(update(200, 2_000_000_000))
+            .await
+            .expect("exact second retransmission");
+        all_events.extend(typed_events(&mut rx));
+
+        store
+            .write(update(300, 11_000_000_000))
+            .await
+            .expect("finalizing sample");
+        all_events.extend(typed_events(&mut rx));
+
+        // Every emitted interval event must correspond to the accepted persisted
+        // typed state: broadcast evidence is the committed merge effect, never an
+        // attempted or rolled-back processor projection. Retransmission must not
+        // multiply distinct persisted effects.
+        let persisted = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        let mut persisted_ids = std::collections::HashSet::new();
+        for section in ["intervals", "provisional_intervals"] {
+            if let Some(obj) = persisted[section].as_object() {
+                for interval in obj.values() {
+                    if let Some(id) = interval["interval_id"].as_str() {
+                        persisted_ids.insert(id.to_string());
+                    }
+                }
+            }
+        }
+        assert!(
+            !persisted_ids.is_empty(),
+            "typed samples must produce persisted interval evidence"
+        );
+        let mut emitted_ids = std::collections::HashSet::new();
+        for event in &all_events {
+            let detail: serde_json::Value =
+                serde_json::from_str(&event.detail_json).expect("emitted detail json");
+            // Explicit discontinuity/invalidation documents are legitimate
+            // accepted effects (OI-3 explicit-absence semantics) and carry no
+            // interval identity; interval documents must match persisted state.
+            let Some(id) = detail["interval_id"].as_str().map(str::to_string) else {
+                continue;
+            };
+            assert!(
+                persisted_ids.contains(&id),
+                "emitted interval {id} must exist in accepted persisted state"
+            );
+            emitted_ids.insert(id);
+        }
+        assert!(
+            emitted_ids.len() <= persisted_ids.len(),
+            "retransmission must not multiply distinct interval effects"
+        );
+        assert!(
+            !all_events.is_empty(),
+            "committed typed effects must be emitted at least once"
+        );
+    }
+
+    #[tokio::test]
     async fn typed_interface_metrics_are_lossless_and_legacy_unrepresentable_values_stay_absent() {
         let path = temp_graph_path("typed-interface-lossless");
         let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
@@ -14332,6 +14631,7 @@ mod tests {
     async fn typed_interface_metric_write_failure_retry_repairs_projection_and_eviction_notice() {
         let path = temp_graph_path("typed-interface-metric-write-retry");
         let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut rx = store.subscribe_events();
         {
             let mut processor = store
                 .interface_metric_processor
@@ -14363,6 +14663,17 @@ mod tests {
         assert_eq!(
             repaired["metrics"]["interface.receive_octets.v1"]["value"],
             "100"
+        );
+        let mut initial_events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if event.event_type == "typed_interface_metric_interval" {
+                initial_events.push(event);
+            }
+        }
+        assert_eq!(
+            initial_events.len(),
+            1,
+            "failed graph write must not emit; successful retry emits exactly one accepted effect"
         );
 
         // The eviction-triggering update itself fails after the processor has

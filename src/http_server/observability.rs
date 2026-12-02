@@ -1,7 +1,7 @@
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{Extensions, StatusCode},
     response::{
         IntoResponse,
         sse::{Event, KeepAlive, Sse},
@@ -455,15 +455,44 @@ pub(super) async fn blast_radius_handler(
     .map(Json)
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
+fn oi4_episode_scope_allowed(
+    row: &DetectionRow,
+    scope: &crate::http_server::auth::RoutingAccessScope,
+) -> bool {
+    if scope.vrf_rd.is_some() || scope.tenant_id.is_some() {
+        // Detection evidence has no positively established VRF/tenant ownership in
+        // this schema. Fail closed rather than inferring ownership from addresses.
+        return false;
+    }
+    let Some(speaker) = scope.speaker.as_deref() else {
+        return false;
+    };
+    if row.rule_id != "interface_operational_episode" {
+        // Legacy detection rows do not carry canonical scoped subject identity.
+        // They must not leak foreign-scope operational evidence through a restricted key.
+        return false;
+    }
+    let Ok(features) = serde_json::from_str::<serde_json::Value>(&row.features_json) else {
+        return false;
+    };
+    let canonical = features["canonical_subject"].as_str().unwrap_or_default();
+    let device = canonical.split('\u{0}').nth(1).unwrap_or_default();
+    !device.is_empty() && device == speaker
+}
+
 pub(super) async fn detections_handler(
     State(state): State<AppState>,
+    extensions: Extensions,
     Query(params): Query<DetectionsParams>,
 ) -> Result<Json<DetectionsResponse>, (StatusCode, String)> {
-    let detections = state
+    let mut detections = state
         .store
         .read_detections(params.limit)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(scope) = extensions.get::<crate::http_server::auth::RoutingAccessScope>() {
+        detections.retain(|row| oi4_episode_scope_allowed(row, scope));
+    }
 
     Ok(Json(DetectionsResponse {
         schema_version: API_SCHEMA_VERSION.to_string(),
@@ -1055,16 +1084,22 @@ pub(super) async fn incidents_handler(
         incidents,
     }))
 }
-/// Groups a list of detections into incidents by time window.
-/// Root = highest-degree device (most upstream in topology) among the group;
-/// tie-breaks by earliest fired_at_ns. Incidents are returned newest-first.
+/// Groups legacy causal-detection rows into temporal incident candidates.
+/// The retained `root` field is only a deterministic schema representative;
+/// neither topology degree nor arrival order is treated as verified causation.
 pub(super) fn group_into_incidents(
     mut detections: Vec<DetectionRow>,
     window_secs: u64,
-    degree_map: &HashMap<String, usize>,
+    _degree_map: &HashMap<String, usize>,
     chain_map: &HashMap<String, Vec<CorrelationStep>>,
     br_map: &HashMap<String, BlastRadiusSummary>,
 ) -> Vec<IncidentJson> {
+    // OI-4 operational episodes are qualified association evidence, not incident
+    // root causes or independent failures. They remain available through the
+    // detections API but are excluded from this legacy temporal incident reducer,
+    // preventing legacy interface_down + OI-4 double-counting and association-only
+    // severity/root escalation.
+    detections.retain(|d| d.rule_id != "interface_operational_episode");
     detections.sort_by_key(|d| d.fired_at_ns);
     let window_ns = (window_secs as i64).saturating_mul(1_000_000_000);
 
@@ -1096,16 +1131,13 @@ pub(super) fn group_into_incidents(
             let started_at_ns = group[0].fired_at_ns;
             let ended_at_ns = group.last().map_or(started_at_ns, |d| d.fired_at_ns);
 
-            // Pick root: highest topology degree (most upstream), then earliest time.
+            // Pick a deterministic representative only. Topology degree and
+            // arrival order do not establish causation; this representative is
+            // retained solely for schema compatibility with the legacy incident API.
             let root_idx = group
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, d)| {
-                    (
-                        *degree_map.get(&d.device_address).unwrap_or(&0),
-                        -(d.fired_at_ns),
-                    )
-                })
+                .min_by_key(|(_, d)| (d.fired_at_ns, d.id.clone()))
                 .map(|(i, _)| i)
                 .unwrap_or(0);
             let root = group.remove(root_idx);
@@ -1168,88 +1200,29 @@ pub(super) fn group_into_incidents(
                 .get(&root.device_address)
                 .cloned();
 
-            // D4-4 T2: Incident type taxonomy
-            // config_caused: any rule_id contains "config" or "config_caused_fault"
-            // cascading_failure: multi-device where root has highest degree and cascading have lower degree
-            // multi_device_correlated: multiple devices but no clear upstream root
-            // single_device: only one device involved
-            let has_config_rule = rule_ids.iter().any(|r| r.contains("config"));
-            let incident_type = if has_config_rule {
-                "config_caused".to_string()
-            } else if device_count > 1 {
-                let root_degree = *degree_map.get(&root.device_address).unwrap_or(&0);
-                let any_cascading_lower = group.iter().any(|d| {
-                    *degree_map.get(&d.device_address).unwrap_or(&0) < root_degree
-                });
-                if any_cascading_lower || root_degree > 0 {
-                    "cascading_failure".to_string()
-                } else {
-                    "multi_device_correlated".to_string()
-                }
+            // D4-4 T2: Incident type taxonomy. This legacy reducer groups by
+            // temporal proximity only; it must not promote topology degree or
+            // arrival order into a causal root-cause conclusion.
+            let incident_type = if device_count > 1 {
+                "temporal_proximity_candidate_not_causal".to_string()
             } else {
-                "single_device".to_string()
+                "single_device_temporal_detection".to_string()
             };
 
             // D4-4 T3: Grouping rationale
-            let multi_source = std::iter::once(&root)
-                .chain(group.iter())
-                .flat_map(|d| d.source_types.iter())
-                .collect::<std::collections::HashSet<_>>()
-                .len() > 1;
-            let grouping_rationale = match incident_type.as_str() {
-                "config_caused" => {
-                    let lag_ms: Option<i64> = std::iter::once(&root)
-                        .chain(group.iter())
-                        .find(|d| d.rule_id.contains("config"))
-                        .and_then(|d| serde_json::from_str::<serde_json::Value>(&d.features_json).ok())
-                        .and_then(|v| v.get("detail").and_then(|d| d.get("config_lag_ms")).and_then(|l| l.as_i64()));
-                    if let Some(ms) = lag_ms {
-                        format!("Config change preceded this fault by {}ms — likely operator-caused.", ms)
-                    } else {
-                        "Config change correlated with this fault — likely operator-caused.".to_string()
-                    }
-                }
-                "cascading_failure" => {
-                    let span_s = (ended_at_ns - started_at_ns).max(0) / 1_000_000_000;
-                    format!(
-                        "{} lost uplink at T+0 → fault propagated to {} neighboring device{}. Temporal proximity + shared blast radius ({span_s}s window).",
-                        root.device_address,
-                        device_count - 1,
-                        if device_count - 1 == 1 { "" } else { "s" },
-                    )
-                }
-                "multi_device_correlated" => {
-                    if multi_source {
-                        format!(
-                            "Same {} event confirmed by multiple signal sources — merged into one detection. {} devices affected within {}s.",
-                            rule_ids.first().map(|s| s.as_str()).unwrap_or("fault"),
-                            device_count,
-                            window_secs_actual,
-                        )
-                    } else {
-                        format!(
-                            "{} devices fired the same rule type within {}s — grouped by temporal proximity.",
-                            device_count,
-                            window_secs_actual,
-                        )
-                    }
-                }
-                _ => {
-                    if multi_source {
-                        format!(
-                            "Same fault confirmed by {} signal sources — merged into one detection.",
-                            std::iter::once(&root)
-                                .chain(group.iter())
-                                .flat_map(|d| d.source_types.iter())
-                                .collect::<std::collections::HashSet<_>>()
-                                .len()
-                        )
-                    } else if event_count > 1 {
-                        format!("{event_count} events from the same device within {window_secs_actual}s.")
-                    } else {
-                        format!("Single detection event on {}.", root.device_address)
-                    }
-                }
+            let grouping_rationale = if device_count > 1 {
+                format!(
+                    "{} detections on {} devices occurred within a {}s time window. This is a temporal grouping candidate only; topology degree, arrival order and co-occurrence do not establish a common cause.",
+                    event_count,
+                    device_count,
+                    window_secs_actual,
+                )
+            } else {
+                format!(
+                    "{} detection(s) on one device within {}s. No root-cause conclusion is inferred from this grouping.",
+                    event_count,
+                    window_secs_actual,
+                )
             };
 
             // D4-4 T6: Per-device breakdown
@@ -2681,4 +2654,74 @@ fn get_table_columns(conn: &Connection<'_>, table_name: &str) -> Vec<serde_json:
         }
     }
     columns
+}
+
+#[cfg(test)]
+mod observability_tests {
+    use super::*;
+
+    fn detection(id: &str, device: &str, rule: &str, fired_at_ns: i64) -> DetectionRow {
+        DetectionRow {
+            id: id.into(),
+            device_address: device.into(),
+            rule_id: rule.into(),
+            severity: "critical".into(),
+            features_json: "{}".into(),
+            source_types: vec!["gnmi".into()],
+            latency_ns: 0,
+            fired_at_ns,
+            remediation_id: String::new(),
+            remediation_action: String::new(),
+            remediation_status: String::new(),
+        }
+    }
+
+    fn group(detections: Vec<DetectionRow>) -> Vec<IncidentJson> {
+        group_into_incidents(
+            detections,
+            300,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn legacy_and_oi4_representations_are_not_independent_failures() {
+        let incidents = group(vec![
+            detection("legacy", "dev1", "interface_down", 100),
+            detection("oi4", "dev1", "interface_operational_episode", 101),
+        ]);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].event_count, 1);
+        assert_eq!(incidents[0].root.id, "legacy");
+    }
+
+    #[test]
+    fn simultaneous_unrelated_failures_are_temporal_candidates_not_common_cause() {
+        let incidents = group(vec![
+            detection("d1", "dev1", "interface_down", 100),
+            detection("d2", "dev2", "interface_down", 110),
+        ]);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].device_count, 2);
+        assert_eq!(
+            incidents[0].incident_type,
+            "temporal_proximity_candidate_not_causal"
+        );
+        assert!(incidents[0].grouping_rationale.contains("do not establish"));
+    }
+
+    #[test]
+    fn association_only_evidence_produces_no_incident_or_root() {
+        assert!(
+            group(vec![detection(
+                "oi4",
+                "dev1",
+                "interface_operational_episode",
+                100
+            )])
+            .is_empty()
+        );
+    }
 }

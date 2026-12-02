@@ -88,7 +88,10 @@ pub enum PriorityWriteRequest {
         fired_at_ns: i64,
         state_change_event_id: String,
         source_event_ids: Vec<String>,
-        /// Response sender for the generated ID.
+        /// Optional stable idempotent detection identity. Ordinary detections
+        /// leave this None and retain generated UUID behavior.
+        detection_id: Option<String>,
+        /// Response sender for the generated or existing ID.
         reply_to: oneshot::Sender<Result<String>>,
     },
     /// Remediation actions.
@@ -452,7 +455,7 @@ async fn run_coordinator(
         tokio::select! {
             biased;
             preq = priority_rx.recv() => match preq {
-                Some(PriorityWriteRequest::Detection { device_address, rule_id, severity, features_json, source_types_json, latency_ns, fired_at_ns, state_change_event_id, source_event_ids, reply_to }) => {
+                Some(PriorityWriteRequest::Detection { device_address, rule_id, severity, features_json, source_types_json, latency_ns, fired_at_ns, state_change_event_id, source_event_ids, detection_id, reply_to }) => {
                     // Flush pending telemetry so the detection sees the latest graph state.
                     if !telemetry_batch.is_empty() {
                         flush_telemetry_batch(&store, &cfg, &mut telemetry_batch).await;
@@ -460,9 +463,12 @@ async fn run_coordinator(
                     if !sub_status_pending.is_empty() {
                         flush_sub_status_batch(&store, &mut sub_status_pending).await;
                     }
-                    let res = store.write_detection(device_address.clone(), rule_id.clone(), severity, features_json.clone(), source_types_json, latency_ns, fired_at_ns, state_change_event_id, source_event_ids).await;
+                    let res = store.write_detection_with_identity(device_address.clone(), rule_id.clone(), severity, features_json.clone(), source_types_json, latency_ns, fired_at_ns, state_change_event_id, source_event_ids, detection_id).await;
                     let vendor = extract_vendor(&features_json);
-                    let playbook_matched = if cfg.auto_propose {
+                    let association_only = rule_id == "interface_operational_episode";
+                    let playbook_matched = if association_only {
+                        true
+                    } else if cfg.auto_propose {
                         if let (Ok(det_id), Some(lib)) = (&res, &cfg.playbook_library) {
                             let vendor_ref = vendor.as_deref();
                             if let Some(pb) = lib.find(&rule_id, vendor_ref) {
@@ -497,7 +503,7 @@ async fn run_coordinator(
                     };
 
                     if let (Ok(det_id), Some(tx)) = (&res, &cfg.investigation_tx) {
-                        if !playbook_matched {
+                        if !association_only && !playbook_matched {
                             let req = AutoInvestigateRequest {
                                 detection_id: det_id.clone(),
                                 device_address: device_address.clone(),

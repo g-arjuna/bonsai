@@ -336,6 +336,7 @@ impl<S: BonsaiStore> BonsaiService<S> {
                     fired_at_ns,
                     state_change_event_id,
                     source_event_ids,
+                    detection_id: None,
                     reply_to,
                 })
                 .await?;
