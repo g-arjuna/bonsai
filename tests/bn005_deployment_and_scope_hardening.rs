@@ -1873,7 +1873,13 @@ async fn test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions(
         );
     }
 
-    // --- Subaction 1: Restricted API key calling unscoped HTTP routes fails closed ---
+    // --- Subaction 1: Restricted API key access to detection evidence fails closed ---
+    // /api/detections is scope-aware (OI-4): a restricted key may evaluate the
+    // route, but the handler fail-closed filters rows to canonical-subject
+    // episodes exactly matching the key scope. Legacy rows and any episode
+    // whose canonical device does not equal the scoped speaker are hidden.
+    // This speaker scope (192.0.2.1, a BMP speaker address) cannot match any
+    // canonical gNMI device identity, so no rows may be returned.
     let detections_resp = client
         .get(format!("http://{addr}/api/detections"))
         .bearer_auth(speaker_scoped_key)
@@ -1882,8 +1888,28 @@ async fn test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions(
         .unwrap();
     assert_eq!(
         detections_resp.status(),
-        reqwest::StatusCode::FORBIDDEN,
-        "Restricted API key must be denied access to unscoped /api/detections"
+        reqwest::StatusCode::OK,
+        "Scope-aware /api/detections must evaluate for a restricted key"
+    );
+    let detections_body: serde_json::Value = detections_resp.json().await.unwrap();
+    let rows = detections_body["detections"].as_array().cloned().unwrap_or_default();
+    for row in &rows {
+        assert_eq!(
+            row["rule_id"].as_str().unwrap_or_default(),
+            "interface_operational_episode",
+            "restricted key must never receive legacy/unscoped detection rows: {row}"
+        );
+        let features: serde_json::Value = serde_json::from_str(row["features_json"].as_str().unwrap_or("{}")).unwrap_or_default();
+        let canonical = features["canonical_subject"].as_str().unwrap_or_default();
+        let device = canonical.split('\u{0}').nth(1).unwrap_or_default();
+        assert_eq!(
+            device, "192.0.2.1",
+            "restricted key must only receive exact canonical-scope episodes: {row}"
+        );
+    }
+    assert!(
+        rows.is_empty(),
+        "no canonical device in this test equals the BMP speaker scope; rows must be empty: {rows:?}"
     );
 
     let topology_resp = client
