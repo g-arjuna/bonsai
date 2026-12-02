@@ -325,6 +325,29 @@ Legacy counter compatibility follows the accepted typed disposition, so
 suppressed, stale, scoped-colliding or unrepresentable observations cannot
 independently replace or clear compatibility fields.
 
+The persisted document also has an interface-level ownership fence. The legacy
+`Interface` node remains keyed by management address and interface name, so it
+cannot represent two canonical scoped subjects at once. The first verified
+typed effect establishes the document's canonical scoped owner; effects for a
+different canonical scoped subject are suppressed fail-closed even when their
+metric IDs do not collide (for example scope A receive-octets versus scope B
+transmit-octets). This is a correctness fence, not a multi-tenant graph
+migration.
+
+`lifecycle = "current"` in `typed_interface_metrics_json` means latest
+persisted evidence in its continuity, not proof of present authority. Every
+sample is explicitly `last_known_unvalidated` for consumer purposes and every
+interval carries a conservative eligibility classification. If an eviction
+notice is dropped, the core restarts, a source stops producing observations,
+or authority is withdrawn without a subsequent metric observation, the exact
+persisted measurement may remain visible only as historical/last-known
+evidence. A global eviction-notice drop counter does not prove per-series
+invalidation. Correlation and other consumers must not use such a sample as a
+presently authoritative condition unless they positively revalidate the exact
+canonical subject, continuity domain, authority and session at consumption
+time. Finalized intervals remain usable as historical event-time measurements
+within their documented qualification; they are not current-state proof.
+
 This is not a general time-series database or universal metric ABI. XR/Junos
 native interface counters remain explicit unsupported typed subjects while
 their legacy compatibility projection is preserved. The processor state is

@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::telemetry::{MetricAuthorityMetadata, TelemetryUpdate};
 
@@ -3314,6 +3314,52 @@ fn authority_json(authority: Option<&MetricAuthorityMetadata>) -> JsonValue {
     }
 }
 
+/// Conservative consumer eligibility for persisted typed metric evidence.
+/// Persistence alone never proves present authority: the processor is volatile,
+/// an eviction tombstone can be dropped under resource pressure, acquisition can
+/// stop, and authority can be withdrawn without a subsequent metric observation.
+/// Correlation and other consumers may use finalized intervals as historical
+/// event-time measurements, but must revalidate exact authority/session continuity
+/// before using a last-known sample as evidence of a present condition.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistedMetricEligibility {
+    InvalidatedNotCurrent,
+    FinalizedHistoricalInterval,
+    ProvisionalLastKnownUnvalidated,
+    LastKnownUnvalidated,
+    Ineligible,
+}
+
+pub fn classify_persisted_sample_eligibility(value: &JsonValue) -> PersistedMetricEligibility {
+    if value.is_null() {
+        return PersistedMetricEligibility::Ineligible;
+    }
+    if value.get("lifecycle").and_then(|v| v.as_str()) == Some("invalidated_not_current") {
+        return PersistedMetricEligibility::InvalidatedNotCurrent;
+    }
+    if value.get("lifecycle").and_then(|v| v.as_str()) == Some("current")
+        && value.get("value_state").and_then(|v| v.as_str()) == Some("observed")
+    {
+        return PersistedMetricEligibility::LastKnownUnvalidated;
+    }
+    PersistedMetricEligibility::Ineligible
+}
+
+pub fn classify_persisted_interval_eligibility(value: &JsonValue) -> PersistedMetricEligibility {
+    if value.is_null() {
+        return PersistedMetricEligibility::Ineligible;
+    }
+    if value.get("lifecycle").and_then(|v| v.as_str()) == Some("invalidated_not_current") {
+        return PersistedMetricEligibility::InvalidatedNotCurrent;
+    }
+    match value.get("status").and_then(|v| v.as_str()) {
+        Some("finalized") => PersistedMetricEligibility::FinalizedHistoricalInterval,
+        Some("provisional") => PersistedMetricEligibility::ProvisionalLastKnownUnvalidated,
+        _ => PersistedMetricEligibility::Ineligible,
+    }
+}
+
 fn sample_json(sample: &TypedMetricSample, projection: &SeriesProjection) -> JsonValue {
     serde_json::json!({
         "metric_id": sample.metric.id(),
@@ -3351,6 +3397,11 @@ fn sample_json(sample: &TypedMetricSample, projection: &SeriesProjection) -> Jso
         },
         "lifecycle": "current",
         "coverage": "observed_partial_coverage_unknown",
+        "currentness": {
+            "classification": PersistedMetricEligibility::LastKnownUnvalidated,
+            "present_authority": "not_proven_by_persistence",
+            "consumer_fence": "positive current-state reasoning requires exact authority/session/continuity revalidation at consumption time",
+        },
         "duplicate_count": projection.duplicate_count.to_string(),
         "late_count": projection.late_count.to_string(),
         "invalid_interval_count": projection.invalid_interval_count.to_string(),
@@ -3378,6 +3429,12 @@ fn interval_json(interval: &DerivedInterval) -> JsonValue {
         "qualification": interval.qualification,
         "status": interval.status,
         "reason": interval.reason,
+        "consumer_eligibility": match interval.status {
+            IntervalStatus::Finalized => PersistedMetricEligibility::FinalizedHistoricalInterval,
+            IntervalStatus::Provisional => PersistedMetricEligibility::ProvisionalLastKnownUnvalidated,
+            _ => PersistedMetricEligibility::Ineligible,
+        },
+        "present_authority": "not_proven_by_persistence",
         "speed_bps": interval.speed_bps.map(|v| v.to_string()),
         "utilization_ratio": interval.utilization_ratio,
         "utilization_qualification": interval.utilization_qualification,
@@ -3572,6 +3629,204 @@ fn json_canonical_subject<'a>(value: &'a JsonValue) -> Option<&'a str> {
         .or_else(|| value.get("subject")?.get("canonical_subject")?.as_str())
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum PersistedInterfaceOwnership {
+    Unestablished,
+    Owned(String),
+    Conflicted,
+}
+
+fn scanned_metric_subjects(state: &JsonValue) -> BTreeSet<String> {
+    let mut subjects = BTreeSet::new();
+    for section in ["metrics", "intervals", "provisional_intervals"] {
+        if let Some(entries) = state.get(section).and_then(|v| v.as_object()) {
+            for value in entries.values() {
+                if let Some(subject) = json_canonical_subject(value)
+                    && !subject.is_empty()
+                {
+                    subjects.insert(subject.to_string());
+                }
+            }
+        }
+    }
+    subjects
+}
+
+fn persisted_interface_ownership(state: &JsonValue) -> PersistedInterfaceOwnership {
+    let explicit = state
+        .get("interface_ownership")
+        .and_then(|owner| owner.get("canonical_subject"))
+        .and_then(|v| v.as_str())
+        .filter(|subject| !subject.is_empty())
+        .map(str::to_string);
+    let scanned = scanned_metric_subjects(state);
+    if scanned.len() > 1 {
+        return PersistedInterfaceOwnership::Conflicted;
+    }
+    match (explicit, scanned.iter().next()) {
+        (Some(explicit), Some(scanned)) if explicit.as_str() != scanned.as_str() => {
+            PersistedInterfaceOwnership::Conflicted
+        }
+        (Some(explicit), _) => PersistedInterfaceOwnership::Owned(explicit),
+        (None, Some(scanned)) => PersistedInterfaceOwnership::Owned(scanned.clone()),
+        (None, None) => {
+            if state
+                .get("interface_ownership")
+                .and_then(|owner| owner.get("state"))
+                .and_then(|v| v.as_str())
+                == Some("conflicted")
+            {
+                PersistedInterfaceOwnership::Conflicted
+            } else {
+                PersistedInterfaceOwnership::Unestablished
+            }
+        }
+    }
+}
+
+fn establish_interface_owner(state: &mut JsonValue, context: &MergeEffectContext) {
+    let authority = context.authority.as_ref();
+    state["interface_ownership"] = serde_json::json!({
+        "state": "established",
+        "canonical_subject": context.canonical_subject.clone(),
+        "scope": authority.map(|a| a.scope.as_str()),
+        "device_identity": authority.map(|a| a.device_identity.as_str()),
+        "established_by_authority": authority_json(authority),
+        "established_event_time_ns": context.event_time_ns.to_string(),
+        "policy": "one_canonical_scoped_subject_per_legacy_interface_document_fail_closed",
+        "reason": "the legacy Interface node is keyed by management address and interface name; unlike per-metric fencing, this interface-level owner prevents different scoped subjects from silently sharing the document",
+    });
+}
+
+fn mark_interface_owner_conflict(state: &mut JsonValue, reason: &str) {
+    state["interface_ownership"] = serde_json::json!({
+        "state": "conflicted",
+        "canonical_subject": JsonValue::Null,
+        "policy": "one_canonical_scoped_subject_per_legacy_interface_document_fail_closed",
+        "reason": reason,
+    });
+}
+
+fn active_projection_context(projection: &SeriesProjection) -> Option<MergeEffectContext> {
+    let has_effect = projection.sample_disposition != ProjectionDisposition::NoChange
+        || projection.interval_disposition != ProjectionDisposition::NoChange
+        || projection.provisional_disposition != ProjectionDisposition::NoChange;
+    if has_effect {
+        projection_effect_context(projection)
+    } else {
+        None
+    }
+}
+
+/// Apply the interface-level ownership fence before any per-metric merge. The
+/// metric-level fence is necessary but not sufficient when one legacy Interface
+/// node is shared by scoped evidence: without this wrapper, subject A could own
+/// `receive_octets` while subject B silently owned `transmit_octets` in the
+/// same document. The fence is deliberately fail-closed rather than a multi-
+/// tenant graph migration.
+fn enforce_interface_level_ownership(
+    state: &mut JsonValue,
+    output: &MetricProcessOutput,
+) -> MetricProcessOutput {
+    let mut filtered = output.clone();
+    let mut contexts: Vec<MergeEffectContext> = Vec::new();
+    let mut projection_subjects: BTreeMap<InterfaceMetric, String> = BTreeMap::new();
+    for notice in &output.eviction_notices {
+        contexts.push(MergeEffectContext::eviction_for(notice));
+    }
+    for (metric, projection) in &output.projections {
+        if let Some(context) = active_projection_context(projection) {
+            projection_subjects.insert(*metric, context.canonical_subject.clone());
+            contexts.push(context);
+        }
+    }
+    if contexts.is_empty() {
+        return filtered;
+    }
+
+    let output_subjects: BTreeSet<String> = contexts
+        .iter()
+        .map(|context| context.canonical_subject.clone())
+        .filter(|subject| !subject.is_empty())
+        .collect();
+    let ownership = persisted_interface_ownership(state);
+    let owner = match ownership {
+        PersistedInterfaceOwnership::Owned(owner) => Some(owner),
+        PersistedInterfaceOwnership::Conflicted => None,
+        PersistedInterfaceOwnership::Unestablished if output_subjects.len() == 1 => {
+            let subject = output_subjects.iter().next().expect("one subject").clone();
+            if let Some(context) = contexts
+                .iter()
+                .find(|context| context.canonical_subject == subject && context.authority.is_some())
+            {
+                establish_interface_owner(state, context);
+                Some(subject)
+            } else {
+                None
+            }
+        }
+        PersistedInterfaceOwnership::Unestablished => {
+            mark_interface_owner_conflict(
+                state,
+                "one typed metric output carried multiple canonical scoped subjects for the same legacy interface document; all effects suppressed",
+            );
+            None
+        }
+    };
+
+    let mut blocked_metrics: BTreeSet<String> = BTreeSet::new();
+    let mut blocked_notices = 0usize;
+    let Some(owner) = owner else {
+        for (metric, projection) in filtered.projections.iter_mut() {
+            if projection_subjects.contains_key(metric) {
+                blocked_metrics.insert(metric.id().to_string());
+                *projection = SeriesProjection::default();
+            }
+        }
+        blocked_notices = filtered.eviction_notices.len();
+        filtered.eviction_notices.clear();
+        if !blocked_metrics.is_empty() || blocked_notices > 0 {
+            filtered.issues.push(MetricIssue {
+                metric_id: None,
+                state: MetricValueState::UnsupportedMetric,
+                reason: "interface ownership is unestablished or conflicted; typed metric effects suppressed fail-closed rather than sharing a legacy interface document".to_string(),
+                path: "typed_metric_persistence".to_string(),
+            });
+        }
+        return filtered;
+    };
+
+    filtered.eviction_notices.retain(|notice| {
+        let keep = notice.canonical_subject == owner;
+        if !keep {
+            blocked_notices = blocked_notices.saturating_add(1);
+        }
+        keep
+    });
+    for (metric, projection) in filtered.projections.iter_mut() {
+        if projection_subjects
+            .get(metric)
+            .is_some_and(|subject| subject != &owner)
+        {
+            blocked_metrics.insert(metric.id().to_string());
+            *projection = SeriesProjection::default();
+        }
+    }
+    if !blocked_metrics.is_empty() || blocked_notices > 0 {
+        filtered.issues.push(MetricIssue {
+            metric_id: None,
+            state: MetricValueState::UnsupportedMetric,
+            reason: format!(
+                "typed metric evidence for a different canonical scoped subject suppressed by the interface ownership fence (blocked metrics: {}, blocked eviction notices: {})",
+                blocked_metrics.iter().cloned().collect::<Vec<_>>().join(","),
+                blocked_notices
+            ),
+            path: "typed_metric_persistence".to_string(),
+        });
+    }
+    filtered
+}
+
 /// Compare one intended persisted effect with the already persisted effect for
 /// the same metric part. Authority rank orders source replacement. Event time
 /// orders evidence only after canonical subject, execution rank and continuity
@@ -3730,6 +3985,25 @@ fn empty_interface_metrics_state() -> JsonValue {
         "provisional_intervals": {},
         "issues": [],
         "unsupported_subject": false,
+        "interface_ownership": {
+            "state": "unestablished",
+            "canonical_subject": JsonValue::Null,
+            "policy": "one_canonical_scoped_subject_per_legacy_interface_document_fail_closed",
+        },
+        "consumer_eligibility_contract": {
+            "persisted_measurements_are_last_known_not_presently_authoritative": true,
+            "positive_current_reasoning_requires": [
+                "lifecycle current and value_state observed",
+                "exact canonical scoped subject and continuity domain",
+                "authority not suppressed",
+                "positive consumption-time revalidation that the same acquisition authority/session remains eligible"
+            ],
+            "dropped_eviction_notice_behavior": "the affected exact measurement may remain persisted only as last-known/unvalidated evidence; the global drop counter does not prove per-series invalidation",
+            "core_restart_behavior": "volatile processor continuity is not proof across restart; persisted samples remain last-known until a fresh authoritative baseline/continuity is observed",
+            "inactive_source_behavior": "absence of later observations is not a withdrawal and does not fabricate failure; it also does not keep last-known evidence presently authoritative",
+            "authority_withdrawal_behavior": "without a subsequent authoritative metric observation, persisted evidence remains historical/last-known rather than presently authoritative",
+            "historical_use": "finalized intervals remain usable as historical event-time measurements within their documented qualification even when they are not current"
+        },
         "ordering_policy": {
             "kind": "bounded_same_source_event_time_reorder_with_core_authority_fence",
             "max_reorder_ns": InterfaceMetricProcessorConfig::default().max_reorder_ns.to_string(),
@@ -3791,6 +4065,16 @@ pub fn merge_metric_output_json(existing: Option<&str>, output: &MetricProcessOu
     {
         state["provisional_intervals"] = serde_json::json!({});
     }
+    if state.get("interface_ownership").is_none() {
+        state["interface_ownership"] =
+            empty_interface_metrics_state()["interface_ownership"].clone();
+    }
+    if state.get("consumer_eligibility_contract").is_none() {
+        state["consumer_eligibility_contract"] =
+            empty_interface_metrics_state()["consumer_eligibility_contract"].clone();
+    }
+    let filtered_output = enforce_interface_level_ownership(&mut state, output);
+    let output = &filtered_output;
 
     // Processor eviction is explicit projection intent. Tombstones are applied
     // before replacement projections from the same output so a fresh baseline
@@ -4714,6 +4998,55 @@ mod tests {
         assert!(processor.invalid_interval_bookkeeping_entries() <= 32 * 8);
         assert!(retained <= 512 * 1024 + 4096);
         assert!(processor.active_series() <= 32);
+    }
+
+    #[test]
+    fn interface_metrics_persisted_eligibility_is_conservatively_last_known() {
+        let mut processor = InterfaceMetricProcessor::default();
+        processor.process_update(&counter_update(1_000_000_000, "eth0", 100, 1));
+        processor.process_update(&counter_update(2_000_000_000, "eth0", 200, 1));
+        let finalized = processor.process_update(&counter_update(10_000_000_000, "eth0", 300, 1));
+        let persisted = merge_metric_output_json(None, &finalized);
+        let json: JsonValue = serde_json::from_str(&persisted).expect("persisted json");
+        let sample = &json["metrics"][InterfaceMetric::ReceiveOctets.id()];
+        let interval = &json["intervals"][InterfaceMetric::ReceiveOctets.id()];
+
+        assert_eq!(sample["lifecycle"], "current");
+        assert_eq!(
+            classify_persisted_sample_eligibility(sample),
+            PersistedMetricEligibility::LastKnownUnvalidated
+        );
+        assert_eq!(
+            sample["currentness"]["present_authority"],
+            "not_proven_by_persistence"
+        );
+        assert_eq!(
+            classify_persisted_interval_eligibility(interval),
+            PersistedMetricEligibility::FinalizedHistoricalInterval
+        );
+        assert_eq!(
+            json["consumer_eligibility_contract"]["persisted_measurements_are_last_known_not_presently_authoritative"],
+            true
+        );
+
+        // If a resource-bound eviction notice is dropped, no tombstone reaches
+        // this document. The remaining sample is still not positive current
+        // authority; it is only last-known/unvalidated evidence. The same
+        // conservative classification covers core restart, inactive source and
+        // authority withdrawal without a subsequent metric observation.
+        assert_eq!(
+            classify_persisted_sample_eligibility(sample),
+            PersistedMetricEligibility::LastKnownUnvalidated
+        );
+
+        let withdrawn = processor.process_update(&counter_delete(11_000_000_000, "eth0", 1));
+        let merged = merge_metric_output_json(Some(&persisted), &withdrawn);
+        let json: JsonValue = serde_json::from_str(&merged).expect("withdrawn json");
+        let sample = &json["metrics"][InterfaceMetric::ReceiveOctets.id()];
+        assert_eq!(
+            classify_persisted_sample_eligibility(sample),
+            PersistedMetricEligibility::InvalidatedNotCurrent
+        );
     }
 
     #[test]

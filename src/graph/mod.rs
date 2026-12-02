@@ -14025,6 +14025,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typed_interface_ownership_fence_prevents_cross_metric_scoped_subject_sharing() {
+        let path = temp_graph_path("typed-interface-cross-metric-owner-fence");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let counter_path = "/interfaces/interface[name=Ethernet1]/state/counters";
+        store
+            .write(interface_metric_update(
+                counter_path,
+                serde_json::json!({"in-octets": 100_u64}),
+                1_000_000_000,
+            ))
+            .await
+            .expect("scope A receive-octets baseline");
+
+        // The legacy Interface shell is shared, but a different canonical scoped
+        // subject must not silently own a different metric inside the same typed
+        // document merely because the metric ID does not collide.
+        let mut collision = interface_metric_update(
+            counter_path,
+            serde_json::json!({"out-octets": 200_u64}),
+            2_000_000_000,
+        );
+        collision
+            .metric_authority
+            .as_mut()
+            .expect("authority")
+            .scope = "dc-b".to_string();
+        store
+            .write(collision)
+            .await
+            .expect("scope B transmit-octets evidence");
+
+        let state = interface_metric_state(&store, "192.0.2.30:Ethernet1");
+        assert_eq!(state["interface_ownership"]["state"], "established");
+        assert_eq!(
+            state["interface_ownership"]["canonical_subject"],
+            format!("dc-a\0test:device:leaf-metrics")
+        );
+        let rx = &state["metrics"]["interface.receive_octets.v1"];
+        assert_eq!(rx["value"], "100");
+        assert_eq!(rx["authority"]["scope"], "dc-a");
+        assert!(
+            state["metrics"]["interface.transmit_octets.v1"].is_null(),
+            "foreign-scope transmit evidence must not share the owned interface document"
+        );
+        assert!(
+            state["issues"]
+                .as_array()
+                .expect("issues array")
+                .iter()
+                .any(|issue| issue["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("interface ownership fence"))),
+            "ownership suppression must be explicit"
+        );
+    }
+
+    #[tokio::test]
     async fn typed_interface_counter_and_speed_evictions_use_owner_identity_in_both_directions() {
         let path = temp_graph_path("typed-interface-mixed-series-eviction");
         let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
