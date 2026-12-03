@@ -1,0 +1,5 @@
+L2: 49 Rust result lines, combined 1926 passed / 0 failed / 17 ignored / 1134 filtered out
+L3: 14 Rust result lines, combined 82 passed / 0 failed / 1 ignored / 0 filtered out
+4 passed in 0.15s
+62 passed, 24 skipped in 2.88s
+316 passed, 3 skipped, 1 deselected, 8 warnings in 20.53s

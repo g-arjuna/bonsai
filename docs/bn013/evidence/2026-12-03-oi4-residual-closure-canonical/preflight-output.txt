@@ -1,0 +1,151 @@
+OI-4 PR107 deterministic event-time correlation canonical preflight
+started=2026-12-03T08:13:49+05:30
+frozen_sha=59ba099a2358de613c2545a2b1951c01a11dd427
+verified_integration_base=e33bbebe240ac686adf908c452ea25d8c083f4c9
+origin_main_at_preflight_expected=e33bbebe240ac686adf908c452ea25d8c083f4c9
+worktree=/home/arjuna/Desktop/bonsai-oi
+branch=feat/bn013-deterministic-event-time-correlation
+canonical_command=scripts/ci/build-lane.sh --dir /home/arjuna/.cache/bonsai-ci/build-lane --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 CARGO_PROFILE=ci GATE_BASE=origin/main PLAYWRIGHT_BROWSERS_PATH=/home/arjuna/.cache/bonsai-ci/ms-playwright scripts/ci/gates.sh l0 l1 l2 l3
+
+required identity/base
+CHECK frozen_sha_is_exact                            PASS
+CHECK pushed_branch_sha_is_exact                     PASS
+CHECK frozen_checkout_is_detached_or_task_branch     PASS
+CHECK merge_base_is_verified_base                    PASS
+CHECK origin_main_is_expected                        PASS
+CHECK verified_base_is_ancestor_of_origin_main       PASS
+CHECK base_has_not_advanced                          PASS
+CHECK tracked_tree_clean                             PASS
+CHECK branch_diff_is_nonempty                        PASS
+
+trusted lane and toolchain
+CHECK build_lane_wrapper_executable                  PASS
+CHECK gates_script_executable                        PASS
+CHECK shared_lane_directory_present                  PASS
+CHECK lbug_native_manifest_present                   PASS
+CHECK lbug_native_bundle_verified                    PASS
+  {"ok": true, "dest": "/home/arjuna/.cache/bonsai-ci/lbug-native", "failures": [], "archive_count": 19, "lib_total_bytes": 2504708628, "include_files": 862, "bundle_id": "2b38794b29bd4307f5945da07637e9a9866944ebf3a06b0c74633b60cae58031", "lbug_version": "0.15.3", "materialize": "hardlink", "gate_env": false, "symlink_targets_outside_dest": []}
+CHECK sccache_binary_available                       PASS
+  /home/arjuna/.cargo/bin/sccache
+CHECK sccache_server_responds                        PASS
+  Compile requests                       11
+  Compile requests executed               1
+  Cache hits                              0
+  Cache misses                            1
+  Cache misses (Rust)                     1
+  Cache hits rate                      0.00 %
+  Cache hits rate (Rust)               0.00 %
+  Cache timeouts                          0
+  Cache read errors                       0
+  Forced recaches                         0
+  Cache write errors                      0
+  Cache errors                            0
+  Compilations                            1
+  Compilation failures                    0
+  Non-cacheable compilations              0
+  Non-cacheable calls                    10
+  Non-compilation calls                   0
+  Unsupported compiler calls              0
+  Average cache write                 0.035 s
+  Average compiler                  354.791 s
+  Average cache read hit              0.000 s
+  Failed distributed compilations         0
+  
+  Non-cacheable reasons:
+  crate-type                             10
+  
+  Cache location                  Local disk: "/home/arjuna/.cache/sccache"
+  Base directories                (none)
+  Use direct/preprocessor mode?   yes
+  Version (client)                0.15.0
+  Cache size                             10 GiB
+  Max cache size                         10 GiB
+CHECK mold_linker_available                          PASS
+  /home/arjuna/.local/bin/mold
+CHECK cargo_available                                PASS
+  cargo 1.95.0 (f2d3ce0bd 2026-03-21)
+CHECK rustc_available                                PASS
+  rustc 1.95.0 (59807616e 2026-04-14)
+  binary: rustc
+  commit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860
+  commit-date: 2026-04-14
+  host: x86_64-unknown-linux-gnu
+  release: 1.95.0
+  LLVM version: 22.1.2
+
+cargo configuration
+cargo_config_jobs=6
+cargo_config_rustc_wrapper="sccache"
+cargo_profile=ci
+CARGO_BUILD_JOBS=2
+CHECK rustc_wrapper_is_sccache                       PASS
+CHECK mold_rustflag_configured                       PASS
+
+single heavyweight cargo ownership
+CHECK lane_lock_currently_available                  PASS
+
+python and browser dependencies
+CHECK python_available                               PASS
+  Python 3.12.3
+CHECK virtualenv_python_present                      PASS
+CHECK pytest_importable                              PASS
+  pytest 9.2.0
+CHECK python_sdk_importable                          PASS
+  bonsai_sdk import OK
+CHECK node_available                                 PASS
+  v20.20.2
+CHECK npm_available                                  PASS
+  10.8.2
+CHECK playwright_driver_present                      PASS
+CHECK playwright_chromium_resolves                   PASS
+  /home/arjuna/.cache/bonsai-ci/ms-playwright/chromium-1254/chrome-linux64/chrome
+CHECK playwright_chromium_executable                 PASS
+
+host resources
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p2  468G  318G  127G  72% /
+/dev/nvme0n1p2  468G  318G  127G  72% /
+               total        used        free      shared  buff/cache   available
+Mem:            46Gi        15Gi       7.8Gi       2.0Gi        23Gi        31Gi
+Swap:          8.0Gi       114Mi       7.9Gi
+mem_available_kib=32757668
+disk_available_kib=132386632
+CHECK memory_headroom_at_least_8gib                  PASS
+CHECK disk_headroom_at_least_20gib                   PASS
+
+sccache_stats_before_canonical
+Compile requests                       11
+Compile requests executed               1
+Cache hits                              0
+Cache misses                            1
+Cache misses (Rust)                     1
+Cache hits rate                      0.00 %
+Cache hits rate (Rust)               0.00 %
+Cache timeouts                          0
+Cache read errors                       0
+Forced recaches                         0
+Cache write errors                      0
+Cache errors                            0
+Compilations                            1
+Compilation failures                    0
+Non-cacheable compilations              0
+Non-cacheable calls                    10
+Non-compilation calls                   0
+Unsupported compiler calls              0
+Average cache write                 0.035 s
+Average compiler                  354.791 s
+Average cache read hit              0.000 s
+Failed distributed compilations         0
+
+Non-cacheable reasons:
+crate-type                             10
+
+Cache location                  Local disk: "/home/arjuna/.cache/sccache"
+Base directories                (none)
+Use direct/preprocessor mode?   yes
+Version (client)                0.15.0
+Cache size                             10 GiB
+Max cache size                         10 GiB
+
+preflight_failures=0
+preflight_result=PASS

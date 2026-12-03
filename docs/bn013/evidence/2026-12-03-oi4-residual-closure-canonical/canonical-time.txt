@@ -1,0 +1,195 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 CARGO_PROFILE=ci GATE_BASE=origin/main PLAYWRIGHT_BROWSERS_PATH=/home/arjuna/.cache/bonsai-ci/ms-playwright scripts/ci/gates.sh l0 l1 l2 l3
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+warning: variable `evA` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1154:9
+     |
+1154 |     let evA = fetch_unembedded(&rig).await;
+     |         ^^^ help: convert the identifier to snake case: `ev_a`
+     |
+     = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: variable `tokA` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1155:9
+     |
+1155 |     let tokA = event_field(&evA, "ev-s1", "claim_token").expect("token");
+     |         ^^^^ help: convert the identifier to snake case: `tok_a`
+
+warning: variable `evB` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1169:9
+     |
+1169 |     let evB = fetch_unembedded(&rig).await;
+     |         ^^^ help: convert the identifier to snake case: `ev_b`
+
+warning: variable `tokB` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1170:9
+     |
+1170 |     let tokB = event_field(&evB, "ev-s1", "claim_token").expect("token");
+     |         ^^^^ help: convert the identifier to snake case: `tok_b`
+
+warning: variable `itemA` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1177:13
+     |
+1177 |     let mut itemA = embedding_item("ev-s1", vec![0.5, 0.5, 0.5, 0.5]);
+     |             ^^^^^ help: convert the identifier to snake case: `item_a`
+
+warning: variable `itemB` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1191:13
+     |
+1191 |     let mut itemB = embedding_item("ev-s1", vec![0.5, 0.5, 0.5, 0.5]);
+     |             ^^^^^ help: convert the identifier to snake case: `item_b`
+
+warning: `bonsai` (test "wp65a_embedding_lifecycle") generated 6 warnings
+    Finished `ci` profile [optimized] target(s) in 1m 58s
+npm warn deprecated lucide-svelte@1.0.1: Package deprecated. Please use @lucide/svelte instead.
+[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - vite-plugin-svelte:load-custom (55%)
+  - vite-plugin-svelte:compile (40%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 5m 56s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+    Finished `ci` profile [optimized] target(s) in 0.40s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+    Finished `ci` profile [optimized] target(s) in 0.25s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/rbmp_core-70068c2aecea4865)
+     Running tests/regressions/bmp_rfc_contract.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bmp_rfc_contract-6c465cf0a1f0d63f)
+     Running tests/integration/mod.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/integration-ab48692c0802660c)
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/rbmp_rib-172acdbbb6fa1520)
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/rbmp_store-b37e187095c0ad90)
+     Running tests/bn006_epoch_resync.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn006_epoch_resync-222c7cc7f5ab895d)
+   Doc-tests rbmp_core
+   Doc-tests rbmp_rib
+   Doc-tests rbmp_store
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+warning: variable `evA` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1154:9
+     |
+1154 |     let evA = fetch_unembedded(&rig).await;
+     |         ^^^ help: convert the identifier to snake case: `ev_a`
+     |
+     = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: variable `tokA` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1155:9
+     |
+1155 |     let tokA = event_field(&evA, "ev-s1", "claim_token").expect("token");
+     |         ^^^^ help: convert the identifier to snake case: `tok_a`
+
+warning: variable `evB` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1169:9
+     |
+1169 |     let evB = fetch_unembedded(&rig).await;
+     |         ^^^ help: convert the identifier to snake case: `ev_b`
+
+warning: variable `tokB` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1170:9
+     |
+1170 |     let tokB = event_field(&evB, "ev-s1", "claim_token").expect("token");
+     |         ^^^^ help: convert the identifier to snake case: `tok_b`
+
+warning: variable `itemA` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1177:13
+     |
+1177 |     let mut itemA = embedding_item("ev-s1", vec![0.5, 0.5, 0.5, 0.5]);
+     |             ^^^^^ help: convert the identifier to snake case: `item_a`
+
+warning: variable `itemB` should have a snake case name
+    --> tests/wp65a_embedding_lifecycle.rs:1191:13
+     |
+1191 |     let mut itemB = embedding_item("ev-s1", vec![0.5, 0.5, 0.5, 0.5]);
+     |             ^^^^^ help: convert the identifier to snake case: `item_b`
+
+warning: `bonsai` (test "wp65a_embedding_lifecycle") generated 6 warnings
+    Finished `ci` profile [optimized] target(s) in 11m 16s
+     Running tests/b07_vendor_registry.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/b07_vendor_registry-5873795fd56cbd7c)
+     Running tests/b08_feature_gating.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/b08_feature_gating-a6ccd8e0cf7038a4)
+     Running tests/b09_peer_and_correlation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/b09_peer_and_correlation-e11c580633d3a303)
+     Running tests/bmp_rfc_contract.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bmp_rfc_contract-9e7505d275ad3d17)
+     Running tests/bn001_executor_crash_recovery.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn001_executor_crash_recovery-a15b3592aa808101)
+     Running tests/bn002_key_lifecycle_and_provenance.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn002_key_lifecycle_and_provenance-5a4f40d34715f6b4)
+     Running tests/bn004_production_investigator_wiring.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn004_production_investigator_wiring-47cfdf0348399ce4)
+     Running tests/bn005_closeout.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn005_closeout-a983502ce3c26ca6)
+     Running tests/bn006_native_routes.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn006_native_routes-16f8d8cf81b45b31)
+     Running tests/bn021b_trusted_identity.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021b_trusted_identity-715827f5e8ac7219)
+     Running tests/bn021c_exporter_isolation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021c_exporter_isolation-f2a8877684f1797b)
+     Running tests/bn021d_flow_exporter_isolation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021d_flow_exporter_isolation-a2c806b301467525)
+     Running tests/bn021e_otlp_source_identity.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021e_otlp_source_identity-5a51d47a2e095066)
+     Running tests/bn021e_sflow_exporter_isolation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021e_sflow_exporter_isolation-175c152d280f2a26)
+     Running tests/bn021e_snmp_source_identity.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021e_snmp_source_identity-aa52d81093c43703)
+     Running tests/bn021e_syslog_source_identity.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021e_syslog_source_identity-9ca7122d40f295f5)
+     Running tests/bn021f_authenticated_ingress.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021f_authenticated_ingress-10e4110c763c3fc5)
+     Running tests/bn021f_hardening.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021f_hardening-b7127ff016608261)
+     Running tests/bn021g_collector_trust_foundation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn021g_collector_trust_foundation-e3b48844d90c0082)
+     Running tests/bn022_auth_closure.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn022_auth_closure-1977c2abb5286867)
+     Running tests/bn022_auth_storage.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn022_auth_storage-8b1876867426f26c)
+     Running tests/bn022_graph_read_boundary.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn022_graph_read_boundary-3923fdee6f7e41c8)
+     Running tests/bn022_sec19_sec20.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn022_sec19_sec20-ed6610a36ed2826f)
+     Running tests/bn02404_native_interface_api.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn02404_native_interface_api-6781a410a7b0bc94)
+     Running tests/bn024_lldp_operational.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn024_lldp_operational-dae181547cfce26f)
+     Running tests/bn027_igp_operational.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn027_igp_operational-f5aadb3c6728e038)
+     Running tests/config_example.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/config_example-a8658aef599f6ca5)
+     Running tests/gnmi_assignment_lifecycle.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/gnmi_assignment_lifecycle-cac2d6686a4bcbb3)
+     Running tests/gnmi_security_connectivity.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/gnmi_security_connectivity-738f7d8adf282244)
+     Running tests/gnmi_selective_acquisition.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/gnmi_selective_acquisition-21f084afced67888)
+     Running tests/m3_syslog_tcp_availability.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/m3_syslog_tcp_availability-7e6169247f76c173)
+     Running tests/ownership_compatibility.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/ownership_compatibility-114a3eecfd844e50)
+     Running tests/ownership_mapping.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/ownership_mapping-0c20f72a5ed4ccaa)
+     Running tests/wp65a_embedding_lifecycle.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/wp65a_embedding_lifecycle-0c7e3c645f29ec72)
+     Running tests/yang_catalogue.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/yang_catalogue-4b4ab44978083b7b)
+     Running tests/yang_device_applicability.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/yang_device_applicability-4b43f074a3bb007f)
+     Running tests/yang_remote_collector_discovery.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/yang_remote_collector_discovery-8a93ae33f27b698e)
+     Running tests/yang_schema_bound_acquisition.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/yang_schema_bound_acquisition-c3196791cae24cd0)
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 1m 17s
+     Running tests/a03_investigation_terminal_states.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/a03_investigation_terminal_states-f8f1a840c44d42ce)
+     Running tests/a04_a09_b22_prefix_investigator.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/a04_a09_b22_prefix_investigator-7199d1bf09d60428)
+     Running tests/a10_a11_a12_operator_and_scenario_pack.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/a10_a11_a12_operator_and_scenario_pack-a307fe3afb20a934)
+     Running tests/a13_a20_change_assurance_and_executor.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/a13_a20_change_assurance_and_executor-2254e66fd9dd7e55)
+     Running tests/b11_b12_b13_routing_workflow.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/b11_b12_b13_routing_workflow-bc19819ce60716df)
+     Running tests/b16_b17_b18_b19_m3_release_gates.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/b16_b17_b18_b19_m3_release_gates-806ef75e130fd55a)
+     Running tests/bn005_deployment_and_scope_hardening.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn005_deployment_and_scope_hardening-8e98d16f67d41f02)
+     Running tests/bn006_collection_wiring.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn006_collection_wiring-b2d457c6d133dfa8)
+     Running tests/bn006_native_nos_adapter.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn006_native_nos_adapter-bb3025143815f5df)
+     Running tests/bn006_reconnect_projection.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn006_reconnect_projection-671d630ee4e51d40)
+     Running tests/bn015_u1_inventory_browser.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn015_u1_inventory_browser-bc135ddb86b1187f)
+     Running tests/bn016_u1_topology_browser.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn016_u1_topology_browser-07e0345cd28849de)
+     Running tests/r01_r04_routing_history_recovery.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/r01_r04_routing_history_recovery-be6f4ac5faa1e934)
+     Running tests/r05_r06_runtime_wiring_and_scope.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/r05_r06_runtime_wiring_and_scope-79830d3e69501545)
+/home/arjuna/Desktop/bonsai-oi/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+/home/arjuna/Desktop/bonsai-oi/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+/home/arjuna/Desktop/bonsai-oi/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+	Command being timed: "scripts/ci/build-lane.sh --dir /home/arjuna/.cache/bonsai-ci/build-lane --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 CARGO_PROFILE=ci GATE_BASE=origin/main PLAYWRIGHT_BROWSERS_PATH=/home/arjuna/.cache/bonsai-ci/ms-playwright scripts/ci/gates.sh l0 l1 l2 l3"
+	User time (seconds): 3533.90
+	System time (seconds): 504.41
+	Percent of CPU this job got: 209%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 32:06.67
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 7952708
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 195
+	Minor (reclaiming a frame) page faults: 90109524
+	Voluntary context switches: 1745552
+	Involuntary context switches: 1645475
+	Swaps: 0
+	File system inputs: 155416
+	File system outputs: 290512232
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
