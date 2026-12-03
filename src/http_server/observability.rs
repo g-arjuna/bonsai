@@ -455,6 +455,21 @@ pub(super) async fn blast_radius_handler(
     .map(Json)
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
+fn oi4_episode_canonical_parts(row: &DetectionRow) -> Option<(String, String)> {
+    if row.rule_id != "interface_operational_episode" {
+        return None;
+    }
+    let features = serde_json::from_str::<serde_json::Value>(&row.features_json).ok()?;
+    let canonical = features["canonical_subject"].as_str()?;
+    let mut parts = canonical.split('\u{0}');
+    let episode_scope = parts.next().unwrap_or_default();
+    let device = parts.next().unwrap_or_default();
+    if episode_scope.is_empty() || device.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some((episode_scope.to_string(), device.to_string()))
+}
+
 fn oi4_episode_scope_allowed(
     row: &DetectionRow,
     scope: &crate::http_server::auth::RoutingAccessScope,
@@ -472,12 +487,49 @@ fn oi4_episode_scope_allowed(
         // They must not leak foreign-scope operational evidence through a restricted key.
         return false;
     }
-    let Ok(features) = serde_json::from_str::<serde_json::Value>(&row.features_json) else {
+    let Some((_episode_scope, device)) = oi4_episode_canonical_parts(row) else {
         return false;
     };
-    let canonical = features["canonical_subject"].as_str().unwrap_or_default();
-    let device = canonical.split('\u{0}').nth(1).unwrap_or_default();
-    !device.is_empty() && device == speaker
+    device == speaker
+}
+
+/// Apply the restricted-reader detection contract. Inventory normally makes
+/// external device identity globally unique (the registry rejects duplicates
+/// and schema v7 enforces `idx_devices_external_id`), so device equality is
+/// sufficient for well-formed rows. This filter is additionally fail-closed
+/// for inconsistent retained evidence: if the same external device identity
+/// appears under multiple canonical episode scopes in the result population,
+/// a speaker-only token cannot distinguish those scopes and all collisions are
+/// hidden instead of leaking cross-scope evidence.
+fn retain_detections_allowed_for_scope(
+    detections: &mut Vec<DetectionRow>,
+    scope: &crate::http_server::auth::RoutingAccessScope,
+) {
+    let mut scopes_by_device: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeSet<String>,
+    > = std::collections::BTreeMap::new();
+    for row in detections.iter() {
+        if let Some((episode_scope, device)) = oi4_episode_canonical_parts(row) {
+            scopes_by_device
+                .entry(device)
+                .or_default()
+                .insert(episode_scope);
+        }
+    }
+    let ambiguous_devices: std::collections::BTreeSet<String> = scopes_by_device
+        .into_iter()
+        .filter_map(|(device, scopes)| (scopes.len() > 1).then_some(device))
+        .collect();
+    detections.retain(|row| {
+        if !oi4_episode_scope_allowed(row, scope) {
+            return false;
+        }
+        let Some((_episode_scope, device)) = oi4_episode_canonical_parts(row) else {
+            return false;
+        };
+        !ambiguous_devices.contains(&device)
+    });
 }
 
 pub(super) async fn detections_handler(
@@ -491,7 +543,7 @@ pub(super) async fn detections_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(scope) = extensions.get::<crate::http_server::auth::RoutingAccessScope>() {
-        detections.retain(|row| oi4_episode_scope_allowed(row, scope));
+        retain_detections_allowed_for_scope(&mut detections, scope);
     }
 
     Ok(Json(DetectionsResponse {
@@ -2722,6 +2774,34 @@ mod observability_tests {
                 100
             )])
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn same_external_device_in_distinct_episode_scopes_fails_closed_for_speaker_scope() {
+        fn episode(id: &str, canonical_subject: &str) -> DetectionRow {
+            let mut row = detection(id, "192.0.2.99", "interface_operational_episode", 100);
+            row.features_json = serde_json::json!({
+                "canonical_subject": canonical_subject,
+            })
+            .to_string();
+            row
+        }
+
+        let scope = crate::http_server::auth::RoutingAccessScope {
+            speaker: Some("inventory:shared:device:rtr-a".to_string()),
+            vrf_rd: None,
+            tenant_id: None,
+        };
+        let mut rows = vec![
+            episode("scope-a", "scope-a\u{0}inventory:shared:device:rtr-a"),
+            episode("scope-b", "scope-b\u{0}inventory:shared:device:rtr-a"),
+            episode("other", "scope-a\u{0}inventory:shared:device:rtr-other"),
+        ];
+        retain_detections_allowed_for_scope(&mut rows, &scope);
+        assert!(
+            rows.is_empty(),
+            "same external device identity colliding across canonical episode scopes must fail closed"
         );
     }
 }

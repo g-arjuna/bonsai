@@ -157,6 +157,13 @@ impl CorrelationEvidence {
         })
     }
 
+    /// Event-time fences are meaningful only inside one verified acquisition
+    /// authority/continuity domain. Unpositioned evidence shares the explicit
+    /// zero domain and can never share a fence with verified execution evidence.
+    fn authority_domain(&self) -> AuthorityDomain {
+        self.authority_rank().unwrap_or((0, 0, 0, 0))
+    }
+
     /// Approximate deterministic retention priority. Higher is more valuable.
     /// Qualified lifecycle evidence is preferred over independent signals and
     /// numeric context; within one class newer event-time evidence is preferred.
@@ -366,17 +373,20 @@ pub struct CorrelationStats {
     pub episodes_produced: u64,
 }
 
+type AuthorityDomain = (u64, u64, u64, u64);
+
 #[derive(Default)]
 struct SubjectState {
     evidence: BTreeMap<String, CorrelationEvidence>,
     coverage_lost: u64,
     coverage_reasons: BTreeSet<String>,
     last_receipt: Option<Instant>,
-    event_time_progress_ns: u64,
-    /// End of the newest finalized association. Evidence at or before this
-    /// boundary is late once emitted; evidence after it can still be accepted
-    /// as a separate later observation.
-    finalized_association_end_ns: u64,
+    /// Maximum positively positioned event-time boundary observed for each
+    /// verified authority/continuity domain. A replacement execution may have
+    /// a lower device clock and must not inherit the obsolete execution's fence.
+    event_time_progress_by_authority: BTreeMap<AuthorityDomain, u64>,
+    /// End of the newest finalized association within each authority domain.
+    finalized_association_end_by_authority: BTreeMap<AuthorityDomain, u64>,
     emitted_episode_ids: BTreeSet<String>,
 }
 
@@ -385,7 +395,7 @@ pub struct EventTimeCorrelator {
     subjects: BTreeMap<String, SubjectState>,
     unresolved: VecDeque<CorrelationEvidence>,
     outputs: VecDeque<OperationalEpisode>,
-    finalized_through: BTreeMap<String, u64>,
+    finalized_through: BTreeMap<String, BTreeMap<AuthorityDomain, u64>>,
     seen_revisions: HashMap<String, String>,
     seen_order: VecDeque<String>,
     generation_loss_reasons: BTreeSet<String>,
@@ -453,6 +463,9 @@ impl EventTimeCorrelator {
                         .iter()
                         .map(String::len)
                         .sum::<usize>()
+                    + (state.event_time_progress_by_authority.len()
+                        + state.finalized_association_end_by_authority.len())
+                        * 48
             })
             .sum::<usize>();
         let unresolved_bytes = self
@@ -472,8 +485,8 @@ impl EventTimeCorrelator {
             .sum::<usize>();
         let finalized_bytes = self
             .finalized_through
-            .keys()
-            .map(|key| key.len() + 32)
+            .iter()
+            .map(|(key, domains)| key.len() + 32 + domains.len() * 48)
             .sum::<usize>();
         subject_bytes + unresolved_bytes + output_bytes + seen_bytes + finalized_bytes + 1024
     }
@@ -537,12 +550,20 @@ impl EventTimeCorrelator {
         )
     }
 
-    fn active_late_boundary(&self, key: &str) -> u64 {
-        self.subjects
+    fn active_late_boundary(&self, key: &str, authority: AuthorityDomain) -> u64 {
+        let active = self
+            .subjects
             .get(key)
-            .map(|s| s.finalized_association_end_ns)
-            .unwrap_or(0)
-            .max(self.finalized_through.get(key).copied().unwrap_or(0))
+            .and_then(|s| s.finalized_association_end_by_authority.get(&authority))
+            .copied()
+            .unwrap_or(0);
+        let finalized = self
+            .finalized_through
+            .get(key)
+            .and_then(|domains| domains.get(&authority))
+            .copied()
+            .unwrap_or(0);
+        active.max(finalized)
     }
 
     pub fn record(&mut self, evidence: CorrelationEvidence) -> RecordOutcome {
@@ -593,7 +614,8 @@ impl EventTimeCorrelator {
 
         let key = Self::subject_key(&evidence);
         let evidence_end = evidence.event_end_ns();
-        if evidence_end <= self.active_late_boundary(&key)
+        let authority_domain = evidence.authority_domain();
+        if evidence_end <= self.active_late_boundary(&key, authority_domain)
             && evidence.lifecycle != EvidenceLifecycle::Withdrawal
         {
             self.stats.late += 1;
@@ -616,6 +638,12 @@ impl EventTimeCorrelator {
                 .map(|e| (e.evidence_id.clone(), e.retention_priority()));
             if let Some((victim_id, victim_priority)) = victim {
                 if victim_priority >= incoming_priority {
+                    if let Some(state) = self.subjects.get_mut(&key) {
+                        state.coverage_lost += 1;
+                        state
+                            .coverage_reasons
+                            .insert("evidence_capacity_loss".to_string());
+                    }
                     self.stats.coverage_lost += 1;
                     return RecordOutcome::CoverageLimited;
                 }
@@ -647,7 +675,11 @@ impl EventTimeCorrelator {
                 }
             }
             state.last_receipt = Some(Instant::now());
-            state.event_time_progress_ns = state.event_time_progress_ns.max(evidence_end);
+            state
+                .event_time_progress_by_authority
+                .entry(authority_domain)
+                .and_modify(|progress| *progress = (*progress).max(evidence_end))
+                .or_insert(evidence_end);
             state
                 .coverage_reasons
                 .extend(self.generation_loss_reasons.iter().cloned());
@@ -688,9 +720,7 @@ impl EventTimeCorrelator {
             // Duplicate/replay bookkeeping is useful protection but must not itself
             // defeat the total retained-state budget. Evicting it only shortens the
             // documented finite replay horizon; it does not rewrite retained evidence.
-            if self.seen_order.len() > self.config.max_duplicate_evidence_ids.min(128)
-                && let Some(old) = self.seen_order.pop_front()
-            {
+            if let Some(old) = self.seen_order.pop_front() {
                 self.seen_revisions.remove(&old);
                 continue;
             }
@@ -722,6 +752,46 @@ impl EventTimeCorrelator {
             }
             if self.outputs.pop_front().is_some() {
                 self.stats.output_capacity_loss += 1;
+                continue;
+            }
+            // Capacity eviction can leave subject shells containing only keys,
+            // fences and bookkeeping. Those shells are still retained bytes and
+            // must participate in enforcement; otherwise the loop would silently
+            // stop above its configured ceiling once no evidence rows remain.
+            let empty_subject = self
+                .subjects
+                .iter()
+                .find(|(_, state)| state.evidence.is_empty())
+                .map(|(key, _)| key.clone());
+            if let Some(subject_key) = empty_subject {
+                if let Some(state) = self.subjects.remove(&subject_key)
+                    && !state.finalized_association_end_by_authority.is_empty()
+                {
+                    let persisted = self
+                        .finalized_through
+                        .entry(subject_key.clone())
+                        .or_default();
+                    for (domain, end) in state.finalized_association_end_by_authority {
+                        persisted
+                            .entry(domain)
+                            .and_modify(|existing| *existing = (*existing).max(end))
+                            .or_insert(end);
+                    }
+                }
+                self.stats.coverage_lost += 1;
+                self.generation_loss_reasons
+                    .insert("retained_byte_budget_subject_bookkeeping_loss".to_string());
+                continue;
+            }
+            // Finality fences are correctness metadata and are therefore the last
+            // population evicted. If the configured ceiling cannot hold even those
+            // fences, losing one is explicit coverage degradation rather than a
+            // silent unlimited-bookkeeping violation.
+            if let Some(subject_key) = self.finalized_through.keys().next().cloned() {
+                self.finalized_through.remove(&subject_key);
+                self.stats.coverage_lost += 1;
+                self.generation_loss_reasons
+                    .insert("retained_byte_budget_finality_fence_loss".to_string());
                 continue;
             }
             break;
@@ -808,12 +878,68 @@ impl EventTimeCorrelator {
             .and_then(|v| v.get("rate").and_then(JsonValue::as_f64))
     }
 
+    fn traffic_rate_unit(metric_id: &str) -> Option<&'static str> {
+        match metric_id {
+            "interface.receive_octets.v1" | "interface.transmit_octets.v1" => Some("bits/second"),
+            "interface.receive_packets.v1" | "interface.transmit_packets.v1" => {
+                Some("packets/second")
+            }
+            _ => None,
+        }
+    }
+
+    /// Positive zero-rate corroboration is deliberately narrower than numeric
+    /// equality. Zero errors/discards are healthy-interface evidence, not
+    /// evidence that traffic stopped; a measurement from another acquisition
+    /// execution, counter-continuity domain or clock domain remains temporal
+    /// context rather than positive corroboration.
+    fn positively_qualified_zero_traffic_measurement(
+        evidence: &CorrelationEvidence,
+        opening: &CorrelationEvidence,
+    ) -> bool {
+        if evidence.lifecycle != EvidenceLifecycle::Measurement
+            || evidence.canonical_subject != opening.canonical_subject
+            || evidence.interface_name != opening.interface_name
+            || evidence.authority_rank() != opening.authority_rank()
+            || evidence.authority_rank().is_none()
+            || evidence.authority_class != "verified_core_acquisition_execution"
+            || opening.authority_class != "verified_core_acquisition_execution"
+            || evidence.time_quality != opening.time_quality
+            || evidence.continuity_domain.is_empty()
+            || evidence.session_id.is_empty()
+            || evidence.validity != "finalized:valid_monotonic_delta"
+        {
+            return false;
+        }
+        let Some(metric_id) = evidence.semantic_type.strip_prefix("metric_interval:") else {
+            return false;
+        };
+        let Some(expected_unit) = Self::traffic_rate_unit(metric_id) else {
+            return false;
+        };
+        let Ok(detail) = serde_json::from_str::<JsonValue>(&evidence.detail_json) else {
+            return false;
+        };
+        detail.get("rate_unit").and_then(JsonValue::as_str) == Some(expected_unit)
+            && detail.get("rate").and_then(JsonValue::as_f64) == Some(0.0)
+    }
+
+    fn episode_progress_domain(
+        opening: &CorrelationEvidence,
+        closing: Option<&CorrelationEvidence>,
+    ) -> AuthorityDomain {
+        let opening_domain = opening.authority_domain();
+        closing.map_or(opening_domain, |close| {
+            opening_domain.max(close.authority_domain())
+        })
+    }
+
     fn build_episodes(
         &self,
         canonical_key: &str,
         state: &SubjectState,
         finalization: &str,
-    ) -> Vec<OperationalEpisode> {
+    ) -> Vec<(OperationalEpisode, AuthorityDomain)> {
         let mut parts = canonical_key.split('\u{1}');
         let canonical_subject = parts.next().unwrap_or_default().to_string();
         let interface_name = parts.next().unwrap_or_default().to_string();
@@ -962,6 +1088,10 @@ impl EventTimeCorrelator {
                             && start <= opening_time
                             && end >= failure_end
                             && Self::metric_rate(evidence) == Some(0.0)
+                            && Self::positively_qualified_zero_traffic_measurement(
+                                evidence,
+                                &open.opening,
+                            )
                         {
                             // Narrow deterministic positive rule: a finalized valid
                             // interval with exactly zero observed rate across the
@@ -1079,7 +1209,13 @@ impl EventTimeCorrelator {
             coverage_reasons.sort();
             coverage_reasons.dedup();
             let coverage_limited = state.coverage_lost > 0 || !coverage_reasons.is_empty();
-            let event_time_complete = state.event_time_progress_ns
+            let progress_domain = Self::episode_progress_domain(&open.opening, closing.as_ref());
+            let applicable_event_time_progress = state
+                .event_time_progress_by_authority
+                .get(&progress_domain)
+                .copied()
+                .unwrap_or(0);
+            let event_time_complete = applicable_event_time_progress
                 >= association_end.saturating_add(self.config.allowed_lateness_ns);
             let qualification = if finalization != "event_time_progress" {
                 "processing_fallback_association_incomplete_event_time_coverage"
@@ -1110,32 +1246,35 @@ impl EventTimeCorrelator {
                 &open.opening.evidence_id,
                 &opening_time.to_string(),
             ]);
-            episodes.push(OperationalEpisode {
-                episode_id,
-                canonical_subject: canonical_subject.clone(),
-                device_address: open.opening.device_address.clone(),
-                interface_name: interface_name.clone(),
-                opening_evidence_id: open.opening.evidence_id.clone(),
-                opening_event_time_ns: opening_time,
-                closing_event_time_ns: close_time,
-                association_end_event_time_ns: association_end,
-                event_time_progress_ns: state.event_time_progress_ns,
-                observation_time_range_ns: (min_time, max_time),
-                receipt_time_range_ns: (receipt_min, receipt_max),
-                time_quality: open.opening.time_quality.clone(),
-                qualification: qualification.to_string(),
-                finalization: finalization.to_string(),
-                coverage: coverage.to_string(),
-                coverage_reasons,
-                causal_conclusion: "unresolved_no_root_cause_claimed".to_string(),
-                opening_evidence: opening_refs,
-                supporting_evidence: supporting,
-                contradictory_evidence: contradictory,
-                unresolved_evidence_count: self.stats.unresolved,
-                coverage_lost_evidence_count: state.coverage_lost,
-            });
+            episodes.push((
+                OperationalEpisode {
+                    episode_id,
+                    canonical_subject: canonical_subject.clone(),
+                    device_address: open.opening.device_address.clone(),
+                    interface_name: interface_name.clone(),
+                    opening_evidence_id: open.opening.evidence_id.clone(),
+                    opening_event_time_ns: opening_time,
+                    closing_event_time_ns: close_time,
+                    association_end_event_time_ns: association_end,
+                    event_time_progress_ns: applicable_event_time_progress,
+                    observation_time_range_ns: (min_time, max_time),
+                    receipt_time_range_ns: (receipt_min, receipt_max),
+                    time_quality: open.opening.time_quality.clone(),
+                    qualification: qualification.to_string(),
+                    finalization: finalization.to_string(),
+                    coverage: coverage.to_string(),
+                    coverage_reasons,
+                    causal_conclusion: "unresolved_no_root_cause_claimed".to_string(),
+                    opening_evidence: opening_refs,
+                    supporting_evidence: supporting,
+                    contradictory_evidence: contradictory,
+                    unresolved_evidence_count: self.stats.unresolved,
+                    coverage_lost_evidence_count: state.coverage_lost,
+                },
+                progress_domain,
+            ));
         }
-        episodes.sort_by_key(|e| (e.opening_event_time_ns, e.episode_id.clone()));
+        episodes.sort_by_key(|(e, _)| (e.opening_event_time_ns, e.episode_id.clone()));
         episodes
     }
 
@@ -1153,13 +1292,6 @@ impl EventTimeCorrelator {
     }
 
     fn advance_subject_event_time(&mut self, key: &str) {
-        let Some((progress, already_finalized)) = self
-            .subjects
-            .get(key)
-            .map(|s| (s.event_time_progress_ns, s.finalized_association_end_ns))
-        else {
-            return;
-        };
         let episodes = {
             let Some(state) = self.subjects.get(key) else {
                 return;
@@ -1167,13 +1299,21 @@ impl EventTimeCorrelator {
             self.build_episodes(key, state, "event_time_progress")
         };
         let mut emitted = Vec::new();
-        let mut newest_end = already_finalized;
-        for mut episode in episodes {
+        let mut newest_ends = self
+            .subjects
+            .get(key)
+            .map(|s| s.finalized_association_end_by_authority.clone())
+            .unwrap_or_default();
+        for (mut episode, progress_domain) in episodes {
+            let progress = episode.event_time_progress_ns;
             let boundary = episode
                 .association_end_event_time_ns
                 .saturating_add(self.config.allowed_lateness_ns);
             if boundary <= progress {
-                newest_end = newest_end.max(episode.association_end_event_time_ns);
+                newest_ends
+                    .entry(progress_domain)
+                    .and_modify(|end| *end = (*end).max(episode.association_end_event_time_ns))
+                    .or_insert(episode.association_end_event_time_ns);
                 // Publication content must be stable for the same bounded association
                 // even when additional newer traffic arrived before the periodic pass.
                 // This field is the finalization fence, not a volatile high-water mark.
@@ -1186,24 +1326,33 @@ impl EventTimeCorrelator {
             let Some(state) = self.subjects.get_mut(key) else {
                 return;
             };
-            state.finalized_association_end_ns = newest_end;
+            state.finalized_association_end_by_authority = newest_ends;
             for episode in emitted {
                 if state.emitted_episode_ids.insert(episode.episode_id.clone()) {
                     newly_emitted.push(episode);
                 }
             }
             // Event-time retention is not evidence loss: once progress has moved
-            // beyond horizon+lateness, evidence older than that fence can no
-            // longer join a future association. Capacity evictions are separately
-            // counted as coverage loss.
-            let floor = progress.saturating_sub(
-                self.config
-                    .association_horizon_ns
-                    .saturating_add(self.config.allowed_lateness_ns),
-            );
+            // beyond horizon+lateness inside the evidence's own authority domain,
+            // older evidence can no longer join a future association in that domain.
+            // A replacement execution with a lower device clock has an independent
+            // fence and must not be pruned by the obsolete execution's high-water mark.
+            let progress_by_authority = state.event_time_progress_by_authority.clone();
+            let finalized_by_authority = state.finalized_association_end_by_authority.clone();
+            let retention_span = self
+                .config
+                .association_horizon_ns
+                .saturating_add(self.config.allowed_lateness_ns);
             let before = state.evidence.len();
             state.evidence.retain(|_, e| {
-                e.event_end_ns() >= floor || e.event_end_ns() > state.finalized_association_end_ns
+                let domain = e.authority_domain();
+                let progress = progress_by_authority
+                    .get(&domain)
+                    .copied()
+                    .unwrap_or(e.event_end_ns());
+                let floor = progress.saturating_sub(retention_span);
+                let finalized_end = finalized_by_authority.get(&domain).copied().unwrap_or(0);
+                e.event_end_ns() >= floor || e.event_end_ns() > finalized_end
             });
             self.stats.pruned_finalized_evidence = self
                 .stats
@@ -1237,10 +1386,13 @@ impl EventTimeCorrelator {
         // event-time finality. They are explicitly qualified as incomplete.
         self.advance_subject_event_time(key);
         let episodes = self.build_episodes(key, &state, finalization);
-        let mut newest_end = state.finalized_association_end_ns;
+        let mut newest_ends = state.finalized_association_end_by_authority.clone();
         let mut emitted_count = 0u64;
-        for mut episode in episodes {
-            newest_end = newest_end.max(episode.association_end_event_time_ns);
+        for (mut episode, progress_domain) in episodes {
+            newest_ends
+                .entry(progress_domain)
+                .and_modify(|end| *end = (*end).max(episode.association_end_event_time_ns))
+                .or_insert(episode.association_end_event_time_ns);
             if state.emitted_episode_ids.insert(episode.episode_id.clone()) {
                 if episode.finalization == "event_time_progress" {
                     episode.finalization = finalization.to_string();
@@ -1249,8 +1401,14 @@ impl EventTimeCorrelator {
                 self.enqueue_episode(episode);
             }
         }
-        if newest_end > 0 {
-            self.finalized_through.insert(key.to_string(), newest_end);
+        if newest_ends.values().any(|end| *end > 0) {
+            let persisted = self.finalized_through.entry(key.to_string()).or_default();
+            for (domain, end) in newest_ends {
+                persisted
+                    .entry(domain)
+                    .and_modify(|existing| *existing = (*existing).max(end))
+                    .or_insert(end);
+            }
             while self.finalized_through.len() > self.config.max_finalized_subjects {
                 if let Some(oldest) = self.finalized_through.keys().next().cloned() {
                     self.finalized_through.remove(&oldest);
@@ -2244,7 +2402,7 @@ mod tests {
             115,
             "finalized:valid_monotonic_delta",
         );
-        m.detail_json = "{\"rate\":0.0}".into();
+        m.detail_json = "{\"rate\":0.0,\"rate_unit\":\"bits/second\"}".into();
         c.record(m);
         let out = finish(&mut c);
         assert!(
@@ -2546,5 +2704,195 @@ mod tests {
                         .sum::<usize>())
                     .sum::<usize>()
         );
+    }
+
+    #[test]
+    fn finalized_old_authority_does_not_fence_replacement_execution_clock_reversal() {
+        let mut c = EventTimeCorrelator::new(fast_config());
+        c.record(transition("scope\0dev", "eth1", "a-down", "down", 100));
+        c.record(transition("scope\0dev", "eth1", "a-up", "up", 110));
+        c.record(metric(
+            "scope\0dev",
+            "eth1",
+            "a-progress",
+            125,
+            130,
+            "finalized:valid_monotonic_delta",
+        ));
+        c.process_periodic(Instant::now());
+        let first = c.drain_outputs();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].opening_event_time_ns, 100);
+
+        // Execution B is positively ordered after execution A even though the
+        // device clock moved backwards. Its reconnect baseline and witnessed
+        // transition must not be rejected by execution A's finalized fence.
+        let mut baseline = transition("scope\0dev", "eth1", "b-baseline", "up", 50);
+        baseline.lifecycle = EvidenceLifecycle::ReconnectBaseline;
+        baseline.semantic_type = "interface_oper_status_baseline".into();
+        baseline.authority_epoch = 2;
+        baseline.execution_generation = 2;
+        assert_eq!(c.record(baseline), RecordOutcome::Accepted);
+        let mut down_b = transition("scope\0dev", "eth1", "b-down", "down", 60);
+        down_b.authority_epoch = 2;
+        down_b.execution_generation = 2;
+        assert_eq!(c.record(down_b), RecordOutcome::Accepted);
+
+        // A high timestamp carried by the obsolete authority is historical
+        // evidence for that old domain only. It must not advance event-time
+        // progress for replacement execution B.
+        let mut old_high = metric(
+            "scope\0dev",
+            "eth1",
+            "a-obsolete-high-progress",
+            990,
+            1_000,
+            "finalized:valid_monotonic_delta",
+        );
+        old_high.authority_epoch = 1;
+        old_high.execution_generation = 1;
+        assert_eq!(c.record(old_high), RecordOutcome::Accepted);
+        c.process_periodic(Instant::now());
+        assert!(
+            c.drain_outputs().is_empty(),
+            "obsolete-authority high watermark must not finalize replacement evidence"
+        );
+
+        let mut new_progress = metric(
+            "scope\0dev",
+            "eth1",
+            "b-progress",
+            95,
+            100,
+            "finalized:valid_monotonic_delta",
+        );
+        new_progress.authority_epoch = 2;
+        new_progress.execution_generation = 2;
+        assert_eq!(c.record(new_progress), RecordOutcome::Accepted);
+        c.process_periodic(Instant::now());
+        let episodes = c.drain_outputs();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].opening_evidence_id, "b-down");
+        assert_eq!(episodes[0].opening_event_time_ns, 60);
+    }
+
+    #[test]
+    fn zero_rate_corroboration_requires_traffic_unit_authority_time_and_continuity() {
+        for case in 0..7 {
+            let mut c = EventTimeCorrelator::default();
+            c.record(transition("scope\0dev", "eth1", "down1", "down", 100));
+            c.record(transition("scope\0dev", "eth1", "up1", "up", 110));
+            let (start, end) = if case == 6 { (95, 105) } else { (90, 115) };
+            let mut m = metric(
+                "scope\0dev",
+                "eth1",
+                "m1",
+                start,
+                end,
+                "finalized:valid_monotonic_delta",
+            );
+            let (metric_id, rate_unit) = match case {
+                1 => ("interface.receive_packets.v1", "packets/second"),
+                2 => ("interface.receive_errors.v1", "errors/second"),
+                _ => ("interface.receive_octets.v1", "bits/second"),
+            };
+            m.semantic_type = format!("metric_interval:{metric_id}");
+            m.detail_json = format!("{{\"rate\":0.0,\"rate_unit\":\"{rate_unit}\"}}");
+            match case {
+                3 => {
+                    m.execution_generation = 2;
+                }
+                4 => {
+                    m.time_quality = "independent_unsynchronized_clock".into();
+                }
+                5 => {
+                    m.validity = "finalized:unknown_discontinuity".into();
+                }
+                _ => {}
+            }
+            c.record(m);
+            let out = finish(&mut c);
+            assert_eq!(out.len(), 1);
+            let qualified = out[0]
+                .supporting_evidence
+                .iter()
+                .any(|r| r.relationship == "qualified_zero_rate_corroboration");
+            assert_eq!(qualified, case <= 1, "case {case} qualification mismatch");
+        }
+    }
+
+    #[test]
+    fn capacity_rejected_lower_priority_evidence_marks_subject_coverage_loss() {
+        let mut c = EventTimeCorrelator::new(EventTimeCorrelationConfig {
+            max_evidence_per_subject: 2,
+            ..Default::default()
+        });
+        c.record(transition("scope\0dev", "eth1", "down1", "down", 100));
+        c.record(metric(
+            "scope\0dev",
+            "eth1",
+            "newer-high-priority-context",
+            290,
+            300,
+            "finalized:valid_monotonic_delta",
+        ));
+        assert_eq!(
+            c.record(metric(
+                "scope\0dev",
+                "eth1",
+                "older-lower-priority-context",
+                100,
+                110,
+                "finalized:valid_monotonic_delta",
+            )),
+            RecordOutcome::CoverageLimited
+        );
+        let out = finish(&mut c);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].coverage_lost_evidence_count, 1);
+        assert!(
+            out[0]
+                .coverage_reasons
+                .contains(&"evidence_capacity_loss".to_string())
+        );
+        assert_eq!(out[0].coverage, "partial_known_loss");
+    }
+
+    #[test]
+    fn retained_byte_budget_includes_empty_subject_bookkeeping() {
+        let config = EventTimeCorrelationConfig {
+            max_subjects: 256,
+            max_evidence_per_subject: 2,
+            max_unresolved_evidence: 128,
+            max_pending_outputs: 8,
+            max_retained_bytes: 64 * 1024,
+            max_duplicate_evidence_ids: 128,
+            max_finalized_subjects: 8,
+            max_evidence_bytes: 4096,
+            max_output_episode_bytes: 16 * 1024,
+            ..Default::default()
+        };
+        let mut c = EventTimeCorrelator::new(config);
+        for i in 0..220u64 {
+            let subject = format!("scope\0bookkeeping-dev-{i:03}");
+            let iface = format!("eth{i:03}{}", "x".repeat(160));
+            c.record(metric(
+                &subject,
+                &iface,
+                &format!("bookkeeping-metric-{i}"),
+                100 + i,
+                200 + i,
+                "finalized:valid_monotonic_delta",
+            ));
+        }
+        let stats = c.stats();
+        assert!(
+            stats.retained_bytes <= config.max_retained_bytes,
+            "retained bookkeeping escaped ceiling: {} > {}",
+            stats.retained_bytes,
+            config.max_retained_bytes
+        );
+        assert!(stats.coverage_lost > 0);
+        assert!(stats.active_subjects < 220);
     }
 }

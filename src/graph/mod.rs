@@ -6531,7 +6531,14 @@ fn write_blocking(
         && critical_interface
         && let Some(if_name) = crate::observation::interface_name(update)
     {
-        return emit_oper_status_withdrawal(conn, update, &if_name, event_tx, corr_buf);
+        return emit_oper_status_withdrawal(
+            conn,
+            update,
+            &if_name,
+            event_tx,
+            corr_buf,
+            metric_outbox,
+        );
     }
 
     // gNMI counter withdrawals classify as Ignored in the legacy value-shaped
@@ -6643,7 +6650,15 @@ fn write_blocking(
         TelemetryEvent::InterfaceOperStatus {
             if_name,
             oper_status,
-        } => emit_oper_status_event(conn, update, &if_name, &oper_status, event_tx, corr_buf),
+        } => emit_oper_status_event(
+            conn,
+            update,
+            &if_name,
+            &oper_status,
+            event_tx,
+            corr_buf,
+            metric_outbox,
+        ),
         TelemetryEvent::SyslogEvent { category } => {
             write_syslog_state_change_event(conn, update, &category, event_tx, corr_buf)
         }
@@ -8331,6 +8346,42 @@ static METRIC_WRITE_FAULTS: std::sync::Mutex<Vec<(String, String, u64)>> =
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
+static CRITICAL_WRITE_FAULTS: std::sync::Mutex<Vec<(String, String, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn inject_critical_write_fault_for_test(target: &str, path: &str, count: u64) {
+    CRITICAL_WRITE_FAULTS
+        .lock()
+        .expect("critical fault injector poisoned")
+        .push((target.to_string(), path.to_string(), count));
+}
+
+#[cfg(test)]
+fn consume_critical_write_fault_for_test(update: &TelemetryUpdate) -> Result<()> {
+    let mut faults = CRITICAL_WRITE_FAULTS
+        .lock()
+        .expect("critical fault injector poisoned");
+    if let Some(position) = faults.iter().position(|(target, path, remaining)| {
+        *remaining > 0 && target == &update.target && path == &update.path
+    }) {
+        faults[position].2 -= 1;
+        if faults[position].2 == 0 {
+            faults.remove(position);
+        }
+        return Err(anyhow::anyhow!(
+            "deterministic critical graph transaction fault after projection write, before commit"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn consume_critical_write_fault_for_test(_update: &TelemetryUpdate) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
 fn inject_metric_write_fault_for_test(target: &str, path: &str, count: u64) {
     METRIC_WRITE_FAULTS
         .lock()
@@ -9250,6 +9301,63 @@ fn write_state_change_event(
     event_tx: &broadcast::Sender<BonsaiEvent>,
     corr_buf: &CorrelationBuffer,
 ) -> Result<String> {
+    write_state_change_event_inner(
+        conn,
+        device_address,
+        event_type,
+        detail,
+        source_type,
+        now,
+        timestamp_ns,
+        event_tx,
+        corr_buf,
+        None,
+    )
+}
+
+/// Critical operational evidence is a projection-qualified fact only after
+/// the surrounding graph transaction commits. Stage its compatibility
+/// broadcast in the caller's post-commit outbox rather than publishing from
+/// inside the transaction.
+fn write_state_change_event_post_commit(
+    conn: &Connection<'_>,
+    device_address: &str,
+    event_type: &str,
+    detail: &str,
+    source_type: &str,
+    now: Value,
+    timestamp_ns: i64,
+    event_tx: &broadcast::Sender<BonsaiEvent>,
+    corr_buf: &CorrelationBuffer,
+    post_commit_outbox: &mut Vec<BonsaiEvent>,
+) -> Result<String> {
+    write_state_change_event_inner(
+        conn,
+        device_address,
+        event_type,
+        detail,
+        source_type,
+        now,
+        timestamp_ns,
+        event_tx,
+        corr_buf,
+        Some(post_commit_outbox),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_state_change_event_inner(
+    conn: &Connection<'_>,
+    device_address: &str,
+    event_type: &str,
+    detail: &str,
+    source_type: &str,
+    now: Value,
+    timestamp_ns: i64,
+    event_tx: &broadcast::Sender<BonsaiEvent>,
+    corr_buf: &CorrelationBuffer,
+    post_commit_outbox: Option<&mut Vec<BonsaiEvent>>,
+) -> Result<String> {
     // Normalise to bare IP at entry — callers may pass ip:port (gNMI target).
     // This ensures StateChangeEvent.device_address matches Device.address (bare IP PK).
     let device_address = crate::registry::strip_port(device_address);
@@ -9301,17 +9409,17 @@ fn write_state_change_event(
     )
     .context("execute REPORTED_BY edge")?;
 
-    if event_tx
-        .send(BonsaiEvent {
-            device_address: device_address.to_string(),
-            event_type: event_type.to_string(),
-            detail_json: detail.to_string(),
-            occurred_at_ns: timestamp_ns,
-            state_change_event_id: id.clone(),
-            source_type: source_type.to_string(),
-        })
-        .is_err()
-    {
+    let event = BonsaiEvent {
+        device_address: device_address.to_string(),
+        event_type: event_type.to_string(),
+        detail_json: detail.to_string(),
+        occurred_at_ns: timestamp_ns,
+        state_change_event_id: id.clone(),
+        source_type: source_type.to_string(),
+    };
+    if let Some(outbox) = post_commit_outbox {
+        outbox.push(event);
+    } else if event_tx.send(event).is_err() {
         metrics::counter!("bonsai_broadcast_drops_total").increment(1);
     }
 
@@ -13062,6 +13170,7 @@ fn emit_oper_status_event(
     oper_status: &str,
     event_tx: &broadcast::Sender<BonsaiEvent>,
     corr_buf: &CorrelationBuffer,
+    post_commit_outbox: &mut Vec<BonsaiEvent>,
 ) -> Result<()> {
     let bare = crate::registry::strip_port(&u.target);
     let id = interface_projection_id(u, bare, if_name);
@@ -13172,17 +13281,17 @@ fn emit_oper_status_event(
                 "baseline_observation" | "initial_baseline" => "interface_oper_status_baseline",
                 _ => "interface_oper_status_lifecycle",
             };
-            if event_tx
-                .send(BonsaiEvent {
-                    device_address: bare.to_string(),
-                    event_type: event_type.to_string(),
-                    detail_json: detail.to_string(),
-                    occurred_at_ns: u.timestamp_ns,
-                    state_change_event_id: String::new(),
-                    source_type: "gnmi".to_string(),
-                })
-                .is_err()
-            {
+            let event = BonsaiEvent {
+                device_address: bare.to_string(),
+                event_type: event_type.to_string(),
+                detail_json: detail.to_string(),
+                occurred_at_ns: u.timestamp_ns,
+                state_change_event_id: String::new(),
+                source_type: "gnmi".to_string(),
+            };
+            if u.critical_observation.is_some() {
+                post_commit_outbox.push(event);
+            } else if event_tx.send(event).is_err() {
                 metrics::counter!("bonsai_broadcast_drops_total").increment(1);
             }
         }
@@ -13211,17 +13320,33 @@ fn emit_oper_status_event(
     detail_value["critical_observation"] = critical_observation_json(u);
     let detail = detail_value.to_string();
     debug!(target = %u.target, if_name, oper_status, "interface oper-status event emitted");
-    write_state_change_event(
-        conn,
-        &u.target,
-        event_type,
-        &detail,
-        "gnmi",
-        ts(u.timestamp_ns),
-        u.timestamp_ns,
-        event_tx,
-        corr_buf,
-    )?;
+    if u.critical_observation.is_some() {
+        write_state_change_event_post_commit(
+            conn,
+            &u.target,
+            event_type,
+            &detail,
+            "gnmi",
+            ts(u.timestamp_ns),
+            u.timestamp_ns,
+            event_tx,
+            corr_buf,
+            post_commit_outbox,
+        )?;
+    } else {
+        write_state_change_event(
+            conn,
+            &u.target,
+            event_type,
+            &detail,
+            "gnmi",
+            ts(u.timestamp_ns),
+            u.timestamp_ns,
+            event_tx,
+            corr_buf,
+        )?;
+    }
+    consume_critical_write_fault_for_test(u)?;
     Ok(())
 }
 
@@ -13235,6 +13360,7 @@ fn emit_oper_status_withdrawal(
     if_name: &str,
     event_tx: &broadcast::Sender<BonsaiEvent>,
     corr_buf: &CorrelationBuffer,
+    post_commit_outbox: &mut Vec<BonsaiEvent>,
 ) -> Result<()> {
     let bare = crate::registry::strip_port(&u.target);
     let id = interface_projection_id(u, bare, if_name);
@@ -13315,17 +13441,32 @@ fn emit_oper_status_withdrawal(
     });
     detail_value["critical_observation"] = critical_observation_json(u);
     let detail = detail_value.to_string();
-    write_state_change_event(
-        conn,
-        &u.target,
-        "interface_oper_status_withdrawn",
-        &detail,
-        "gnmi",
-        ts(u.timestamp_ns),
-        u.timestamp_ns,
-        event_tx,
-        corr_buf,
-    )?;
+    if u.critical_observation.is_some() {
+        write_state_change_event_post_commit(
+            conn,
+            &u.target,
+            "interface_oper_status_withdrawn",
+            &detail,
+            "gnmi",
+            ts(u.timestamp_ns),
+            u.timestamp_ns,
+            event_tx,
+            corr_buf,
+            post_commit_outbox,
+        )?;
+    } else {
+        write_state_change_event(
+            conn,
+            &u.target,
+            "interface_oper_status_withdrawn",
+            &detail,
+            "gnmi",
+            ts(u.timestamp_ns),
+            u.timestamp_ns,
+            event_tx,
+            corr_buf,
+        )?;
+    }
     Ok(())
 }
 
@@ -14826,6 +14967,87 @@ mod tests {
             read_str(&rows[0][1]),
             read_i64(&rows[0][2]),
         )
+    }
+
+    #[tokio::test]
+    async fn critical_oper_status_publication_waits_for_successful_graph_commit() {
+        let path = temp_graph_path("critical-oper-status-post-commit-publication");
+        let store = GraphStore::open(&path, 256 * 1024 * 1024).expect("open graph store");
+        let mut rx = store.subscribe_events();
+        let mut update = critical_oper_update("down", 1, 101);
+        update.target = "192.0.2.244:57400".to_string();
+        let metadata = update
+            .critical_observation
+            .as_mut()
+            .expect("critical metadata");
+        metadata.device_identity = "inventory:dc-a:device:rtr-commit".to_string();
+        metadata.scope = "scope-commit".to_string();
+        metadata.lifecycle = "observed_transition".to_string();
+
+        inject_critical_write_fault_for_test(&update.target, &update.path, 1);
+        let error = store
+            .write(update.clone())
+            .await
+            .expect_err("injected transaction failure must reach the write caller");
+        assert!(
+            error
+                .to_string()
+                .contains("deterministic critical graph transaction fault")
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "a rolled-back graph transaction must not publish projection-qualified evidence"
+        );
+        assert!(
+            store
+                .read_events_history(
+                    Some("gnmi".to_string()),
+                    Some("192.0.2.244".to_string()),
+                    None,
+                    10
+                )
+                .await
+                .expect("history after rollback")
+                .is_empty(),
+            "rolled-back StateChangeEvent rows must not persist"
+        );
+
+        // Durable receipt replay is at-least-once: the same immutable critical
+        // observation is retried after the failed projection attempt.
+        store.write(update).await.expect("successful replay commit");
+        let event = loop {
+            match rx.try_recv() {
+                Ok(event) if event.event_type == "interface_down" => break event,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
+                    panic!("successful commit did not publish exactly one interface transition")
+                }
+                Err(e) => panic!("broadcast receive failed: {e}"),
+            }
+        };
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ),
+            "the failed attempt plus replay must not duplicate the committed publication"
+        );
+        let evidence = crate::event_time_correlation::evidence_from_graph_event(&event)
+            .expect("committed critical broadcast converts to qualified correlation evidence");
+        assert_eq!(
+            evidence.canonical_subject,
+            "scope-commit\u{0}inventory:dc-a:device:rtr-commit"
+        );
+        assert_eq!(
+            evidence.authority_class,
+            "verified_core_acquisition_execution"
+        );
+        assert_eq!(evidence.semantic_type, "interface_down");
+        let mut correlator = crate::event_time_correlation::EventTimeCorrelator::default();
+        assert_eq!(
+            correlator.record(evidence),
+            crate::event_time_correlation::RecordOutcome::Accepted
+        );
     }
 
     #[tokio::test]
