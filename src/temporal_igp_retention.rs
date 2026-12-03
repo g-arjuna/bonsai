@@ -7,7 +7,7 @@
 //! evidence newer authority.
 
 use crate::enrichment::igp::{StoredIgpObservation, validate_stored_observation};
-use crate::graph::{ConfigItemRecord, GraphStore};
+use crate::graph::{ConfigItemDeleteContract, ConfigItemRecord, GraphStore};
 use crate::semantic_evidence::{AcquisitionScopeContract, ScopedPopulationCoverage};
 use crate::temporal_topology_reconciliation::IgpTemporalPopulation;
 use anyhow::{Context, Result, bail};
@@ -20,6 +20,11 @@ pub const TEMPORAL_IGP_SNAPSHOT_CLASS: &str = "igp_temporal_evidence_snapshot";
 pub const TEMPORAL_IGP_INDEX_ID: &str = "oi5-temporal-igp-retention-index-v1";
 pub const MAX_TEMPORAL_INDEX_ENTRIES: usize = 512;
 pub const MAX_TEMPORAL_GAP_ENTRIES: usize = 256;
+pub const MAX_DISABLED_SNAPSHOT_TOMBSTONES: usize = 512;
+pub const MAX_TEMPORAL_GAP_EVICTION_SUMMARIES: usize = 256;
+pub const GLOBAL_GAP_EVICTION_SCOPE_KEY: &str = "global\u{0}coverage-accounting-incomplete";
+pub const GLOBAL_GAP_EVICTION_DEVICE: &str = "multiple_or_unknown_devices";
+pub const GLOBAL_GAP_EVICTION_PROFILE: &str = "multiple_or_unknown_profiles";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TemporalIgpRetentionConfig {
@@ -129,6 +134,8 @@ pub struct TemporalIgpRetentionIndex {
     pub coverage_gap_evictions: Vec<TemporalIgpGapEvictionSummary>,
     pub retained_bytes: usize,
     pub evicted_snapshot_count: usize,
+    #[serde(default)]
+    pub disabled_snapshot_tombstones: usize,
     pub last_updated_at_ns: i64,
 }
 
@@ -141,6 +148,7 @@ impl Default for TemporalIgpRetentionIndex {
             coverage_gap_evictions: Vec::new(),
             retained_bytes: 0,
             evicted_snapshot_count: 0,
+            disabled_snapshot_tombstones: 0,
             last_updated_at_ns: 0,
         }
     }
@@ -203,6 +211,33 @@ fn validate_index(index: &TemporalIgpRetentionIndex) -> Result<()> {
             bail!("malformed temporal IGP snapshot descriptor accounting")
         }
         accounted_bytes = accounted_bytes.saturating_add(snapshot.snapshot_bytes);
+    }
+    if index.coverage_gap_evictions.len() > MAX_TEMPORAL_GAP_EVICTION_SUMMARIES {
+        bail!("temporal IGP gap eviction summary bound exceeded")
+    }
+    for gap in &index.coverage_gaps {
+        if gap.scope_key.is_empty()
+            || gap.canonical_device_id.is_empty()
+            || gap.acquisition_profile.is_empty()
+            || gap.started_at_ns <= 0
+            || gap.evidence_ref.is_empty()
+        {
+            bail!("malformed temporal IGP coverage gap accounting")
+        }
+    }
+    for summary in &index.coverage_gap_evictions {
+        if summary.scope_key.is_empty()
+            || summary.canonical_device_id.is_empty()
+            || summary.acquisition_profile.is_empty()
+            || summary.evicted_count == 0
+            || summary.oldest_evicted_started_at_ns <= 0
+            || summary.newest_evicted_started_at_ns < summary.oldest_evicted_started_at_ns
+        {
+            bail!("malformed temporal IGP gap eviction summary accounting")
+        }
+    }
+    if index.disabled_snapshot_tombstones > MAX_DISABLED_SNAPSHOT_TOMBSTONES {
+        bail!("temporal IGP disabled snapshot tombstone bound exceeded")
     }
     if accounted_bytes != index.retained_bytes {
         bail!("temporal IGP retention index byte accounting mismatch")
@@ -295,9 +330,51 @@ fn account_evicted_gaps(
     index
         .coverage_gap_evictions
         .sort_by_key(|summary| summary.scope_key.clone());
-    if index.coverage_gap_evictions.len() > 256 {
-        let excess = index.coverage_gap_evictions.len() - 256;
-        index.coverage_gap_evictions.drain(0..excess);
+    if index.coverage_gap_evictions.len() > MAX_TEMPORAL_GAP_EVICTION_SUMMARIES {
+        // Scope-specific accounting is preferred, but the summary surface itself
+        // is bounded. When distinct scopes exceed capacity, conservatively fold
+        // the overflow into one global interval. This preserves the fact that
+        // detailed accounting was lost; it must never be interpreted as complete
+        // coverage for any scope.
+        let mut existing_global = None;
+        let mut scoped = Vec::new();
+        for summary in index.coverage_gap_evictions.drain(..) {
+            if summary.scope_key == GLOBAL_GAP_EVICTION_SCOPE_KEY {
+                existing_global = Some(summary);
+            } else {
+                scoped.push(summary);
+            }
+        }
+        let keep_scoped_len = MAX_TEMPORAL_GAP_EVICTION_SUMMARIES - 1;
+        let dropped = if scoped.len() > keep_scoped_len {
+            scoped.split_off(keep_scoped_len)
+        } else {
+            Vec::new()
+        };
+        let mut global = existing_global.unwrap_or(TemporalIgpGapEvictionSummary {
+            scope_key: GLOBAL_GAP_EVICTION_SCOPE_KEY.into(),
+            canonical_device_id: GLOBAL_GAP_EVICTION_DEVICE.into(),
+            acquisition_profile: GLOBAL_GAP_EVICTION_PROFILE.into(),
+            evicted_count: 0,
+            oldest_evicted_started_at_ns: i64::MAX,
+            newest_evicted_started_at_ns: 0,
+        });
+        for summary in dropped {
+            global.evicted_count = global.evicted_count.saturating_add(summary.evicted_count);
+            global.oldest_evicted_started_at_ns = global
+                .oldest_evicted_started_at_ns
+                .min(summary.oldest_evicted_started_at_ns);
+            global.newest_evicted_started_at_ns = global
+                .newest_evicted_started_at_ns
+                .max(summary.newest_evicted_started_at_ns);
+        }
+        if global.evicted_count == 0 {
+            global.evicted_count = 1;
+            global.oldest_evicted_started_at_ns = 1;
+            global.newest_evicted_started_at_ns = 1;
+        }
+        scoped.insert(0, global);
+        index.coverage_gap_evictions = scoped;
     }
 }
 
@@ -378,6 +455,7 @@ fn enforce_bounds(
         let removed = index.snapshots.remove(position);
         index.retained_bytes = index.retained_bytes.saturating_sub(removed.snapshot_bytes);
         index.evicted_snapshot_count = index.evicted_snapshot_count.saturating_add(1);
+        index.disabled_snapshot_tombstones = index.disabled_snapshot_tombstones.saturating_add(1);
         evicted.push(removed.snapshot_id);
     }
     index.coverage_gaps.sort_by_key(|gap| {
@@ -455,7 +533,12 @@ pub async fn retain_temporal_observation(
             ],
             move |existing| {
                 let mut index = load_index(existing.get(TEMPORAL_IGP_INDEX_ID).and_then(|x| x.as_ref()))?;
-                if let Some(Some(prior_snapshot_item)) = existing.get(&snapshot_store_id) {
+                if index.disabled_snapshot_tombstones >= MAX_DISABLED_SNAPSHOT_TOMBSTONES {
+                    bail!("temporal IGP disabled snapshot reclamation ceiling reached; new capture retention is explicitly coverage loss")
+                }
+                let reactivating_tombstone = if let Some(Some(prior_snapshot_item)) =
+                    existing.get(&snapshot_store_id)
+                {
                     if prior_snapshot_item.config_class != TEMPORAL_IGP_SNAPSHOT_CLASS {
                         bail!("temporal IGP snapshot storage-class collision")
                     }
@@ -470,7 +553,10 @@ pub async fn retain_temporal_observation(
                         }
                         bail!("conflicting temporal IGP capture identity rejected")
                     }
-                }
+                    true
+                } else {
+                    false
+                };
                 if let Some(prior) = index
                     .snapshots
                     .iter()
@@ -490,6 +576,10 @@ pub async fn retain_temporal_observation(
                         && snapshot.content_sha256 != descriptor.content_sha256
                 }) {
                     bail!("conflicting temporal IGP capture identity rejected")
+                }
+                if reactivating_tombstone {
+                    index.disabled_snapshot_tombstones =
+                        index.disabled_snapshot_tombstones.saturating_sub(1);
                 }
                 index.snapshots.push(descriptor.clone());
                 index.retained_bytes = index.retained_bytes.saturating_add(descriptor.snapshot_bytes);
@@ -716,6 +806,32 @@ pub struct TemporalRetentionMaintenanceStats {
     pub reclaimed_snapshot_records: usize,
 }
 
+async fn account_snapshot_tombstone_reclaimed(store: &GraphStore) -> Result<()> {
+    store
+        .compare_write_config_items(vec![TEMPORAL_IGP_INDEX_ID.to_string()], |existing| {
+            let mut index =
+                load_index(existing.get(TEMPORAL_IGP_INDEX_ID).and_then(|x| x.as_ref()))?;
+            index.disabled_snapshot_tombstones =
+                index.disabled_snapshot_tombstones.saturating_sub(1);
+            index.last_updated_at_ns = crate::graph::common::now_ns();
+            validate_index(&index)?;
+            Ok((
+                vec![ConfigItemRecord {
+                    id: TEMPORAL_IGP_INDEX_ID.into(),
+                    config_class: TEMPORAL_IGP_INDEX_CLASS.into(),
+                    vendor: "frr".into(),
+                    name: "global".into(),
+                    version: "1".into(),
+                    content_json: serde_json::to_string(&index)?,
+                    enabled: true,
+                    created_by: "oi5-temporal-retention".into(),
+                }],
+                (),
+            ))
+        })
+        .await
+}
+
 /// Periodic retention maintenance independent of new capture arrivals. The
 /// index remains the durable eviction/coverage accounting surface; disabled
 /// snapshot payload rows are reclaimed opportunistically in bounded batches.
@@ -784,10 +900,30 @@ pub async fn maintain_temporal_retention(
         .list_disabled_config_items_bounded(TEMPORAL_IGP_SNAPSHOT_CLASS, 64)
         .await?;
     for item in disabled {
+        let snapshot_id = item
+            .id
+            .strip_prefix("oi5-temporal-igp-snapshot-")
+            .unwrap_or(item.id.as_str())
+            .to_string();
         if store
-            .delete_config_item_if_exact_class(&item.id, TEMPORAL_IGP_SNAPSHOT_CLASS)
+            .delete_config_item_if_contract(ConfigItemDeleteContract {
+                id: item.id.clone(),
+                config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                expected_version: item.version.clone(),
+                expected_content_json: item.content_json.clone(),
+                require_disabled: true,
+                active_reference: Some((
+                    TEMPORAL_IGP_INDEX_ID.into(),
+                    TEMPORAL_IGP_INDEX_CLASS.into(),
+                    format!("\"{}\"", snapshot_id),
+                )),
+            })
             .await?
         {
+            // Delete first, then conservatively decrement the serialized
+            // tombstone account. A crash between the two overcounts tombstones
+            // and can only fail closed by throttling future retention admission.
+            account_snapshot_tombstone_reclaimed(store).await?;
             stats.reclaimed_snapshot_records = stats.reclaimed_snapshot_records.saturating_add(1);
         }
     }
@@ -1119,5 +1255,187 @@ mod tests {
         assert_eq!(summary.oldest_evicted_started_at_ns, 10);
         assert_eq!(summary.newest_evicted_started_at_ns, 12);
         assert!(validate_index(&index).is_ok());
+    }
+
+    #[test]
+    fn coverage_summary_exhaustion_preserves_global_uncertainty_accounting() {
+        let mut index = TemporalIgpRetentionIndex::default();
+        // Overflow the distinct-scope summary capacity itself. Detailed scope
+        // accounting cannot all remain, but the global interval must preserve
+        // the fact that historical coverage accounting is incomplete.
+        for scope in 0..(MAX_TEMPORAL_GAP_EVICTION_SUMMARIES + 5) {
+            let scope_key = format!("scope-{scope}");
+            account_evicted_gaps(
+                &mut index,
+                vec![TemporalIgpCoverageGap {
+                    scope_key,
+                    canonical_device_id: format!("dev-{scope}"),
+                    acquisition_profile: "profile".into(),
+                    started_at_ns: 100 + scope as i64,
+                    gap_kind: "test_gap".into(),
+                    detail: String::new(),
+                    evidence_ref: format!("gap-{scope}"),
+                }],
+            );
+        }
+        assert_eq!(
+            index.coverage_gap_evictions.len(),
+            MAX_TEMPORAL_GAP_EVICTION_SUMMARIES
+        );
+        let global = index
+            .coverage_gap_evictions
+            .iter()
+            .find(|summary| summary.scope_key == GLOBAL_GAP_EVICTION_SCOPE_KEY)
+            .expect("global fallback summary");
+        assert!(global.evicted_count >= 5);
+        assert!(global.oldest_evicted_started_at_ns > 0);
+        assert!(global.newest_evicted_started_at_ns >= global.oldest_evicted_started_at_ns);
+        assert!(validate_index(&index).is_ok());
+    }
+
+    #[tokio::test]
+    async fn conditional_reclamation_survives_reactivation_and_index_reference_race() {
+        let path = format!("/tmp/oi5-conditional-reclaim-{}.db", uuid::Uuid::new_v4());
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let snapshot_id = "snap-race";
+        let item_id = snapshot_item_id(snapshot_id);
+        let mut index = TemporalIgpRetentionIndex::default();
+        index
+            .snapshots
+            .push(descriptor(snapshot_id, "dev", 10, 20, 1));
+        index.retained_bytes = 1;
+        store
+            .upsert_config_item(ConfigItemRecord {
+                id: TEMPORAL_IGP_INDEX_ID.into(),
+                config_class: TEMPORAL_IGP_INDEX_CLASS.into(),
+                vendor: "frr".into(),
+                name: "global".into(),
+                version: "1".into(),
+                content_json: serde_json::to_string(&index).unwrap(),
+                enabled: true,
+                created_by: "test".into(),
+            })
+            .await
+            .unwrap();
+        let disabled_content = String::new();
+        store
+            .upsert_config_item(ConfigItemRecord {
+                id: item_id.clone(),
+                config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                vendor: "frr".into(),
+                name: "evicted".into(),
+                version: "1".into(),
+                content_json: disabled_content.clone(),
+                enabled: false,
+                created_by: "test".into(),
+            })
+            .await
+            .unwrap();
+
+        // Enumeration sees a disabled tombstone. Before deletion, replay /
+        // retention reactivates the same record with live payload content.
+        let enumerated = store
+            .list_disabled_config_items_bounded(TEMPORAL_IGP_SNAPSHOT_CLASS, 8)
+            .await
+            .unwrap()
+            .pop()
+            .expect("disabled candidate");
+        store
+            .upsert_config_item(ConfigItemRecord {
+                id: item_id.clone(),
+                config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                vendor: "frr".into(),
+                name: "dev".into(),
+                version: "1".into(),
+                content_json: r#"{"live":true}"#.into(),
+                enabled: true,
+                created_by: "test".into(),
+            })
+            .await
+            .unwrap();
+        let deleted = store
+            .delete_config_item_if_contract(crate::graph::ConfigItemDeleteContract {
+                id: enumerated.id.clone(),
+                config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                expected_version: enumerated.version.clone(),
+                expected_content_json: enumerated.content_json.clone(),
+                require_disabled: true,
+                active_reference: Some((
+                    TEMPORAL_IGP_INDEX_ID.into(),
+                    TEMPORAL_IGP_INDEX_CLASS.into(),
+                    format!("\"{}\"", snapshot_id),
+                )),
+            })
+            .await
+            .unwrap();
+        assert!(
+            !deleted,
+            "reactivated/indexed payload must not be reclaimed"
+        );
+        let surviving = store.get_config_item(&item_id).await.unwrap().unwrap();
+        assert!(surviving.enabled);
+        assert_eq!(surviving.content_json, r#"{"live":true}"#);
+        let surviving_index = read_retention_index(&store).await.unwrap();
+        assert!(
+            surviving_index
+                .snapshots
+                .iter()
+                .any(|snapshot| snapshot.snapshot_id == snapshot_id)
+        );
+
+        // A stale disabled tombstone that is genuinely unreferenced may still be
+        // reclaimed using its exact enumerated revision/content contract.
+        store
+            .upsert_config_item(ConfigItemRecord {
+                id: item_id.clone(),
+                config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                vendor: "frr".into(),
+                name: "evicted".into(),
+                version: "1".into(),
+                content_json: disabled_content.clone(),
+                enabled: false,
+                created_by: "test".into(),
+            })
+            .await
+            .unwrap();
+        let mut unreferenced = TemporalIgpRetentionIndex::default();
+        unreferenced.retained_bytes = 0;
+        store
+            .upsert_config_item(ConfigItemRecord {
+                id: TEMPORAL_IGP_INDEX_ID.into(),
+                config_class: TEMPORAL_IGP_INDEX_CLASS.into(),
+                vendor: "frr".into(),
+                name: "global".into(),
+                version: "1".into(),
+                content_json: serde_json::to_string(&unreferenced).unwrap(),
+                enabled: true,
+                created_by: "test".into(),
+            })
+            .await
+            .unwrap();
+        let enumerated = store
+            .list_disabled_config_items_bounded(TEMPORAL_IGP_SNAPSHOT_CLASS, 8)
+            .await
+            .unwrap()
+            .pop()
+            .expect("disabled candidate");
+        let deleted = store
+            .delete_config_item_if_contract(crate::graph::ConfigItemDeleteContract {
+                id: enumerated.id.clone(),
+                config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                expected_version: enumerated.version.clone(),
+                expected_content_json: enumerated.content_json.clone(),
+                require_disabled: true,
+                active_reference: Some((
+                    TEMPORAL_IGP_INDEX_ID.into(),
+                    TEMPORAL_IGP_INDEX_CLASS.into(),
+                    format!("\"{}\"", snapshot_id),
+                )),
+            })
+            .await
+            .unwrap();
+        assert!(deleted);
+        assert!(store.get_config_item(&item_id).await.unwrap().is_none());
+        let _ = std::fs::remove_file(path);
     }
 }

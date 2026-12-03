@@ -2488,6 +2488,18 @@ pub fn reconcile_temporal_topology(
 
     let bmp_control_qualification = bmp_qualification(&input.bmp_control);
     let mut missing = temporal_missing;
+    if input.before.acquisition_authority == "admitted_live_acquisition"
+        || input.after.acquisition_authority == "admitted_live_acquisition"
+    {
+        // OI-5 retained captures do not yet carry a durable authority-generation
+        // key or collector-binding epoch. Equality of the coarse provenance
+        // classification string is therefore not evidence that before/after
+        // captures and the operational episode belong to one authority
+        // generation. Retain the analytical comparison — including positive
+        // capture/receipt temporal ordering — but do not positively qualify
+        // cross-protocol causality from unproven authority.
+        missing.push("cross_protocol_historical_authority_generation_unproven".into());
+    }
     if dependency.qualification != "dependency_positively_established" {
         missing.push("exact_interface_to_adjacency_dependency".into());
     }
@@ -3845,9 +3857,21 @@ mod tests {
             linked.topology_dependency_mapping.qualification,
             "positively_mapped_edge_metric_changed"
         );
+        // Live-acquisition captures do not carry durable authority-generation
+        // evidence in this milestone, so cross-protocol causality is explicitly
+        // authority-unproven even when the analytical dependency evidence is
+        // complete. The analytical observations are retained rather than
+        // fabricated into positive causal qualification.
         assert_eq!(
             linked.causal_qualification,
-            "temporally_compatible_dependency_evidence_not_root_cause"
+            "no_temporal_causal_qualification_prerequisites_incomplete"
+        );
+        assert!(
+            linked
+                .missing_prerequisites
+                .contains(&"cross_protocol_historical_authority_generation_unproven".into()),
+            "missing: {:?}",
+            linked.missing_prerequisites
         );
 
         let unrelated_after = operationally_qualified_fixture(population(
@@ -3870,7 +3894,14 @@ mod tests {
         );
         assert_eq!(
             unrelated.causal_qualification,
-            "temporally_compatible_no_positively_linked_consequence_not_root_cause"
+            "no_temporal_causal_qualification_prerequisites_incomplete"
+        );
+        assert!(
+            unrelated
+                .missing_prerequisites
+                .contains(&"cross_protocol_historical_authority_generation_unproven".into()),
+            "missing: {:?}",
+            unrelated.missing_prerequisites
         );
     }
 }

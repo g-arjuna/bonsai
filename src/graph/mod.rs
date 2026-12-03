@@ -269,6 +269,20 @@ pub struct ConfigItemRecord {
     pub created_by: String,
 }
 
+/// Exact precondition contract for reclaiming an internal ConfigItem.
+/// All fields are validated in the same serialized store transaction as the
+/// deletion. `active_reference` names a durable index row plus a token that
+/// must remain absent from that row before reclamation is permitted.
+#[derive(Debug, Clone)]
+pub struct ConfigItemDeleteContract {
+    pub id: String,
+    pub config_class: String,
+    pub expected_version: String,
+    pub expected_content_json: String,
+    pub require_disabled: bool,
+    pub active_reference: Option<(String, String, String)>,
+}
+
 /// BN-022: ConfigItem classes that store credential or auth-internal material.
 /// These must never be exposed through lower-privilege read surfaces
 /// (`/api/config-items`, ad-hoc graph queries) or written by non-admin
@@ -5187,40 +5201,98 @@ impl GraphStore {
         .context("list_disabled_config_items_bounded task")?
     }
 
-    /// Delete one internal ConfigItem only when its persisted class exactly
-    /// matches the caller's expected class. This narrow primitive exists for
-    /// bounded reclaimers; it is not a general configuration deletion API.
-    pub async fn delete_config_item_if_exact_class(
+    /// Delete one internal ConfigItem only when every caller-supplied
+    /// precondition still holds inside the same serialized transaction as the
+    /// delete. This narrow primitive exists for bounded reclaimers; it is not
+    /// a general configuration deletion API. A mismatch is a negative result,
+    /// not an error, because reclamation races are expected ownership events.
+    pub async fn delete_config_item_if_contract(
         &self,
-        id: &str,
-        config_class: &str,
+        contract: ConfigItemDeleteContract,
     ) -> Result<bool> {
         let db = Arc::clone(&self.db);
         let write_lock = Arc::clone(&self.write_lock);
-        let id = id.to_string();
-        let config_class = config_class.to_string();
         tokio::task::spawn_blocking(move || {
             let _guard = write_lock.lock().expect("write lock poisoned");
-            let conn = Connection::new(&db).context("config exact-class delete connection")?;
-            let mut lookup = conn.prepare(
-                "MATCH (c:ConfigItem {id: $id}) WHERE c.config_class = $cls RETURN c.id",
-            )?;
-            let params = vec![
-                ("id", Value::String(id.clone())),
-                ("cls", Value::String(config_class)),
-            ];
-            let exists = conn.execute(&mut lookup, params.clone())?.next().is_some();
-            if !exists {
-                return Ok(false);
+            let conn = Connection::new(&db).context("config conditional delete connection")?;
+            conn.query("BEGIN TRANSACTION")
+                .context("begin config conditional delete transaction")?;
+            let outcome = (|| -> Result<bool> {
+                let mut lookup = conn.prepare(
+                    "MATCH (c:ConfigItem {id: $id})                      RETURN c.config_class, c.version, c.content_json, c.enabled",
+                )?;
+                let row = conn
+                    .execute(
+                        &mut lookup,
+                        vec![("id", Value::String(contract.id.clone()))],
+                    )?
+                    .next();
+                let Some(row) = row else {
+                    conn.query("ROLLBACK")?;
+                    return Ok(false);
+                };
+                let enabled = match &row[3] {
+                    lbug::Value::Bool(value) => *value,
+                    _ => true,
+                };
+                let exact = read_str(&row[0]) == contract.config_class
+                    && read_str(&row[1]) == contract.expected_version
+                    && read_str(&row[2]) == contract.expected_content_json
+                    && (!contract.require_disabled || !enabled);
+                if !exact {
+                    conn.query("ROLLBACK")?;
+                    return Ok(false);
+                }
+                if let Some((index_id, index_class, forbidden_token)) =
+                    contract.active_reference.as_ref()
+                {
+                    let mut index_lookup = conn.prepare(
+                        "MATCH (c:ConfigItem {id: $id})                          RETURN c.config_class, c.content_json, c.enabled",
+                    )?;
+                    let index_row = conn
+                        .execute(&mut index_lookup, vec![("id", Value::String(index_id.clone()))])?
+                        .next();
+                    let Some(index_row) = index_row else {
+                        // A missing index cannot prove that the payload is unreferenced.
+                        conn.query("ROLLBACK")?;
+                        return Ok(false);
+                    };
+                    let index_enabled = match &index_row[2] {
+                        lbug::Value::Bool(value) => *value,
+                        _ => true,
+                    };
+                    let index_content = read_str(&index_row[1]);
+                    let unreferenced = read_str(&index_row[0]) == *index_class
+                        && index_enabled
+                        && !index_content.contains(forbidden_token);
+                    if !unreferenced {
+                        conn.query("ROLLBACK")?;
+                        return Ok(false);
+                    }
+                }
+                let mut delete = conn.prepare(
+                    "MATCH (c:ConfigItem {id: $id}) WHERE c.config_class = $cls DETACH DELETE c",
+                )?;
+                conn.execute(
+                    &mut delete,
+                    vec![
+                        ("id", Value::String(contract.id.clone())),
+                        ("cls", Value::String(contract.config_class.clone())),
+                    ],
+                )?;
+                conn.query("COMMIT")?;
+                Ok(true)
+            })();
+            match outcome {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    let _ = conn.query("ROLLBACK");
+                    Err(error)
+                }
             }
-            let mut delete = conn.prepare(
-                "MATCH (c:ConfigItem {id: $id}) WHERE c.config_class = $cls DETACH DELETE c",
-            )?;
-            conn.execute(&mut delete, params)?;
-            Ok(true)
         })
         .await
-        .context("delete_config_item_if_exact_class task")?
+        .context("delete_config_item_if_contract task")?
     }
 
     /// Bounded scan of enabled items in one class with a exact substring
@@ -5266,6 +5338,141 @@ impl GraphStore {
         })
         .await
         .context("list_enabled_config_items_containing_bounded task")?
+    }
+
+    /// Delete one detection only when its stable identity, rule and exact
+    /// serialized features still match inside the store write transaction.
+    /// This narrow primitive supports lifecycle reclamation of immutable
+    /// analytical results without risking deletion of a rewritten/updated row.
+    pub async fn delete_detection_if_exact_content(
+        &self,
+        detection_id: &str,
+        rule_id: &str,
+        expected_features_json: &str,
+    ) -> Result<bool> {
+        let db = Arc::clone(&self.db);
+        let write_lock = Arc::clone(&self.write_lock);
+        let detection_id = detection_id.to_string();
+        let rule_id = rule_id.to_string();
+        let expected_features_json = expected_features_json.to_string();
+        tokio::task::spawn_blocking(move || {
+            let _guard = write_lock.lock().expect("write lock poisoned");
+            let conn = Connection::new(&db).context("detection conditional delete connection")?;
+            conn.query("BEGIN TRANSACTION")
+                .context("begin detection conditional delete transaction")?;
+            let outcome = (|| -> Result<bool> {
+                let mut lookup = conn.prepare(
+                    "MATCH (e:DetectionEvent {id: $id}) RETURN e.rule_id, e.features_json",
+                )?;
+                let row = conn
+                    .execute(
+                        &mut lookup,
+                        vec![("id", Value::String(detection_id.clone()))],
+                    )?
+                    .next();
+                let Some(row) = row else {
+                    conn.query("ROLLBACK")?;
+                    return Ok(false);
+                };
+                if read_str(&row[0]) != rule_id || read_str(&row[1]) != expected_features_json {
+                    conn.query("ROLLBACK")?;
+                    return Ok(false);
+                }
+                let mut delete = conn.prepare(
+                    "MATCH (e:DetectionEvent {id: $id}) WHERE e.rule_id = $rule DETACH DELETE e",
+                )?;
+                conn.execute(
+                    &mut delete,
+                    vec![
+                        ("id", Value::String(detection_id)),
+                        ("rule", Value::String(rule_id)),
+                    ],
+                )?;
+                conn.query("COMMIT")?;
+                Ok(true)
+            })();
+            match outcome {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    let _ = conn.query("ROLLBACK");
+                    Err(error)
+                }
+            }
+        })
+        .await
+        .context("delete_detection_if_exact_content task")?
+    }
+
+    /// Bounded deterministic page of enabled ConfigItems in one class ordered
+    /// by `name`. Passing the last returned name as `after_name` rotates the
+    /// scan without repeatedly rereading the lexicographically first window.
+    pub async fn list_enabled_config_items_after_name_bounded(
+        &self,
+        config_class: &str,
+        after_name: &str,
+        limit: u32,
+    ) -> Result<Vec<ConfigItemRecord>> {
+        let db = Arc::clone(&self.db);
+        let config_class = config_class.to_string();
+        let after_name = after_name.to_string();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::new(&db).context("paged enabled config items connection")?;
+            let cypher = if after_name.is_empty() {
+                format!(
+                    "MATCH (c:ConfigItem) WHERE c.config_class = $cls AND c.enabled = true                      RETURN c.id, c.config_class, c.vendor, c.name, c.version, c.content_json, c.enabled, c.created_by                      ORDER BY c.name LIMIT {limit}"
+                )
+            } else {
+                format!(
+                    "MATCH (c:ConfigItem) WHERE c.config_class = $cls AND c.enabled = true AND c.name > $after                      RETURN c.id, c.config_class, c.vendor, c.name, c.version, c.content_json, c.enabled, c.created_by                      ORDER BY c.name LIMIT {limit}"
+                )
+            };
+            let mut stmt = conn.prepare(&cypher)?;
+            let mut params = vec![("cls", Value::String(config_class))];
+            if !after_name.is_empty() {
+                params.push(("after", Value::String(after_name)));
+            }
+            let rows = conn.execute(&mut stmt, params)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(ConfigItemRecord {
+                    id: read_str(&row[0]),
+                    config_class: read_str(&row[1]),
+                    vendor: read_str(&row[2]),
+                    name: read_str(&row[3]),
+                    version: read_str(&row[4]),
+                    content_json: read_str(&row[5]),
+                    enabled: true,
+                    created_by: read_str(&row[7]),
+                });
+            }
+            Ok(out)
+        })
+        .await
+        .context("list_enabled_config_items_after_name_bounded task")?
+    }
+
+    /// Exact count of all rows in a small internal ConfigItem class. This is
+    /// used only for admission ceilings on bounded control-plane state.
+    pub async fn count_config_items(&self, config_class: &str) -> Result<u64> {
+        let db = Arc::clone(&self.db);
+        let config_class = config_class.to_string();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::new(&db).context("config item count connection")?;
+            let mut stmt =
+                conn.prepare("MATCH (c:ConfigItem) WHERE c.config_class = $cls RETURN count(c)")?;
+            let row = conn
+                .execute(&mut stmt, vec![("cls", Value::String(config_class))])?
+                .next()
+                .context("config item count returned no row")?;
+            let count = match &row[0] {
+                lbug::Value::Int64(v) => *v as u64,
+                lbug::Value::UInt64(v) => *v,
+                other => anyhow::bail!("unexpected config item count type: {other:?}"),
+            };
+            Ok(count)
+        })
+        .await
+        .context("count_config_items task")?
     }
 
     /// Point lookup for one ConfigItem by primary id. Use this instead of

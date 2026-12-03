@@ -82,7 +82,7 @@ async fn http_harness() -> (
 /// Establish the positive operational-scope -> inventory ownership mapping:
 /// an active collector binding for the canonical inventory identity in the
 /// episode's operational scope, matching the target's collector identity.
-fn authorize_scope(sqlite: &SqliteStore, scope: &str, collector: &str, device: &str) {
+fn authorize_scope(sqlite: &SqliteStore, scope: &str, collector: &str, device: &str) -> String {
     sqlite
         .upsert_canonical_device(
             &CanonicalDevice {
@@ -98,10 +98,11 @@ fn authorize_scope(sqlite: &SqliteStore, scope: &str, collector: &str, device: &
             "oi5-test",
         )
         .expect("upsert canonical device");
+    let binding_id = SqliteStore::new_binding_id();
     sqlite
         .upsert_exporter_binding(
             &TrustedBinding {
-                binding_id: SqliteStore::new_binding_id(),
+                binding_id: binding_id.clone(),
                 scope: scope.into(),
                 protocol: "collector".into(),
                 exporter_id: collector.into(),
@@ -121,6 +122,7 @@ fn authorize_scope(sqlite: &SqliteStore, scope: &str, collector: &str, device: &
             "oi5-test",
         )
         .expect("upsert exporter binding");
+    binding_id
 }
 
 fn result_json(subject: &str, device: &str, episode: &str, reconciliation: &str) -> String {
@@ -442,4 +444,155 @@ async fn unregistered_device_and_missing_authority_fail_closed() {
     )
     .await;
     assert_eq!(status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restricted_speaker_tenant_and_vrf_keys_are_scope_enforced() {
+    let (_dir, store, registry, router) = http_harness().await;
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        "ep-scoped",
+        "recon-scoped",
+        1000,
+    )
+    .await;
+
+    let (_, wrong_speaker_key) = store
+        .auth_store
+        .create_api_key(
+            "oi5-wrong-speaker",
+            "routing:read:speaker=inventory:lab:device:other",
+            0,
+        )
+        .unwrap();
+    let (status, _body) = get_json(
+        &router,
+        &wrong_speaker_key,
+        "/api/devices/192.0.2.11/oi5-reconciliation",
+    )
+    .await;
+    assert_eq!(status, 403, "wrong speaker scope must fail closed");
+
+    let (_, speaker_key) = store
+        .auth_store
+        .create_api_key(
+            "oi5-speaker",
+            &format!("routing:read:speaker={DEVICE_IDENTITY}"),
+            0,
+        )
+        .unwrap();
+    let (status, body) = get_json(
+        &router,
+        &speaker_key,
+        "/api/devices/192.0.2.11/oi5-reconciliation",
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "correct canonical speaker must be accepted: {body}"
+    );
+    assert_eq!(body["results"].as_array().unwrap().len(), 1);
+
+    // Tenant/VRF ownership is audit-only in the established BN-005 control
+    // plane. These keys must not become implicit unrestricted operational
+    // authority: combine them with the canonical speaker constraint and verify
+    // the response/header contract rather than treating them as global keys.
+    for (alias, suffix) in [
+        ("oi5-tenant", "tenant_id=acme"),
+        ("oi5-vrf", "vrf_rd=65000:100"),
+    ] {
+        let (_, key) = store
+            .auth_store
+            .create_api_key(
+                alias,
+                &format!("routing:read:speaker={DEVICE_IDENTITY},{suffix}"),
+                0,
+            )
+            .unwrap();
+        let request = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/devices/192.0.2.11/oi5-reconciliation")
+            .header("authorization", format!("Bearer {key}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(router.clone(), request)
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{alias}");
+        assert_eq!(
+            response.headers().get("x-bonsai-ownership-mode").unwrap(),
+            "audit-only",
+            "{alias} must retain explicit audit-only ownership semantics"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoked_binding_and_conflicting_operational_scope_do_not_authorize_evidence() {
+    let (_dir, store, registry, router) = http_harness().await;
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    let binding_id = authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        "ep-revoked",
+        "recon-revoked",
+        1000,
+    )
+    .await;
+    write_result_detection(
+        &store,
+        "other-scope",
+        DEVICE_IDENTITY,
+        "ep-other",
+        "recon-other",
+        1001,
+    )
+    .await;
+
+    // A binding for the same canonical device in another operational scope but
+    // a different collector does not authorize this target's collector or leak
+    // the foreign-scope episode into this device-scoped result set.
+    authorize_scope(&sqlite, "other-scope", "collector-b", DEVICE_IDENTITY);
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let (status, body) = get_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/oi5-reconciliation",
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    let ids: Vec<_> = body["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["reconciliation_id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(ids.contains(&"recon-revoked".to_string()));
+    assert!(
+        !ids.contains(&"recon-other".to_string()),
+        "conflicting operational scope must not be incorrectly qualified: {ids:?}"
+    );
+
+    sqlite
+        .revoke_exporter_binding(&binding_id, "oi5-test")
+        .expect("revoke binding");
+    let (status, body) = get_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/oi5-reconciliation",
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    assert!(
+        body["results"].as_array().unwrap().is_empty(),
+        "revoked binding must immediately remove query-time authorization: {body}"
+    );
 }

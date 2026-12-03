@@ -187,6 +187,7 @@ pub async fn query(
     // Include pending episodes that do not yet have a result so operators can
     // distinguish awaiting-after-capture/missing-history from absence of work.
     let mut pending = Vec::new();
+    let mut pending_scan_bounded = false;
     if params.reconciliation_id.is_none() {
         let pending_items = if let Some(episode_id) = params.episode_id.as_deref() {
             state
@@ -222,6 +223,7 @@ pub async fn query(
                     )
                 })?
         };
+        pending_scan_bounded = pending_items.len() >= 512;
         for item in pending_items {
             let Ok(state_row) = serde_json::from_str::<
                 crate::temporal_reconciliation_service::Oi5ReconciliationState,
@@ -245,7 +247,7 @@ pub async fn query(
             {
                 continue;
             }
-            pending.push(json!({
+            let value = json!({
                 "episode_id": state_row.episode_id,
                 "status": state_row.status,
                 "deadline_at_ns": state_row.deadline_at_ns,
@@ -253,7 +255,16 @@ pub async fn query(
                 "after_snapshot_id": state_row.after_snapshot_id,
                 "missing_prerequisites": state_row.missing_prerequisites,
                 "last_error": state_row.last_error,
-            }));
+            });
+            let value_bytes = serde_json::to_vec(&value)
+                .map(|v| v.len())
+                .unwrap_or(MAX_OI5_RESPONSE_BYTES);
+            if response_bytes.saturating_add(value_bytes) > MAX_OI5_RESPONSE_BYTES {
+                response_truncated = true;
+                break;
+            }
+            response_bytes = response_bytes.saturating_add(value_bytes);
+            pending.push(value);
             if pending.len() >= limit as usize {
                 break;
             }
@@ -262,9 +273,16 @@ pub async fn query(
     Ok(Json(json!({
         "device": canonical,
         "evidence_boundary": crate::temporal_topology_reconciliation::TEMPORAL_RECONCILIATION_EVIDENCE_BOUNDARY,
+        "revision_semantics": "finalized_snapshot_pair_results_immutable_pending_prerequisite_retries_bounded_terminal_evidence_revision_not_automatic",
         "results": results,
         "pending": pending,
         "response_truncated": response_truncated,
         "response_byte_ceiling": MAX_OI5_RESPONSE_BYTES,
+        "pending_scan_bounded": pending_scan_bounded,
+        "bounded_query_limitation": if pending_scan_bounded {
+            "pending-state scan reached its storage bound before every authorized-scope filter could be applied; this is not proof of a complete empty population"
+        } else {
+            ""
+        },
     })))
 }

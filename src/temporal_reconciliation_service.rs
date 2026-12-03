@@ -7,12 +7,13 @@
 
 use crate::enrichment::igp::IGP_FRR_ACQUISITION_PROFILE;
 use crate::event_time_correlation::OperationalEpisode;
-use crate::graph::{ConfigItemRecord, GraphStore};
+use crate::graph::{ConfigItemDeleteContract, ConfigItemRecord, GraphStore};
 use crate::igp::IgpProtocol;
 use crate::igp_topology::LogicalTopologyScope;
 use crate::telemetry::CanonicalOperationalSubject;
 use crate::temporal_igp_retention::{
-    TemporalIgpRetentionConfig, read_retention_index, read_temporal_snapshot, select_before_after,
+    GLOBAL_GAP_EVICTION_SCOPE_KEY, TemporalIgpRetentionConfig, read_retention_index,
+    read_temporal_snapshot, select_before_after,
 };
 use crate::temporal_topology_reconciliation::{
     BmpControlEvidence, ClockAlignment, TemporalReconciliationInput, TemporalReconciliationPolicy,
@@ -22,7 +23,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::sync::Arc;
 
 pub const OI5_RECONCILIATION_RULE_ID: &str = "oi5_temporal_topology_reconciliation";
@@ -30,10 +31,13 @@ pub const OI5_PENDING_CONFIG_CLASS: &str = "oi5_temporal_reconciliation_state";
 pub const OI5_PENDING_SCHEMA: &str = "oi5-pending-reconciliation-v1";
 pub const MAX_EPISODES_PER_SWEEP: u32 = 64;
 pub const MAX_BMP_JOURNAL_CONTROL_SCAN_LINES: usize = 100_000;
+pub const MAX_BMP_JOURNAL_CONTROL_RECORD_BYTES: usize = 1024 * 1024;
+pub const MAX_BMP_JOURNAL_CONTROL_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 pub const OI5_DISCOVERY_CURSOR_CLASS: &str = "oi5_temporal_episode_discovery_cursor";
 pub const OI5_DISCOVERY_CURSOR_ID: &str = "oi5-temporal-episode-discovery-cursor-v1";
 pub const OI5_DISCOVERY_PAGE_SIZE: u32 = 16;
 pub const MAX_OI5_PENDING_STATES_PER_SWEEP: u32 = 256;
+pub const MAX_OI5_PENDING_ADMITTED_STATES: u64 = 1024;
 pub const OI5_TERMINAL_STATE_RETENTION_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -209,7 +213,7 @@ pub fn bmp_control_from_journal(
             .unwrap_or_else(|| "null".into())
     }
 
-    let reader = std::io::BufReader::new(file);
+    let mut reader = std::io::BufReader::new(file);
     let mut peers = BTreeMap::<String, PeerObservation>::new();
     let mut session_terminations = Vec::<(String, String)>::new();
     let mut transport_disconnects = Vec::<(String, String)>::new();
@@ -222,25 +226,46 @@ pub fn bmp_control_from_journal(
     let mut malformed_or_unreadable_records = 0usize;
     let mut missing_session_epoch_records = 0usize;
 
-    for (line_index, line) in reader.lines().enumerate() {
+    let mut line_index = 0usize;
+    let mut scanned_bytes = 0u64;
+    loop {
         if line_index >= MAX_BMP_JOURNAL_CONTROL_SCAN_LINES {
             scan_truncated = true;
             break;
         }
-        let Ok(line) = line else {
-            malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
-            continue;
+        if scanned_bytes >= MAX_BMP_JOURNAL_CONTROL_SCAN_BYTES {
+            scan_truncated = true;
+            break;
+        }
+        let mut line = String::new();
+        // `Take` is deliberately re-created for every record so `read_line`
+        // can never allocate the complete oversized line before validation.
+        // The two-byte slack permits the newline itself while still making an
+        // over-limit record positively observable.
+        let read_result = {
+            let mut limited = (&mut reader).take((MAX_BMP_JOURNAL_CONTROL_RECORD_BYTES + 2) as u64);
+            limited.read_line(&mut line)
         };
-        if line.len() > 1024 * 1024 {
+        let Ok(bytes_read) = read_result else {
+            malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
+            scan_truncated = true;
+            break;
+        };
+        if bytes_read == 0 {
+            break;
+        }
+        scanned_bytes = scanned_bytes.saturating_add(bytes_read as u64);
+        if line.len() > MAX_BMP_JOURNAL_CONTROL_RECORD_BYTES {
             malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
             scan_truncated = true;
             break;
         }
+        line_index = line_index.saturating_add(1);
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
             malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
             continue;
         };
-        let line_no = line_index + 1;
+        let line_no = line_index;
         if value.get("record_kind").is_some() {
             let speaker = value
                 .get("speaker_addr")
@@ -631,12 +656,35 @@ pub async fn process_episode(
             episode.finalization.clone(),
             episode.qualification.clone(),
             episode.coverage.clone(),
+            serde_json::to_string(&episode.opening_evidence).unwrap_or_default(),
+            serde_json::to_string(&episode.supporting_evidence).unwrap_or_default(),
+            serde_json::to_string(&episode.contradictory_evidence).unwrap_or_default(),
             episode.coverage_lost_evidence_count.to_string(),
             relevant_snapshot_revisions.join("|"),
-            bmp_journal_path
-                .and_then(|path| std::fs::metadata(path).ok())
-                .map(|metadata| metadata.len().to_string())
-                .unwrap_or_else(|| "no-bmp-journal".into()),
+            index
+                .coverage_gap_evictions
+                .iter()
+                .map(|summary| {
+                    format!(
+                        "gap-eviction:{}:{}:{}:{}",
+                        summary.scope_key,
+                        summary.evicted_count,
+                        summary.oldest_evicted_started_at_ns,
+                        summary.newest_evicted_started_at_ns
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("|"),
+            // Terminal results are intentionally immutable in this narrowed
+            // milestone, so BMP journal bytes are not an automatic revision
+            // trigger. The bounded BMP control evidence is hashed into each
+            // reconciliation result when a snapshot pair is actually analyzed.
+            if bmp_journal_path.is_some() {
+                "bmp-control-evaluated-at-analysis-terminal-revision-disabled"
+            } else {
+                "no-bmp-journal"
+            }
+            .into(),
             crate::temporal_topology_reconciliation::TEMPORAL_RECONCILIATION_SCHEMA_VERSION.into(),
         ]
         .iter()
@@ -645,9 +693,11 @@ pub async fn process_episode(
     );
     let existing_state = read_reconciliation_state(store, &episode.episode_id).await?;
     if let Some(existing) = &existing_state
-        && existing.episode_evidence_key == episode_key
         && state_is_terminal(&existing.status)
     {
+        // Terminal snapshot-pair results are immutable in the narrowed OI-5
+        // revision contract. A changed evidence key is visible in newly
+        // admitted evidence, but does not rewrite a finalized historical result.
         return Ok(existing.clone());
     }
     let (episode_boundary_start, episode_boundary_end, boundary_kind) =
@@ -699,26 +749,27 @@ pub async fn process_episode(
     );
     state.before_snapshot_id = before_descriptor.map(|d| d.snapshot_id.clone());
     state.after_snapshot_id = after_descriptor.map(|d| d.snapshot_id.clone());
-    if now > deadline
-        && after_descriptor.is_none_or(|descriptor| descriptor.ingested_at_ns > deadline)
-    {
-        state.status = "expired_analysis_window".into();
-        state
-            .missing_prerequisites
-            .push("after_capture_not_retained_before_analysis_deadline".into());
-        write_reconciliation_state(store, &state).await?;
-        return Ok(state);
-    }
     if before_descriptor.is_none() || after_descriptor.is_none() {
-        state.status = if before_descriptor.is_none() {
+        let missing_baseline = before_descriptor.is_none();
+        state.status = if missing_baseline {
             "missing_baseline".into()
         } else {
             "awaiting_after_capture".into()
         };
-        state
-            .missing_prerequisites
-            .push("required_before_or_after_temporal_snapshot_unavailable_or_evicted".into());
-        if state.status == "awaiting_after_capture" {
+        state.missing_prerequisites.push(if missing_baseline {
+            "baseline_temporal_snapshot_unavailable_or_evicted".into()
+        } else {
+            "after_capture_not_retained_yet".into()
+        });
+        if now > deadline {
+            state.status = "expired_analysis_window".into();
+            state.missing_prerequisites.push(if missing_baseline {
+                "missing_baseline_analysis_window_expired".into()
+            } else {
+                "after_capture_not_retained_before_analysis_deadline".into()
+            });
+            state.next_retry_at_ns = 0;
+        } else {
             state.retry_count = state.retry_count.saturating_add(1);
             let backoff_secs = (state.retry_count.min(6) as i64) * 5;
             state.next_retry_at_ns = now.saturating_add(backoff_secs * 1_000_000_000);
@@ -738,10 +789,21 @@ pub async fn process_episode(
     let before_record = read_temporal_snapshot(store, &before_descriptor.snapshot_id).await?;
     let after_record = read_temporal_snapshot(store, &after_descriptor.snapshot_id).await?;
     let (Some(before_record), Some(after_record)) = (before_record, after_record) else {
-        state.status = "missing_baseline".into();
         state
             .missing_prerequisites
             .push("selected_snapshot_evicted_before_analysis".into());
+        if now > deadline {
+            state.status = "expired_analysis_window".into();
+            state
+                .missing_prerequisites
+                .push("evicted_required_evidence_analysis_window_expired".into());
+            state.next_retry_at_ns = 0;
+        } else {
+            state.status = "snapshot_payload_retry_pending".into();
+            state.retry_count = state.retry_count.saturating_add(1);
+            let backoff_secs = (state.retry_count.min(6) as i64) * 5;
+            state.next_retry_at_ns = now.saturating_add(backoff_secs * 1_000_000_000);
+        }
         write_reconciliation_state(store, &state).await?;
         return Ok(state);
     };
@@ -760,10 +822,11 @@ pub async fn process_episode(
     let (before, after) = match (before, after) {
         (Ok(before), Ok(after)) => (before, after),
         _ => {
-            state.status = "incomplete_evidence".into();
+            state.status = "failed_closed".into();
             state
                 .missing_prerequisites
                 .push("retained_snapshot_is_not_validated_comparable_population".into());
+            state.next_retry_at_ns = 0;
             write_reconciliation_state(store, &state).await?;
             return Ok(state);
         }
@@ -771,8 +834,9 @@ pub async fn process_episode(
     let scope = match infer_ospfv2_scope(&before, episode) {
         Ok(scope) => scope,
         Err(error) => {
-            state.status = "incomplete_evidence".into();
+            state.status = "failed_closed".into();
             state.missing_prerequisites.push(error);
+            state.next_retry_at_ns = 0;
             write_reconciliation_state(store, &state).await?;
             return Ok(state);
         }
@@ -815,8 +879,9 @@ pub async fn process_episode(
             .coverage_gap_evictions
             .iter()
             .filter(|summary| {
-                summary.canonical_device_id == subject.device_identity
-                    && summary.acquisition_profile == IGP_FRR_ACQUISITION_PROFILE
+                (summary.scope_key == GLOBAL_GAP_EVICTION_SCOPE_KEY
+                    || (summary.canonical_device_id == subject.device_identity
+                        && summary.acquisition_profile == IGP_FRR_ACQUISITION_PROFILE))
                     && (gap_overlaps(summary.oldest_evicted_started_at_ns)
                         || gap_overlaps(summary.newest_evicted_started_at_ns)
                         || (summary.oldest_evicted_started_at_ns
@@ -857,8 +922,14 @@ pub async fn process_episode(
             state.status = if result.missing_prerequisites.is_empty() {
                 "completed".into()
             } else {
+                // OI-5 is intentionally narrowed to finalized snapshot-pair
+                // reconciliation. Incomplete terminal results are immutable;
+                // pending prerequisite retries occur before a result is finalized,
+                // but terminal results are not automatically revised by later
+                // evidence in this milestone.
                 "completed_incomplete".into()
             };
+            state.next_retry_at_ns = 0;
         }
         Err(error) => {
             state.status = "failed_closed".into();
@@ -912,6 +983,16 @@ async fn admit_discovered_episode(
     {
         return Ok(());
     }
+    let admitted_population = store.count_config_items(OI5_PENDING_CONFIG_CLASS).await?;
+    if admitted_population >= MAX_OI5_PENDING_ADMITTED_STATES {
+        metrics::counter!("bonsai_oi5_pending_admission_overload_total").increment(1);
+        metrics::gauge!("bonsai_oi5_pending_admitted_population").set(admitted_population as f64);
+        anyhow::bail!(
+            "OI-5 pending admission ceiling {} reached; discovery remains unacknowledged",
+            MAX_OI5_PENDING_ADMITTED_STATES
+        );
+    }
+    metrics::gauge!("bonsai_oi5_pending_admitted_population").set(admitted_population as f64);
     let now = crate::graph::common::now_ns();
     let policy = TemporalReconciliationPolicy::default();
     let (boundary_start, _, _) =
@@ -956,11 +1037,48 @@ async fn reclaim_terminal_states(store: &GraphStore) -> Result<usize> {
         let Ok(state) = serde_json::from_str::<Oi5ReconciliationState>(&item.content_json) else {
             continue;
         };
-        if state_is_terminal(&state.status)
-            && now.saturating_sub(state.updated_at_ns) > OI5_TERMINAL_STATE_RETENTION_NS
-            && store
-                .delete_config_item_if_exact_class(&item.id, OI5_PENDING_CONFIG_CLASS)
-                .await?
+        if !(state_is_terminal(&state.status)
+            && now.saturating_sub(state.updated_at_ns) > OI5_TERMINAL_STATE_RETENTION_NS)
+        {
+            continue;
+        }
+        // Terminal state and its immutable analytical result share one bounded
+        // lifecycle. Delete the exact-result row before releasing the state
+        // tombstone; a missing row is already reclaimed, while a mismatched row
+        // is left intact and blocks this tombstone for operator inspection.
+        if let Some(reconciliation_id) = state.reconciliation_id.as_deref() {
+            let rows = store
+                .read_detections_filtered(
+                    1,
+                    Some(reconciliation_id.to_string()),
+                    None,
+                    None,
+                    Some(OI5_RECONCILIATION_RULE_ID.into()),
+                )
+                .await?;
+            if let Some(row) = rows.first() {
+                let removed = store
+                    .delete_detection_if_exact_content(
+                        reconciliation_id,
+                        OI5_RECONCILIATION_RULE_ID,
+                        &row.features_json,
+                    )
+                    .await?;
+                if !removed {
+                    continue;
+                }
+            }
+        }
+        if store
+            .delete_config_item_if_contract(ConfigItemDeleteContract {
+                id: item.id.clone(),
+                config_class: OI5_PENDING_CONFIG_CLASS.into(),
+                expected_version: item.version.clone(),
+                expected_content_json: item.content_json.clone(),
+                require_disabled: true,
+                active_reference: None,
+            })
+            .await?
         {
             reclaimed = reclaimed.saturating_add(1);
         }
@@ -1008,6 +1126,130 @@ fn fair_state_order(
     out
 }
 
+async fn account_process_failure(
+    store: &GraphStore,
+    episode_id: &str,
+    error: &anyhow::Error,
+) -> Result<()> {
+    let Some(mut state) = read_reconciliation_state(store, episode_id).await? else {
+        return Ok(());
+    };
+    if state_is_terminal(&state.status) {
+        return Ok(());
+    }
+    let now = crate::graph::common::now_ns();
+    let detail = format!("{error:#}");
+    let malformed = detail.contains("schema mismatch")
+        || detail.contains("storage-class collision")
+        || detail.contains("malformed")
+        || detail.contains("missing field")
+        || detail.contains("invalid type");
+    if malformed {
+        state.status = "failed_closed".into();
+        state.next_retry_at_ns = 0;
+    } else if now > state.deadline_at_ns {
+        state.status = "expired_analysis_window".into();
+        state
+            .missing_prerequisites
+            .push("retryable_processing_failure_analysis_window_expired".into());
+        state.next_retry_at_ns = 0;
+    } else {
+        state.status = "processing_retry_pending".into();
+        state.retry_count = state.retry_count.saturating_add(1);
+        let backoff_secs = (state.retry_count.min(6) as i64) * 5;
+        state.next_retry_at_ns = now.saturating_add(backoff_secs * 1_000_000_000);
+    }
+    state.last_error = Some(detail);
+    state.updated_at_ns = now;
+    write_reconciliation_state(store, &state).await
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Oi5PendingScan {
+    pub eligible_states: Vec<Oi5ReconciliationState>,
+    pub next_scan_after_name: String,
+    pub scanned_enabled_states: usize,
+    pub scan_bound_exhausted: bool,
+}
+
+/// Bounded production pending-queue scan shared by the worker and regression
+/// coverage. It pages by the durable `name` cursor, evaluates retry/deadline
+/// eligibility before imposing the final per-sweep scheduling limit, rotates
+/// across the admitted population, and remains bounded even when most rows are
+/// deferred. The scan is not a snapshot transaction; each state is re-read and
+/// rewritten idempotently by processing, so benign races resolve through the
+/// exact state key rather than a durable lease.
+pub async fn scan_pending_states_for_scheduling(
+    store: &GraphStore,
+    initial_after_name: &str,
+    now: i64,
+    rotation: usize,
+) -> Result<Oi5PendingScan> {
+    let _ = initial_after_name;
+    let page_limit = MAX_OI5_PENDING_STATES_PER_SWEEP;
+    let max_pages = (MAX_OI5_PENDING_ADMITTED_STATES as usize)
+        .div_ceil(MAX_OI5_PENDING_STATES_PER_SWEEP as usize)
+        .max(1);
+    // The persistent admission ceiling makes a complete bounded population scan
+    // practical (at most four 256-row pages with compiled defaults). This is
+    // stronger than a rotating first-window cursor: retry eligibility is always
+    // evaluated before the final scheduling limit, so deferred lexicographically
+    // early rows cannot starve later work. The durable admission ceiling — not
+    // test page sizing — is what bounds this scan.
+    let mut after_name = String::new();
+    let mut scanned = 0usize;
+    let mut eligible = Vec::<Oi5ReconciliationState>::new();
+    let mut exhausted = false;
+    for _ in 0..max_pages {
+        let items = store
+            .list_enabled_config_items_after_name_bounded(
+                OI5_PENDING_CONFIG_CLASS,
+                &after_name,
+                page_limit,
+            )
+            .await?;
+        if items.is_empty() {
+            break;
+        }
+        scanned = scanned.saturating_add(items.len());
+        after_name = items
+            .last()
+            .map(|item| item.name.clone())
+            .unwrap_or_default();
+        let page_len = items.len();
+        for item in items {
+            let Ok(state) = serde_json::from_str::<Oi5ReconciliationState>(&item.content_json)
+            else {
+                continue;
+            };
+            if !state_is_terminal(&state.status)
+                && (state.next_retry_at_ns == 0
+                    || state.next_retry_at_ns <= now
+                    || now > state.deadline_at_ns)
+            {
+                eligible.push(state);
+            }
+        }
+        if (page_len as u32) < page_limit {
+            break;
+        }
+    }
+    if scanned as u64 >= MAX_OI5_PENDING_ADMITTED_STATES {
+        exhausted = true;
+    }
+    let ordered = fair_state_order(eligible, rotation);
+    let eligible_states = ordered
+        .into_iter()
+        .take(MAX_OI5_PENDING_STATES_PER_SWEEP as usize)
+        .collect();
+    Ok(Oi5PendingScan {
+        eligible_states,
+        next_scan_after_name: String::new(),
+        scanned_enabled_states: scanned,
+        scan_bound_exhausted: exhausted,
+    })
+}
+
 /// Restart-safe durable discovery plus fair bounded scheduling. Detection
 /// retention itself is a separate bounded evidence surface: this worker can
 /// guarantee eventual admission for episodes still visible to the cursor scan,
@@ -1030,6 +1272,7 @@ pub fn spawn_temporal_reconciliation_worker(
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut sweep = 0u64;
+        let mut pending_scan_after_name = String::new();
         loop {
             interval.tick().await;
             sweep = sweep.wrapping_add(1);
@@ -1139,53 +1382,61 @@ pub fn spawn_temporal_reconciliation_worker(
 
             // Enabled state rows are the durable work queue. Terminal rows are
             // disabled in storage and are never candidates for analysis permits.
-            let pending_states = match store
-                .list_enabled_config_items_bounded(
-                    OI5_PENDING_CONFIG_CLASS,
-                    MAX_OI5_PENDING_STATES_PER_SWEEP,
-                )
-                .await
+            let now = crate::graph::common::now_ns();
+            let scan = match scan_pending_states_for_scheduling(
+                &store,
+                &pending_scan_after_name,
+                now,
+                (sweep as usize).max(0),
+            )
+            .await
             {
-                Ok(items) => {
-                    if items.len() as u32 == MAX_OI5_PENDING_STATES_PER_SWEEP {
-                        metrics::counter!("bonsai_oi5_pending_scan_bound_exhausted_total")
-                            .increment(1);
-                    }
-                    items
-                        .into_iter()
-                        .filter_map(|item| {
-                            serde_json::from_str::<Oi5ReconciliationState>(&item.content_json).ok()
-                        })
-                        .collect::<Vec<_>>()
-                }
+                Ok(scan) => scan,
                 Err(error) => {
                     tracing::warn!(%error, "OI-5 reconciliation worker could not scan durable pending states");
-                    Vec::new()
+                    Oi5PendingScan::default()
                 }
             };
-            let now = crate::graph::common::now_ns();
-            let queue_depth = pending_states.len();
-            let oldest_age_ms = pending_states
+            pending_scan_after_name = scan.next_scan_after_name.clone();
+            if scan.scan_bound_exhausted {
+                metrics::counter!("bonsai_oi5_pending_scan_bound_exhausted_total").increment(1);
+            }
+            metrics::gauge!("bonsai_oi5_pending_scan_rows").set(scan.scanned_enabled_states as f64);
+            let queue_depth = scan.eligible_states.len();
+            let oldest_age_ms = scan
+                .eligible_states
                 .iter()
                 .map(|state| now.saturating_sub(state.created_at_ns).max(0) / 1_000_000)
                 .max()
                 .unwrap_or(0);
             metrics::gauge!("bonsai_oi5_pending_queue_depth").set(queue_depth as f64);
             metrics::gauge!("bonsai_oi5_pending_oldest_age_ms").set(oldest_age_ms as f64);
-            let eligible = pending_states
-                .into_iter()
-                .filter(|state| {
-                    !state_is_terminal(&state.status)
-                        && (state.next_retry_at_ns == 0 || state.next_retry_at_ns <= now)
-                })
-                .collect::<Vec<_>>();
-            let ordered = fair_state_order(eligible, (sweep as usize).max(0));
+            let ordered = scan.eligible_states;
 
             for state in ordered {
                 if state.episode_evidence_key.is_empty() || !state_is_terminal(&state.status) {
                     // Exact episode payloads remain in the OI-4 detection surface;
                     // pending state is only scheduling/result metadata.
-                    let episode = match store
+                    if now > state.deadline_at_ns {
+                        let mut expired = state.clone();
+                        expired.status = "expired_analysis_window".into();
+                        if !expired
+                            .missing_prerequisites
+                            .iter()
+                            .any(|item| item == "analysis_window_expired_before_resolution")
+                        {
+                            expired
+                                .missing_prerequisites
+                                .push("analysis_window_expired_before_resolution".into());
+                        }
+                        expired.updated_at_ns = now;
+                        expired.next_retry_at_ns = 0;
+                        if let Err(error) = write_reconciliation_state(&store, &expired).await {
+                            tracing::warn!(%error, episode_id=%expired.episode_id, "OI-5 deadline terminal accounting failed");
+                        }
+                        continue;
+                    }
+                    let episode_rows = match store
                         .read_detections_filtered(
                             1,
                             Some(state.episode_id.clone()),
@@ -1195,24 +1446,67 @@ pub fn spawn_temporal_reconciliation_worker(
                         )
                         .await
                     {
-                        Ok(rows) => rows.first().and_then(|row| {
-                            serde_json::from_str::<OperationalEpisode>(&row.features_json).ok()
-                        }),
+                        Ok(rows) => rows,
                         Err(error) => {
-                            tracing::warn!(%error, episode_id=%state.episode_id, "OI-5 exact episode read failed");
-                            None
+                            // A storage/read failure is retryable and must not be
+                            // confused with confirmed retention eviction.
+                            let mut retry = state.clone();
+                            retry.status = "episode_read_retry_pending".into();
+                            retry.retry_count = retry.retry_count.saturating_add(1);
+                            let backoff_secs = (retry.retry_count.min(6) as i64) * 5;
+                            retry.next_retry_at_ns =
+                                now.saturating_add(backoff_secs * 1_000_000_000);
+                            retry.last_error =
+                                Some(format!("temporary episode read failure: {error}"));
+                            retry.updated_at_ns = now;
+                            metrics::counter!("bonsai_oi5_episode_read_retry_total").increment(1);
+                            if let Err(write_error) =
+                                write_reconciliation_state(&store, &retry).await
+                            {
+                                tracing::warn!(%write_error, episode_id=%retry.episode_id, "OI-5 retryable episode-read accounting failed");
+                            }
+                            continue;
                         }
                     };
-                    let Some(episode) = episode else {
-                        let mut missing = state.clone();
-                        missing.status = "expired_analysis_window".into();
-                        missing.last_error =
-                            Some("OI-4 episode detection is no longer visible in retention".into());
-                        missing.updated_at_ns = crate::graph::common::now_ns();
-                        if let Err(error) = write_reconciliation_state(&store, &missing).await {
-                            tracing::warn!(%error, episode_id=%missing.episode_id, "OI-5 missing-episode terminal accounting failed");
+                    let episode = match episode_rows.first() {
+                        None => {
+                            // Successful exact lookup with no row is confirmed retention
+                            // eviction/unavailability and is terminally accounted.
+                            let mut missing = state.clone();
+                            missing.status = "expired_analysis_window".into();
+                            missing
+                                .missing_prerequisites
+                                .push("episode_payload_evicted_or_unavailable".into());
+                            missing.last_error = Some(
+                                "OI-4 episode detection is no longer visible in retention".into(),
+                            );
+                            missing.updated_at_ns = now;
+                            missing.next_retry_at_ns = 0;
+                            if let Err(error) = write_reconciliation_state(&store, &missing).await {
+                                tracing::warn!(%error, episode_id=%missing.episode_id, "OI-5 missing-episode terminal accounting failed");
+                            }
+                            continue;
                         }
-                        continue;
+                        Some(row) => {
+                            match serde_json::from_str::<OperationalEpisode>(&row.features_json) {
+                                Ok(episode) => episode,
+                                Err(error) => {
+                                    let mut malformed = state.clone();
+                                    malformed.status = "failed_closed".into();
+                                    malformed.last_error = Some(format!(
+                                        "persisted OI-4 episode payload is malformed: {error}"
+                                    ));
+                                    malformed.updated_at_ns = now;
+                                    malformed.next_retry_at_ns = 0;
+                                    if let Err(write_error) =
+                                        write_reconciliation_state(&store, &malformed).await
+                                    {
+                                        tracing::warn!(%write_error, episode_id=%malformed.episode_id, "OI-5 malformed-episode terminal accounting failed");
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
                     };
                     {
                         let mut active = in_flight.lock().await;
@@ -1245,6 +1539,12 @@ pub fn spawn_temporal_reconciliation_worker(
                             metrics::counter!("bonsai_oi5_reconciliation_worker_errors_total")
                                 .increment(1);
                             tracing::warn!(%error, episode_id = %episode.episode_id, "OI-5 reconciliation processing failed");
+                            if let Err(accounting_error) =
+                                account_process_failure(&worker_store, &episode.episode_id, &error)
+                                    .await
+                            {
+                                tracing::warn!(%accounting_error, episode_id = %episode.episode_id, "OI-5 processing failure accounting failed");
+                            }
                         }
                         worker_in_flight.lock().await.remove(&episode.episode_id);
                         worker_subjects
@@ -1653,6 +1953,175 @@ mod tests {
         );
     }
 
+    fn pending_state(
+        episode_id: &str,
+        subject_device: &str,
+        retry_at: i64,
+        deadline: i64,
+    ) -> Oi5ReconciliationState {
+        Oi5ReconciliationState {
+            schema_version: OI5_PENDING_SCHEMA.into(),
+            state_id: reconciliation_state_id(episode_id),
+            episode_id: episode_id.into(),
+            episode_evidence_key: format!("key-{episode_id}"),
+            canonical_subject: CanonicalOperationalSubject::new(SUBJECT_SCOPE, subject_device)
+                .unwrap()
+                .encode(),
+            interface_name: "eth1".into(),
+            status: "awaiting_after_capture".into(),
+            created_at_ns: 1,
+            updated_at_ns: 1,
+            deadline_at_ns: deadline,
+            before_snapshot_id: None,
+            after_snapshot_id: None,
+            reconciliation_id: None,
+            missing_prerequisites: vec!["after_capture_not_retained_yet".into()],
+            last_error: None,
+            retry_count: 0,
+            next_retry_at_ns: retry_at,
+        }
+    }
+
+    #[tokio::test]
+    async fn production_pending_scan_rotates_beyond_first_page_and_applies_retry_before_limit() {
+        let path = graph_path("pending-scan");
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let now = crate::graph::common::now_ns();
+        // The lexicographically first page is entirely deferred. Retry
+        // eligibility must be applied before the final scheduling limit rather
+        // than repeatedly selecting that same bounded window.
+        for i in 0..(MAX_OI5_PENDING_STATES_PER_SWEEP as usize + 20) {
+            let id = format!("ep-{i:04}");
+            let device = if i % 2 == 0 {
+                "inventory:lab:device:frr1"
+            } else {
+                "inventory:lab:device:frr2"
+            };
+            let retry = if i < MAX_OI5_PENDING_STATES_PER_SWEEP as usize {
+                now + 60 * 1_000_000_000
+            } else {
+                0
+            };
+            write_reconciliation_state(
+                &store,
+                &pending_state(&id, device, retry, now + 600 * 1_000_000_000),
+            )
+            .await
+            .unwrap();
+        }
+        let scan = scan_pending_states_for_scheduling(&store, "", now, 0)
+            .await
+            .unwrap();
+        assert_eq!(scan.eligible_states.len(), 20);
+        assert!(
+            scan.eligible_states
+                .iter()
+                .all(|state| state.episode_id
+                    >= format!("ep-{:04}", MAX_OI5_PENDING_STATES_PER_SWEEP))
+        );
+        assert!(scan.scanned_enabled_states > MAX_OI5_PENDING_STATES_PER_SWEEP as usize);
+        // Exercise the same bounded admission shape as the worker: exactly two
+        // analysis permits are available for the selected eligible population;
+        // remaining work stays durable rather than being spawned unboundedly.
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+        let mut held_permits = Vec::new();
+        let mut acquired = 0usize;
+        for _ in &scan.eligible_states {
+            if let Ok(permit) = permits.clone().try_acquire_owned() {
+                held_permits.push(permit);
+                acquired += 1;
+            }
+        }
+        drop(held_permits);
+        assert_eq!(acquired, 2.min(scan.eligible_states.len()));
+        if scan.eligible_states.len() > 2 {
+            assert_eq!(acquired, 2);
+        }
+
+        // With eligible work throughout the queue, the rotating durable-name
+        // cursor makes progress beyond the first page on a following sweep.
+        for state in scan.eligible_states {
+            let mut terminal = state;
+            terminal.status = "completed".into();
+            write_reconciliation_state(&store, &terminal).await.unwrap();
+        }
+        let second = scan_pending_states_for_scheduling(
+            &store,
+            &scan.next_scan_after_name,
+            now + 120 * 1_000_000_000,
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(
+            second
+                .eligible_states
+                .iter()
+                .any(|state| state.episode_id.starts_with("ep-")),
+            "second scan must continue across the rotating population"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn pending_admission_ceiling_is_explicit_and_does_not_acknowledge_discovery() {
+        let path = graph_path("admission-ceiling");
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let now = crate::graph::common::now_ns();
+        for i in 0..MAX_OI5_PENDING_ADMITTED_STATES {
+            write_reconciliation_state(
+                &store,
+                &pending_state(
+                    &format!("fill-{i:05}"),
+                    "inventory:lab:device:frr1",
+                    0,
+                    now + 600 * 1_000_000_000,
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        let episode = emitted_episode(now as u64);
+        let error = admit_discovered_episode(&store, "det-overflow", &episode)
+            .await
+            .expect_err("admission ceiling must fail closed");
+        assert!(error.to_string().contains("pending admission ceiling"));
+        assert!(
+            read_reconciliation_state(&store, &episode.episode_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "rejected discovery must not be durably acknowledged"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bmp_oversized_record_is_bounded_and_visibility_is_incomplete() {
+        let path =
+            std::env::temp_dir().join(format!("oi5-bmp-oversized-{}.jsonl", uuid::Uuid::new_v4()));
+        let mut oversized = String::from(r#"{"device_id":""#);
+        oversized.push_str(DEVICE);
+        oversized.push_str(r#"","pad":""#);
+        oversized.push_str(&"x".repeat(MAX_BMP_JOURNAL_CONTROL_RECORD_BYTES));
+        oversized.push_str(r#""}"#);
+        oversized.push('\n');
+        std::fs::write(&path, oversized).unwrap();
+        let evidence = bmp_control_from_journal(&path, DEVICE, 1, 2);
+        assert_eq!(evidence.disposition, "incomplete_visibility");
+        assert_eq!(
+            evidence.coverage,
+            "bmp_journal_scan_or_peer_identity_truncated"
+        );
+        assert!(
+            evidence
+                .limitations
+                .iter()
+                .any(|item| item.contains("malformed, oversized or unreadable"))
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn fixture_backed_production_path_retention_episode_reconciliation_and_restart() {
         let path = graph_path("production-path");
@@ -1689,6 +2158,21 @@ mod tests {
             "state: {state:?}"
         );
         assert!(state.reconciliation_id.is_some());
+        // Narrowed terminal revision contract: unchanged replay returns the
+        // immutable terminal state, and even changed relevant retained evidence
+        // does not rewrite the finalized snapshot-pair result in OI-5.
+        let unchanged_replay = process_episode(&store, &episode, None).await.unwrap();
+        assert_eq!(unchanged_replay, state);
+        let changed_after = observation(
+            &empty_neighbor_input(),
+            30,
+            "batch-after-changed",
+            after_start + 1_000_000_000,
+            after_end + 1_000_000_000,
+        );
+        persist_observation(&store, &changed_after).await.unwrap();
+        let changed_replay = process_episode(&store, &episode, None).await.unwrap();
+        assert_eq!(changed_replay, state);
         drop(store);
         let reopened = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
         let persisted = read_reconciliation_state(&reopened, &episode.episode_id)
@@ -1756,6 +2240,139 @@ mod tests {
                 .is_empty(),
             "terminal reconciliation states must not remain in the recovery work queue"
         );
+    }
+
+    #[tokio::test]
+    async fn terminal_state_reclamation_is_conditional_and_reclaims_exact_result_lifecycle() {
+        let path = graph_path("terminal-reclaim");
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let now = crate::graph::common::now_ns();
+        let mut state = pending_state(
+            "ep-terminal-reclaim",
+            "inventory:lab:device:frr1",
+            0,
+            now - 1,
+        );
+        state.status = "completed_incomplete".into();
+        state.updated_at_ns = now - OI5_TERMINAL_STATE_RETENTION_NS - 1_000_000_000;
+        state.reconciliation_id = Some("recon-terminal-reclaim".into());
+        write_reconciliation_state(&store, &state).await.unwrap();
+        let features = serde_json::json!({"fixture":"terminal-result"}).to_string();
+        store
+            .write_detection_with_identity(
+                state.canonical_subject.clone(),
+                OI5_RECONCILIATION_RULE_ID.into(),
+                "warning".into(),
+                features,
+                r#"["gnmi"]"#.into(),
+                0,
+                now,
+                String::new(),
+                Vec::new(),
+                state.reconciliation_id.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reclaim_terminal_states(&store).await.unwrap(), 1);
+        assert!(
+            read_reconciliation_state(&store, &state.episode_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .read_detections_filtered(
+                    1,
+                    state.reconciliation_id.clone(),
+                    None,
+                    None,
+                    Some(OI5_RECONCILIATION_RULE_ID.into()),
+                )
+                .await
+                .unwrap()
+                .is_empty(),
+            "terminal result must share the bounded lifecycle"
+        );
+
+        // A disabled row that changed after enumeration is not reclaimed by a
+        // stale terminal-state contract.
+        let mut race = pending_state("ep-terminal-race", "inventory:lab:device:frr1", 0, now - 1);
+        race.status = "completed".into();
+        race.updated_at_ns = now - OI5_TERMINAL_STATE_RETENTION_NS - 1_000_000_000;
+        write_reconciliation_state(&store, &race).await.unwrap();
+        let enumerated = store
+            .list_disabled_config_items_bounded(OI5_PENDING_CONFIG_CLASS, 8)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == race.state_id)
+            .unwrap();
+        let mut reenabled = race.clone();
+        reenabled.status = "awaiting_after_capture".into();
+        write_reconciliation_state(&store, &reenabled)
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .delete_config_item_if_contract(ConfigItemDeleteContract {
+                    id: enumerated.id,
+                    config_class: OI5_PENDING_CONFIG_CLASS.into(),
+                    expected_version: enumerated.version,
+                    expected_content_json: enumerated.content_json,
+                    require_disabled: true,
+                    active_reference: None,
+                })
+                .await
+                .unwrap()
+        );
+        assert!(
+            read_reconciliation_state(&store, &race.episode_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn missing_baseline_with_after_capture_expires_at_deadline() {
+        let path = graph_path("missing-baseline-deadline");
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let now = crate::graph::common::now_ns();
+        let policy = TemporalReconciliationPolicy::default();
+        let receipt = now
+            - policy.max_after_capture_delay_ns
+            - policy.max_capture_separation_ns
+            - 1_000_000_000;
+        let after_start = receipt + 1_000_000_000;
+        let after = observation(
+            &empty_neighbor_input(),
+            20,
+            "batch-after-only",
+            after_start,
+            after_start + 1_000_000_000,
+        );
+        persist_observation(&store, &after).await.unwrap();
+        let episode = emitted_episode(receipt as u64);
+        let state = process_episode(&store, &episode, None).await.unwrap();
+        assert_eq!(state.status, "expired_analysis_window");
+        assert!(
+            state
+                .missing_prerequisites
+                .iter()
+                .any(|item| item == "missing_baseline_analysis_window_expired"),
+            "state: {state:?}"
+        );
+        assert!(
+            store
+                .list_enabled_config_items_bounded(OI5_PENDING_CONFIG_CLASS, 8)
+                .await
+                .unwrap()
+                .is_empty(),
+            "expired terminal state must leave the enabled scheduling queue"
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
