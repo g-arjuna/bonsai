@@ -10,8 +10,8 @@ or merge authorization.
 
 - Integration base / `origin/main`: `5d55b2263f10b0c9788affc1fb230cab4b641661`
 - Reviewed pre-change implementation: `e20484179a4e1eaf4ddd122abb5c9627c428542d`
-- Final implementation commit: `TBD_IMPLEMENTATION_SHA`
-- Final publication head: `TBD_HEAD_SHA`
+- Final production implementation commit: `101dc5e9f074ccbe7d8f0fa9c26541d2e867b9a7`
+- Final publication head: evidence documentation is finalized in the following commit; exact pushed head is recorded in the PR handoff
 - Branch/PR: `feat/bn013-temporal-topology-evidence-reconciliation`, draft PR #108
 - Canonical L0-L3: NOT_EXECUTED
 - L4/live lab: NOT_EXECUTED
