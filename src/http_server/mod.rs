@@ -68,6 +68,7 @@ mod schema_components;
 pub mod settings;
 mod shun;
 mod signal_policy;
+mod temporal_reconciliation;
 mod test_endpoints;
 
 use auth::{
@@ -1886,6 +1887,10 @@ fn device_routes() -> Router<AppState> {
             post(frr_interfaces::collect),
         )
         .route("/api/devices/{address}/igp-evidence/frr", get(igp::query))
+        .route(
+            "/api/devices/{address}/oi5-reconciliation",
+            get(temporal_reconciliation::query),
+        )
         .route(
             "/api/devices/{address}/igp-evidence/frr/collect",
             post(igp::collect),

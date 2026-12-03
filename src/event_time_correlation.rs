@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
+use crate::telemetry::CanonicalOperationalSubject;
+
 fn stable_id(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
@@ -1559,8 +1561,8 @@ pub fn evidence_from_graph_event(event: &crate::graph::BonsaiEvent) -> Option<Co
             session_gen,
             exec_gen,
         ) = authority_fields_from_critical(critical);
-        let qualified = !scope.is_empty()
-            && !device.is_empty()
+        let canonical_operational_subject = CanonicalOperationalSubject::new(scope, device).ok();
+        let qualified = canonical_operational_subject.is_some()
             && authority_epoch > 0
             && exec_gen > 0
             && lifecycle != EvidenceLifecycle::Unqualified;
@@ -1587,7 +1589,10 @@ pub fn evidence_from_graph_event(event: &crate::graph::BonsaiEvent) -> Option<Co
             kind: EvidenceKind::InterfaceTransition,
             semantic_type: event.event_type.clone(),
             canonical_subject: if qualified {
-                format!("{scope}\u{0}{device}")
+                canonical_operational_subject
+                    .as_ref()
+                    .map(|subject| subject.encode())
+                    .unwrap_or_default()
             } else {
                 String::new()
             },

@@ -1,6 +1,112 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+/// Versioned canonical operational-subject contract shared by OI-4 and its
+/// consumers. The separator is NUL exactly because normal inventory identity
+/// components reject control characters. Parsing is deliberately strict: a
+/// malformed subject is unresolved evidence, never a best-effort split.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalOperationalSubject {
+    /// Core admission/binding scope under which the operational evidence was
+    /// authorized. This is not the IGP inventory identity-scope string.
+    pub scope: String,
+    /// Canonical inventory device identity. Management addresses are not
+    /// accepted as a fallback by this contract.
+    pub device_identity: String,
+}
+
+impl CanonicalOperationalSubject {
+    pub const SEPARATOR: char = '\u{0}';
+    pub const MAX_COMPONENT_BYTES: usize = 512;
+
+    pub fn new(
+        scope: impl Into<String>,
+        device_identity: impl Into<String>,
+    ) -> Result<Self, String> {
+        let subject = Self {
+            scope: scope.into(),
+            device_identity: device_identity.into(),
+        };
+        subject.validate()?;
+        Ok(subject)
+    }
+
+    fn valid_component(value: &str) -> bool {
+        !value.trim().is_empty()
+            && value == value.trim()
+            && value.len() <= Self::MAX_COMPONENT_BYTES
+            && !value.chars().any(char::is_control)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !Self::valid_component(&self.scope) {
+            return Err(
+                "canonical operational subject scope is empty, malformed or too long".into(),
+            );
+        }
+        if !Self::valid_component(&self.device_identity) {
+            return Err(
+                "canonical operational subject device identity is empty, malformed or too long"
+                    .into(),
+            );
+        }
+        // The canonical identity must be a stable namespaced inventory/external
+        // identity, not the weaker management-address fallback. Bare IPv4/IPv6
+        // literals and unqualified hostnames are therefore unsupported for
+        // cross-protocol reconciliation even though legacy inventory rows may
+        // still use them as address-keyed fallbacks.
+        let namespaced = self
+            .device_identity
+            .split_once(':')
+            .is_some_and(|(namespace, remainder)| !namespace.is_empty() && !remainder.is_empty());
+        if self.device_identity.parse::<std::net::IpAddr>().is_ok() || !namespaced {
+            return Err(
+                "canonical operational subject device identity is not a stable namespaced inventory identity"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> String {
+        format!("{}{}{}", self.scope, Self::SEPARATOR, self.device_identity)
+    }
+
+    pub fn parse(encoded: &str) -> Result<Self, String> {
+        if encoded.is_empty() || encoded.len() > Self::MAX_COMPONENT_BYTES * 2 + 1 {
+            return Err("canonical operational subject is empty or too long".into());
+        }
+        let mut parts = encoded.split(Self::SEPARATOR);
+        let scope = parts.next().unwrap_or_default();
+        let device = parts.next().unwrap_or_default();
+        if parts.next().is_some() {
+            return Err("canonical operational subject contains ambiguous extra separators".into());
+        }
+        Self::new(scope, device)
+    }
+
+    /// Explicit compatibility mapping to retained IGP evidence. OI-4's scope
+    /// is an operational authorization scope; retained IGP evidence instead
+    /// carries the fixed inventory identity scope. A match therefore requires
+    /// the exact canonical inventory device identity and the approved IGP
+    /// inventory scope, and never treats equal device text in another identity
+    /// scope as ownership.
+    pub fn validate_igp_inventory_compatibility(
+        &self,
+        igp_identity_scope: &str,
+        igp_canonical_device: &str,
+    ) -> Result<(), String> {
+        self.validate()?;
+        if igp_identity_scope != crate::enrichment::native_routing::NATIVE_ROUTING_IDENTITY_SCOPE {
+            return Err("IGP evidence identity scope is not the approved inventory scope".into());
+        }
+        if igp_canonical_device != self.device_identity {
+            return Err("OI-4 canonical device and IGP canonical inventory device differ".into());
+        }
+        Ok(())
+    }
+}
+
 /// Transport/receipt metadata for the narrowly selected critical
 /// operational-observation family. This metadata is not a semantic fact and
 /// does not replace `TypedFact::fact_id`; it preserves the immutable
@@ -80,7 +186,9 @@ impl MetricAuthorityMetadata {
     }
 
     pub fn canonical_subject(&self) -> String {
-        format!("{}\u{0}{}", self.scope, self.device_identity)
+        CanonicalOperationalSubject::new(&self.scope, &self.device_identity)
+            .map(|subject| subject.encode())
+            .unwrap_or_default()
     }
 }
 
@@ -1065,6 +1173,32 @@ fn walk_xr_lldp_blob(value: &JsonValue) -> Option<JsonValue> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canonical_operational_subject_requires_exactly_two_strict_namespaced_components() {
+        let subject =
+            super::CanonicalOperationalSubject::new("lab", "inventory:lab:device:frr1").unwrap();
+        assert_eq!(subject.encode(), "lab\u{0}inventory:lab:device:frr1");
+        assert!(super::CanonicalOperationalSubject::parse(&subject.encode()).is_ok());
+        for (scope, device) in [
+            ("", "inventory:lab:device:frr1"),
+            (" lab", "inventory:lab:device:frr1"),
+            ("lab", ""),
+            ("lab", "192.0.2.11"),
+            ("lab", "frr1"),
+            ("lab", "inventory:"),
+            ("lab", ":frr1"),
+        ] {
+            assert!(
+                super::CanonicalOperationalSubject::new(scope, device).is_err(),
+                "malformed subject component accepted: {scope:?}/{device:?}"
+            );
+        }
+        assert!(
+            super::CanonicalOperationalSubject::parse("lab\0inventory:lab:device:frr1\0extra")
+                .is_err()
+        );
+    }
+
     use super::{TelemetryEvent, TelemetryUpdate, walk_xr_lldp_blob};
 
     #[test]

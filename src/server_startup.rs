@@ -664,6 +664,10 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
             coordinator.clone(),
             s.subscribe_events(),
         );
+        bonsai::temporal_reconciliation_service::spawn_temporal_reconciliation_worker(
+            std::sync::Arc::clone(s),
+            bonsai::temporal_reconciliation_service::default_bmp_journal_path(),
+        );
     }
 
     // ── Correlation buffer sweep task ─────────────────────────────────────────

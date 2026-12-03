@@ -5000,6 +5000,45 @@ impl GraphStore {
         .context("list_config_items task")?
     }
 
+    /// Bounded scan of enabled items in one class. This is intended for
+    /// work-queue-like state where terminal rows are disabled; it is not a
+    /// general replacement for exact `get_config_item` lookups.
+    pub async fn list_enabled_config_items_bounded(
+        &self,
+        config_class: &str,
+        limit: u32,
+    ) -> Result<Vec<ConfigItemRecord>> {
+        let db = Arc::clone(&self.db);
+        let config_class = config_class.to_string();
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::new(&db).context("enabled config items connection")?;
+            let cypher = format!(
+                "MATCH (c:ConfigItem)                  WHERE c.config_class = $cls AND c.enabled = true                  RETURN c.id, c.config_class, c.vendor, c.name, c.version,                         c.content_json, c.enabled, c.created_by                  ORDER BY c.name LIMIT {limit}"
+            );
+            let mut stmt = conn.prepare(&cypher)?;
+            let rows = conn.execute(&mut stmt, vec![("cls", Value::String(config_class))])?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(ConfigItemRecord {
+                    id: read_str(&row[0]),
+                    config_class: read_str(&row[1]),
+                    vendor: read_str(&row[2]),
+                    name: read_str(&row[3]),
+                    version: read_str(&row[4]),
+                    content_json: read_str(&row[5]),
+                    enabled: match &row[6] {
+                        lbug::Value::Bool(b) => *b,
+                        _ => true,
+                    },
+                    created_by: read_str(&row[7]),
+                });
+            }
+            Ok(out)
+        })
+        .await
+        .context("list_enabled_config_items_bounded task")?
+    }
+
     /// Point lookup for one ConfigItem by primary id. Use this instead of
     /// class-wide scans when the caller already knows the exact record key.
     pub async fn get_config_item(&self, id: &str) -> Result<Option<ConfigItemRecord>> {

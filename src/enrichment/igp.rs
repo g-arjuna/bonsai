@@ -976,7 +976,7 @@ fn validate_latest_attempt(attempt: &IgpBatchAcquisitionAttempt) -> Result<()> {
     Ok(())
 }
 
-fn validate_stored_observation(observation: &StoredIgpObservation) -> Result<()> {
+pub(crate) fn validate_stored_observation(observation: &StoredIgpObservation) -> Result<()> {
     validate_identity(&observation.identity)?;
     if !valid_component(&observation.batch_identity, 512)
         || !valid_hex_64(&observation.envelope_sha256)
@@ -1415,6 +1415,20 @@ pub async fn persist_observation(
             ))
         })
         .await?;
+    // Temporal OI-5 history is additional immutable retention. Failure is
+    // logged as a coverage limitation rather than weakening the already
+    // successful current-state write; reconciliation selection will fail
+    // closed when the required historical revision is absent.
+    if let Err(error) = crate::temporal_igp_retention::retain_temporal_observation(
+        store,
+        observation,
+        crate::temporal_igp_retention::TemporalIgpRetentionConfig::default(),
+    )
+    .await
+    {
+        metrics::counter!("bonsai_igp_temporal_retention_write_errors_total").increment(1);
+        tracing::warn!(%error, capture_id = %observation.identity.capture_id, "temporal IGP evidence retention failed");
+    }
     Ok(id)
 }
 
@@ -1729,8 +1743,11 @@ pub async fn record_acquisition_failure(
     let query_identity = IgpEvidenceIdentity::query(target, IGP_FRR_ACQUISITION_PROFILE);
     let id = observation_identity_key(&query_identity);
     let write_id = id.clone();
-    let target = target.clone();
+    let target_for_write = target.clone();
+    let target_for_gap = target.clone();
     let failure_class = failure_class.to_string();
+    let failure_class_for_gap = failure_class.clone();
+    let detail_for_gap = detail.clone();
     store
         .compare_write_config_items(vec![id.clone()], move |existing| {
             let now = crate::graph::common::now_ns();
@@ -1739,7 +1756,7 @@ pub async fn record_acquisition_failure(
                 hex::encode(Sha256::digest(
                     format!(
                         "{}\0{attempt_started_at_ns}\0{failure_class}\0{detail}",
-                        canonical_device_id(&target)
+                        canonical_device_id(&target_for_write)
                     )
                     .as_bytes(),
                 ))
@@ -1766,11 +1783,11 @@ pub async fn record_acquisition_failure(
                 let failure_digest = hex::encode(Sha256::digest(failure_batch.as_bytes()));
                 StoredIgpObservation {
                     identity: IgpEvidenceIdentity::new(
-                        &target,
+                        &target_for_write,
                         IGP_FRR_ACQUISITION_PROFILE,
                         "acquisition-attempt-failure",
                         attempt_started_at_ns,
-                        &target.primary_ip(),
+                        &target_for_write.primary_ip(),
                     ),
                     batch_identity: failure_batch.clone(),
                     acquisition_started_at_ns: None,
@@ -1815,7 +1832,7 @@ pub async fn record_acquisition_failure(
                     id: write_id.clone(),
                     config_class: IGP_OBSERVATION_CONFIG_CLASS.into(),
                     vendor: "frr".into(),
-                    name: canonical_device_id(&target),
+                    name: canonical_device_id(&target_for_write),
                     version: "1".into(),
                     content_json: final_json,
                     enabled: true,
@@ -1825,6 +1842,19 @@ pub async fn record_acquisition_failure(
             ))
         })
         .await?;
+    if let Err(error) = crate::temporal_igp_retention::record_temporal_acquisition_gap(
+        store,
+        &target_for_gap,
+        IGP_FRR_ACQUISITION_PROFILE,
+        attempt_started_at_ns,
+        &failure_class_for_gap,
+        &detail_for_gap,
+    )
+    .await
+    {
+        metrics::counter!("bonsai_igp_temporal_gap_write_errors_total").increment(1);
+        tracing::warn!(%error, "temporal IGP acquisition-gap retention failed");
+    }
     Ok(())
 }
 

@@ -91,6 +91,8 @@ pub mod subscription_status;
 pub mod synthesizer;
 pub mod telemetry;
 pub mod telemetry_identity;
+pub mod temporal_igp_retention;
+pub mod temporal_reconciliation_service;
 pub mod temporal_topology_reconciliation;
 pub mod tls_util;
 pub mod typed_facts;
