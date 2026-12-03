@@ -351,7 +351,7 @@ pub(super) struct IncidentJson {
     /// Lightweight blast-radius for the root device (reachable devices + apps).
     blast_radius_summary: Option<BlastRadiusSummary>,
     /// D4-4 T2: incident type taxonomy.
-    /// One of: single_device | cascading_failure | multi_device_correlated | config_caused
+    /// Temporal grouping classification; explicitly not a causal diagnosis.
     incident_type: String,
     /// D4-4 T3: human-readable explanation of why events were grouped.
     grouping_rationale: String,

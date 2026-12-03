@@ -1,0 +1,30 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test gnmi_subscription_e2e --test event_time_correlation_resource --profile ci --offline
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 29.72s
+     Running tests/event_time_correlation_resource.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/event_time_correlation_resource-8faed43f55aff8f8)
+     Running tests/gnmi_subscription_e2e.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/gnmi_subscription_e2e-01661ce089ac5e9d)
+	Command being timed: "scripts/ci/build-lane.sh --dir /home/arjuna/.cache/bonsai-ci/build-lane --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test gnmi_subscription_e2e --test event_time_correlation_resource --profile ci --offline"
+	User time (seconds): 129.71
+	System time (seconds): 10.86
+	Percent of CPU this job got: 84%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:46.71
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 3078156
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 4
+	Minor (reclaiming a frame) page faults: 1573207
+	Voluntary context switches: 49401
+	Involuntary context switches: 58316
+	Swaps: 0
+	File system inputs: 1064
+	File system outputs: 9848016
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

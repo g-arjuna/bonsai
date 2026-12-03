@@ -1,0 +1,20 @@
+
+running 2 tests
+test bounded_populations_survive_repeated_pressure_and_slow_consumer ... ok
+test controlled_workload_reports_pre_and_post_finalize_bounds ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 6 tests
+test lifecycle_manifest_must_agree_with_assignment ... ok
+test lifecycle_admission_requires_active_registration ... ok
+test stale_collector_session_generation_cannot_establish_authority ... ok
+test distributed_subscription_evidence_reaches_verified_coverage ... ok
+test foreign_collector_observations_never_satisfy_coverage ... ok
+test authority_renewal_recovers_coverage_across_core_restart has been running for over 60 seconds
+test authority_renewal_recovers_coverage_across_core_restart ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 129.39s
+
+EXIT:0

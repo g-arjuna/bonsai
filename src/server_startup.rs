@@ -655,6 +655,17 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
         });
     }
 
+    // ── OI-4 deterministic event-time interface evidence correlation ──────────
+    // Best-effort derived evidence only: critical receipt durability never
+    // depends on this consumer, and correlation output has its own boundary.
+    if let Some(Store::Core(ref s)) = store {
+        bonsai::event_time_correlation::spawn_graph_event_correlation(
+            std::sync::Arc::clone(s),
+            coordinator.clone(),
+            s.subscribe_events(),
+        );
+    }
+
     // ── Correlation buffer sweep task ─────────────────────────────────────────
     if let Some(Store::Core(ref s)) = store {
         let corr_buf = std::sync::Arc::clone(&s.correlation_buffer);
@@ -705,6 +716,7 @@ pub(super) async fn run_server() -> anyhow::Result<()> {
                                     fired_at_ns: slot.first_signal_ns,
                                     state_change_event_id: first_sce_id,
                                     source_event_ids: slot.state_change_event_ids.clone(),
+                                    detection_id: None,
                                     reply_to,
                                 },
                             )

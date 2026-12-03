@@ -1407,7 +1407,12 @@ fn required_role(method: &str, path: &str) -> Role {
         if path.starts_with("/api/routing/")
             || (path.starts_with("/api/devices/") && path.contains("/native-interfaces/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
+            || path == "/api/detections"
         {
+            // /api/detections is explicitly scope-aware for canonical-subject
+            // operational episodes: the handler fail-closed filters rows per
+            // restricted scope, so a scoped read key must not be promoted to
+            // broader viewer access merely to use it.
             return Role::ApiReadonly;
         }
         return Role::Viewer;
@@ -1895,6 +1900,7 @@ pub async fn auth_middleware(
         let igp_evidence_route =
             path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");
         let is_scope_aware_route = path.starts_with("/api/routing/")
+            || path == "/api/detections"
             || path == "/api/investigations"
             || path.starts_with("/api/investigations/")
             || native_interface_route

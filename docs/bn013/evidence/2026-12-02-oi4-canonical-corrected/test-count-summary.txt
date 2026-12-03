@@ -1,0 +1,29 @@
+Canonical test-count extraction from canonical-gates-l0l3.log (frozen SHA 001682562c9a90e015ca9c37cce54d02957588d9)
+
+Gate outcomes:
+  l0   PASS
+  l1   PASS
+  l2   PASS
+  l3   PASS
+ALL REQUESTED GATES PASSED
+exit status 0
+
+Counts:
+- Complete bonsai library: 1155 passed / 0 failed / 12 ignored / 0 filtered (102.84s)
+- L2 required population (38 integration targets + focused igp::tests pre-pass + complete library + rbmp crates): 49 result lines, combined 1920 passed / 0 failed / 17 ignored / 0 filtered-noted
+- L3 cross-component integration (14 targets): 82 passed / 0 failed / 1 ignored
+- Python/browser output: 4 passed in 0.17s
+- Python/browser output: 62 passed, 24 skipped in 2.40s
+- Python/browser output: 316 passed, 3 skipped, 1 deselected, 8 warnings in 19.35s
+
+Key required regressions observed in canonical log:
+- tests/bn005_deployment_and_scope_hardening.rs::test_bn005_strict_scope_parsing_default_deny_and_readonly_transactions ... ok (scope-aware detection filtering contract)
+
+No Rust test failures occurred. Ignored tests remained ignored; skips,
+deselections and filtered tests were not counted as passes.
+
+OI-4-specific binaries (tests/gnmi_subscription_e2e.rs,
+tests/event_time_correlation_resource.rs) are not canonical L2/L3 manifest
+targets — they execute as focused verification on the frozen content; see
+../2026-12-02-oi4-deterministic-correlation/production-integration.md and
+focused-logs/.
