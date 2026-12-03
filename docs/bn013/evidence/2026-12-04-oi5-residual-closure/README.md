@@ -12,7 +12,8 @@ merge authorization.
 - Integration base / merge-base: `5d55b2263f10b0c9788affc1fb230cab4b641661`
 - Reviewed production SHA: `101dc5e9f074ccbe7d8f0fa9c26541d2e867b9a7`
 - Prior published evidence head: `728de3f641c40ee82b8bd1aa0feee7d7acabbb63`
-- Corrected implementation SHA: recorded in the final PR handoff for this round
+- Corrected production implementation SHA: `e7d252a` (full verification executed against this exact tree)
+- Published PR head: `3406d451e084d81acb1122e209e6e92d5c75e281` (adds evidence/STATUS/BACKLOG documentation only; no production/test change after verification)
 - Branch/PR: `feat/bn013-temporal-topology-evidence-reconciliation`, draft PR #108 (open/draft)
 - Canonical L0-L3: NOT_EXECUTED
 - L4/live lab: NOT_EXECUTED
