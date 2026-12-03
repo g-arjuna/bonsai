@@ -5,7 +5,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "docs" / "bn026" / "igp-protocol-extension-coverage.v1.json"
-REQUIRED_NOS = {"frr", "sr_linux", "sr_os"}
+REQUIRED_NOS = {
+    "frr",
+    "sr_linux",
+    "sr_os",
+    "ios_xr",
+    "ios_xe",
+    "nx_os",
+    "eos",
+    "junos",
+    "routeros",
+    "ocnos",
+    "sonic",
+    "cumulus",
+}
 REQUIRED_DIMENSIONS = {
     "exact_release_or_build",
     "hardware_or_software_applicability",
