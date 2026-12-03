@@ -304,7 +304,16 @@ pub struct OperationalEpisode {
     pub association_end_event_time_ns: u64,
     pub event_time_progress_ns: u64,
     pub observation_time_range_ns: (u64, u64),
+    /// Collector receipt range (possibly remote-clock evidence). Retained for
+    /// provenance only; it is not a core-clock ordering boundary.
     pub receipt_time_range_ns: (u64, u64),
+    /// Core-host ingest boundary range when present in durable receipt metadata.
+    #[serde(default)]
+    pub core_received_time_range_ns: (u64, u64),
+    /// Core-host durable admission boundary range when present. This is the
+    /// preferred boundary for core-local before/after reconciliation.
+    #[serde(default)]
+    pub durable_admission_time_range_ns: (u64, u64),
     pub time_quality: String,
     pub qualification: String,
     pub finalization: String,
@@ -376,6 +385,29 @@ pub struct CorrelationStats {
 }
 
 type AuthorityDomain = (u64, u64, u64, u64);
+
+fn critical_receipt_field_ns(evidence: &CorrelationEvidence, field: &str) -> Option<u64> {
+    let detail = serde_json::from_str::<JsonValue>(&evidence.detail_json).ok()?;
+    detail
+        .get("critical_observation")?
+        .get(field)?
+        .as_i64()
+        .and_then(|v| u64::try_from(v).ok())
+        .filter(|v| *v > 0)
+}
+
+fn critical_time_range_ns<'a>(
+    associated: impl Iterator<Item = &'a CorrelationEvidence>,
+    field: &str,
+) -> (u64, u64) {
+    let values = associated
+        .filter_map(|e| critical_receipt_field_ns(e, field))
+        .collect::<Vec<_>>();
+    (
+        values.iter().copied().min().unwrap_or(0),
+        values.iter().copied().max().unwrap_or(0),
+    )
+}
 
 #[derive(Default)]
 struct SubjectState {
@@ -1206,6 +1238,10 @@ impl EventTimeCorrelator {
                 .filter(|v| *v > 0)
                 .max()
                 .unwrap_or(0);
+            let core_received_range =
+                critical_time_range_ns(associated.iter().copied(), "core_received_at_ns");
+            let durable_admission_range =
+                critical_time_range_ns(associated.iter().copied(), "durable_accepted_at_ns");
             let mut coverage_reasons = state.coverage_reasons.iter().cloned().collect::<Vec<_>>();
             coverage_reasons.extend(self.generation_loss_reasons.iter().cloned());
             coverage_reasons.sort();
@@ -1261,6 +1297,8 @@ impl EventTimeCorrelator {
                     event_time_progress_ns: applicable_event_time_progress,
                     observation_time_range_ns: (min_time, max_time),
                     receipt_time_range_ns: (receipt_min, receipt_max),
+                    core_received_time_range_ns: core_received_range,
+                    durable_admission_time_range_ns: durable_admission_range,
                     time_quality: open.opening.time_quality.clone(),
                     qualification: qualification.to_string(),
                     finalization: finalization.to_string(),

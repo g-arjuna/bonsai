@@ -172,6 +172,8 @@ pub enum ObservationReceiptAdmission {
     DurablyAccepted {
         lifecycle: String,
         stale_for_current_projection: bool,
+        core_received_at_ns: i64,
+        durable_accepted_at_ns: i64,
     },
     DuplicateAlreadyDurable,
     Conflict,
@@ -203,6 +205,9 @@ pub struct StoredObservationReceipt {
     pub authority_instance: u64,
     pub collector_session_generation: u64,
     pub execution_generation: u64,
+    pub collector_received_at_ns: i64,
+    pub core_received_at_ns: i64,
+    pub durable_accepted_at_ns: i64,
     pub projection_state: String,
     pub record_proto: Vec<u8>,
 }
@@ -490,6 +495,8 @@ impl SqliteStore {
                 Ok(_) => Ok(ObservationReceiptAdmission::DurablyAccepted {
                     lifecycle,
                     stale_for_current_projection,
+                    core_received_at_ns: record.core_received_at_ns,
+                    durable_accepted_at_ns: now,
                 }),
                 Err(rusqlite::Error::SqliteFailure(err, _))
                     if err.code == rusqlite::ErrorCode::ConstraintViolation =>
@@ -671,7 +678,8 @@ impl SqliteStore {
                         collector_epoch, collector_sequence, target_address, device_identity,
                         scope, interface_name, plan_id, session_id, is_delete, lifecycle,
                         payload_sha256, evidence_sha256, authority_epoch, authority_instance,
-                        collector_session_generation, execution_generation, projection_state,
+                        collector_session_generation, execution_generation, collector_received_at_ns,
+                        core_received_at_ns, durable_accepted_at_ns, projection_state,
                         record_proto
                  FROM operational_observation_receipts
                  WHERE (projection_state IN ('untracked','projection_failed')
@@ -684,7 +692,7 @@ impl SqliteStore {
             let mut out = Vec::new();
             let mut bytes = 0usize;
             while let Some(row) = rows.next()? {
-                let record_proto: Vec<u8> = row.get(21)?;
+                let record_proto: Vec<u8> = row.get(24)?;
                 let record_len = record_proto.len();
                 if !out.is_empty() && bytes.saturating_add(record_len) > max_bytes {
                     break;
@@ -712,7 +720,10 @@ impl SqliteStore {
                         authority_instance: row.get::<_, i64>(17)?.max(0) as u64,
                         collector_session_generation: row.get::<_, i64>(18)?.max(0) as u64,
                         execution_generation: row.get::<_, i64>(19)?.max(0) as u64,
-                        projection_state: row.get(20)?,
+                        collector_received_at_ns: row.get(20)?,
+                        core_received_at_ns: row.get(21)?,
+                        durable_accepted_at_ns: row.get(22)?,
+                        projection_state: row.get(23)?,
                         record_proto,
                     });
                 }
@@ -744,7 +755,8 @@ impl SqliteStore {
                     collector_epoch, collector_sequence, target_address, device_identity,
                     scope, interface_name, plan_id, session_id, is_delete, lifecycle,
                     payload_sha256, evidence_sha256, authority_epoch, authority_instance,
-                    collector_session_generation, execution_generation, projection_state,
+                    collector_session_generation, execution_generation, collector_received_at_ns,
+                    core_received_at_ns, durable_accepted_at_ns, projection_state,
                     record_proto
              FROM operational_observation_receipts WHERE observation_id = ?1",
             params![observation_id],
@@ -770,8 +782,11 @@ impl SqliteStore {
                     authority_instance: row.get::<_, i64>(17)?.max(0) as u64,
                     collector_session_generation: row.get::<_, i64>(18)?.max(0) as u64,
                     execution_generation: row.get::<_, i64>(19)?.max(0) as u64,
-                    projection_state: row.get(20)?,
-                    record_proto: row.get(21)?,
+                    collector_received_at_ns: row.get(20)?,
+                    core_received_at_ns: row.get(21)?,
+                    durable_accepted_at_ns: row.get(22)?,
+                    projection_state: row.get(23)?,
+                    record_proto: row.get(24)?,
                 })
             },
         )
@@ -5187,6 +5202,7 @@ mod tests {
             ObservationReceiptAdmission::DurablyAccepted {
                 lifecycle,
                 stale_for_current_projection,
+                ..
             } => {
                 assert!(stale_for_current_projection);
                 assert_eq!(lifecycle, "stale_evidence");
@@ -5262,6 +5278,7 @@ mod tests {
             ObservationReceiptAdmission::DurablyAccepted {
                 lifecycle,
                 stale_for_current_projection,
+                ..
             } => {
                 assert!(!stale_for_current_projection);
                 assert_eq!(lifecycle, "reconnect_baseline");

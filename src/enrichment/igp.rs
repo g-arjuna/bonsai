@@ -185,6 +185,13 @@ pub struct StoredIgpObservation {
     pub acquisition_completed_at_ns: Option<i64>,
     /// Ingestion is local processing metadata, never source observation time.
     pub ingested_at_ns: i64,
+    /// Explicit clock-domain provenance for acquisition timestamps. Empty in
+    /// older durable records means unknown; it is never inferred later.
+    #[serde(default)]
+    pub acquisition_clock_domain: String,
+    /// Explicit clock-domain provenance for ingestion timestamps.
+    #[serde(default)]
+    pub ingestion_clock_domain: String,
     pub software_release: Option<String>,
     pub envelope_sha256: String,
     /// Digest of the semantic normalized content, excluding ingestion-time
@@ -1197,6 +1204,13 @@ pub fn observation_from_normalization(
     envelope_sha256: String,
     normalization: &IgpCaptureNormalization,
 ) -> Result<StoredIgpObservation> {
+    let production_core_clock = matches!(
+        identity.source_provenance.as_str(),
+        "experimental_shadow_acquisition"
+            | "feature_qualified_operational_acquisition"
+            | "admitted_live_acquisition_envelope"
+            | "qualified_historical_replay"
+    );
     let mut families = std::collections::BTreeMap::new();
     for summary in &normalization.families {
         let mut snapshot = StoredIgpFamilySnapshot {
@@ -1314,6 +1328,16 @@ pub fn observation_from_normalization(
         acquisition_started_at_ns: Some(acquisition_started_at_ns),
         acquisition_completed_at_ns: Some(acquisition_completed_at_ns),
         ingested_at_ns,
+        acquisition_clock_domain: if production_core_clock {
+            "core_host_realtime_clock".into()
+        } else {
+            "unknown_clock_domain".into()
+        },
+        ingestion_clock_domain: if production_core_clock {
+            "core_host_realtime_clock".into()
+        } else {
+            "unknown_clock_domain".into()
+        },
         software_release,
         envelope_sha256: envelope_sha256.clone(),
         normalization_sha256: Some(normalization_sha256),
@@ -1422,12 +1446,33 @@ pub async fn persist_observation(
     if let Err(error) = crate::temporal_igp_retention::retain_temporal_observation(
         store,
         observation,
-        crate::temporal_igp_retention::TemporalIgpRetentionConfig::default(),
+        crate::temporal_igp_retention::TemporalIgpRetentionConfig::effective(),
     )
     .await
     {
         metrics::counter!("bonsai_igp_temporal_retention_write_errors_total").increment(1);
         tracing::warn!(%error, capture_id = %observation.identity.capture_id, "temporal IGP evidence retention failed");
+        let started = observation
+            .acquisition_started_at_ns
+            .unwrap_or(observation.ingested_at_ns);
+        if let Err(gap_error) =
+            crate::temporal_igp_retention::record_temporal_acquisition_gap_for_scope(
+                store,
+                &observation.identity.canonical_device_id,
+                &observation.identity.acquisition_profile,
+                started,
+                "temporal_retention_write_failure",
+                &format!(
+                    "capture {} retention failed: {error}",
+                    observation.identity.capture_id
+                ),
+            )
+            .await
+        {
+            metrics::counter!("bonsai_igp_temporal_coverage_loss_accounting_errors_total")
+                .increment(1);
+            tracing::warn!(%gap_error, "temporal retention failure could not be accounted as coverage loss");
+        }
     }
     Ok(id)
 }
@@ -1793,6 +1838,8 @@ pub async fn record_acquisition_failure(
                     acquisition_started_at_ns: None,
                     acquisition_completed_at_ns: None,
                     ingested_at_ns: now,
+                    acquisition_clock_domain: "unknown_clock_domain".into(),
+                    ingestion_clock_domain: "core_host_realtime_clock".into(),
                     software_release: None,
                     envelope_sha256: failure_digest,
                     normalization_sha256: None,

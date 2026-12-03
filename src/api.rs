@@ -133,6 +133,9 @@ fn apply_stored_critical_metadata(
         metadata.authority_instance = stored.authority_instance;
         metadata.collector_session_generation = stored.collector_session_generation;
         metadata.execution_generation = stored.execution_generation;
+        metadata.collector_received_at_ns = stored.collector_received_at_ns;
+        metadata.core_received_at_ns = stored.core_received_at_ns;
+        metadata.durable_accepted_at_ns = stored.durable_accepted_at_ns;
         metadata.lifecycle = stored.lifecycle.clone();
     }
 }
@@ -491,6 +494,8 @@ impl<S: BonsaiStore> BonsaiService<S> {
                 collector_epoch: wire.collector_epoch.clone(),
                 collector_sequence: wire.collector_sequence,
                 collector_received_at_ns: wire.collector_received_at_ns,
+                core_received_at_ns: 0,
+                durable_accepted_at_ns: 0,
                 event_time_quality: wire.event_time_quality.clone(),
                 device_identity: String::new(),
                 scope: String::new(),
@@ -835,6 +840,8 @@ impl<S: BonsaiStore> BonsaiService<S> {
             crate::sqlite_store::ObservationReceiptAdmission::DurablyAccepted {
                 lifecycle,
                 stale_for_current_projection,
+                core_received_at_ns,
+                durable_accepted_at_ns,
             } => {
                 if let Some(metadata) = telemetry.critical_observation.as_mut() {
                     // Consume the atomic admission boundary explicitly. The
@@ -843,6 +850,8 @@ impl<S: BonsaiStore> BonsaiService<S> {
                     // boundary: stale-for-current evidence is always carried
                     // forward as historical lifecycle evidence, regardless of
                     // whether any graph authority fence exists yet.
+                    metadata.core_received_at_ns = core_received_at_ns;
+                    metadata.durable_accepted_at_ns = durable_accepted_at_ns;
                     metadata.lifecycle = if stale_for_current_projection {
                         crate::observation::ObservationLifecycle::StaleEvidence
                             .as_str()

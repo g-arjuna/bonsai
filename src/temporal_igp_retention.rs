@@ -30,6 +30,36 @@ pub struct TemporalIgpRetentionConfig {
     pub max_concurrent_analysis: usize,
 }
 
+impl TemporalIgpRetentionConfig {
+    /// Effective runtime configuration. Defaults are the safe compiled values;
+    /// operators may bound or widen them through explicit environment overrides
+    /// without a configuration-file redesign. Invalid values fail closed to the
+    /// compiled default rather than disabling a bound.
+    pub fn effective() -> Self {
+        let mut config = Self::default();
+        if let Some(v) = env_usize("BONSAI_OI5_RETENTION_MAX_SNAPSHOTS_PER_SCOPE") {
+            config.max_snapshots_per_scope = v.max(1);
+        }
+        if let Some(v) = env_usize("BONSAI_OI5_RETENTION_MAX_GLOBAL_SNAPSHOT_BYTES") {
+            config.max_global_snapshot_bytes = v.max(1024);
+        }
+        if let Some(v) = env_usize("BONSAI_OI5_RETENTION_MAX_SNAPSHOT_BYTES") {
+            config.max_snapshot_bytes = v.max(1024);
+        }
+        if let Some(v) = env_usize("BONSAI_OI5_RETENTION_AGE_NS") {
+            config.retention_age_ns = (v as i64).max(1_000_000);
+        }
+        if let Some(v) = env_usize("BONSAI_OI5_MAX_CONCURRENT_ANALYSIS") {
+            config.max_concurrent_analysis = v.clamp(1, 64);
+        }
+        config
+    }
+}
+
+fn env_usize(name: &str) -> Option<usize> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
 impl Default for TemporalIgpRetentionConfig {
     fn default() -> Self {
         Self {
@@ -81,10 +111,22 @@ pub struct TemporalIgpCoverageGap {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TemporalIgpGapEvictionSummary {
+    pub scope_key: String,
+    pub canonical_device_id: String,
+    pub acquisition_profile: String,
+    pub evicted_count: usize,
+    pub oldest_evicted_started_at_ns: i64,
+    pub newest_evicted_started_at_ns: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TemporalIgpRetentionIndex {
     pub schema_version: String,
     pub snapshots: Vec<TemporalIgpSnapshotDescriptor>,
     pub coverage_gaps: Vec<TemporalIgpCoverageGap>,
+    #[serde(default)]
+    pub coverage_gap_evictions: Vec<TemporalIgpGapEvictionSummary>,
     pub retained_bytes: usize,
     pub evicted_snapshot_count: usize,
     pub last_updated_at_ns: i64,
@@ -96,6 +138,7 @@ impl Default for TemporalIgpRetentionIndex {
             schema_version: TEMPORAL_IGP_RETENTION_SCHEMA.into(),
             snapshots: Vec::new(),
             coverage_gaps: Vec::new(),
+            coverage_gap_evictions: Vec::new(),
             retained_bytes: 0,
             evicted_snapshot_count: 0,
             last_updated_at_ns: 0,
@@ -139,10 +182,30 @@ fn validate_index(index: &TemporalIgpRetentionIndex) -> Result<()> {
         bail!("temporal IGP retention index bounds exceeded")
     }
     let mut ids = std::collections::BTreeSet::new();
+    let mut accounted_bytes = 0usize;
     for snapshot in &index.snapshots {
         if !ids.insert(snapshot.snapshot_id.clone()) {
             bail!("duplicate temporal IGP snapshot descriptor")
         }
+        if snapshot.snapshot_id.is_empty()
+            || snapshot.capture_id.is_empty()
+            || snapshot.batch_identity.is_empty()
+            || snapshot.content_sha256.len() != 64
+            || !snapshot
+                .content_sha256
+                .chars()
+                .all(|c| c.is_ascii_hexdigit())
+            || snapshot.snapshot_bytes == 0
+            || snapshot.acquisition_started_at_ns <= 0
+            || snapshot.acquisition_completed_at_ns < snapshot.acquisition_started_at_ns
+            || snapshot.eviction_state != "retained"
+        {
+            bail!("malformed temporal IGP snapshot descriptor accounting")
+        }
+        accounted_bytes = accounted_bytes.saturating_add(snapshot.snapshot_bytes);
+    }
+    if accounted_bytes != index.retained_bytes {
+        bail!("temporal IGP retention index byte accounting mismatch")
     }
     Ok(())
 }
@@ -198,6 +261,58 @@ fn descriptor_for(
         lsdb_coverage: population.lsdb_family.population_coverage,
         declared_scope: population.lsdb_family.declared_scope,
         eviction_state: "retained".into(),
+    }
+}
+
+fn account_evicted_gaps(
+    index: &mut TemporalIgpRetentionIndex,
+    evicted: Vec<TemporalIgpCoverageGap>,
+) {
+    for gap in evicted {
+        if let Some(summary) = index
+            .coverage_gap_evictions
+            .iter_mut()
+            .find(|summary| summary.scope_key == gap.scope_key)
+        {
+            summary.evicted_count = summary.evicted_count.saturating_add(1);
+            summary.oldest_evicted_started_at_ns =
+                summary.oldest_evicted_started_at_ns.min(gap.started_at_ns);
+            summary.newest_evicted_started_at_ns =
+                summary.newest_evicted_started_at_ns.max(gap.started_at_ns);
+        } else {
+            index
+                .coverage_gap_evictions
+                .push(TemporalIgpGapEvictionSummary {
+                    scope_key: gap.scope_key,
+                    canonical_device_id: gap.canonical_device_id,
+                    acquisition_profile: gap.acquisition_profile,
+                    evicted_count: 1,
+                    oldest_evicted_started_at_ns: gap.started_at_ns,
+                    newest_evicted_started_at_ns: gap.started_at_ns,
+                });
+        }
+    }
+    index
+        .coverage_gap_evictions
+        .sort_by_key(|summary| summary.scope_key.clone());
+    if index.coverage_gap_evictions.len() > 256 {
+        let excess = index.coverage_gap_evictions.len() - 256;
+        index.coverage_gap_evictions.drain(0..excess);
+    }
+}
+
+fn drain_gap_ceiling(index: &mut TemporalIgpRetentionIndex) {
+    index.coverage_gaps.sort_by_key(|gap| {
+        (
+            gap.started_at_ns,
+            gap.scope_key.clone(),
+            gap.evidence_ref.clone(),
+        )
+    });
+    if index.coverage_gaps.len() > MAX_TEMPORAL_GAP_ENTRIES {
+        let excess = index.coverage_gaps.len() - MAX_TEMPORAL_GAP_ENTRIES;
+        let evicted: Vec<_> = index.coverage_gaps.drain(0..excess).collect();
+        account_evicted_gaps(index, evicted);
     }
 }
 
@@ -272,10 +387,7 @@ fn enforce_bounds(
             gap.evidence_ref.clone(),
         )
     });
-    if index.coverage_gaps.len() > MAX_TEMPORAL_GAP_ENTRIES {
-        let excess = index.coverage_gaps.len() - MAX_TEMPORAL_GAP_ENTRIES;
-        index.coverage_gaps.drain(0..excess);
-    }
+    drain_gap_ceiling(index);
     evicted
 }
 
@@ -502,10 +614,7 @@ pub async fn record_temporal_acquisition_gap(
                     gap.evidence_ref.clone(),
                 )
             });
-            if index.coverage_gaps.len() > MAX_TEMPORAL_GAP_ENTRIES {
-                let excess = index.coverage_gaps.len() - MAX_TEMPORAL_GAP_ENTRIES;
-                index.coverage_gaps.drain(0..excess);
-            }
+            drain_gap_ceiling(&mut index);
             validate_index(&index)?;
             Ok((
                 vec![ConfigItemRecord {
@@ -523,6 +632,166 @@ pub async fn record_temporal_acquisition_gap(
         })
         .await?;
     Ok(())
+}
+
+/// Record explicit coverage loss when only canonical scope identity is
+/// available (for example a temporal-retention write failure after the IGP
+/// current-state transaction). This is deliberately conservative uncertainty
+/// evidence, not proof that acquisition itself failed.
+pub async fn record_temporal_acquisition_gap_for_scope(
+    store: &GraphStore,
+    canonical_device_id: &str,
+    acquisition_profile: &str,
+    started_at_ns: i64,
+    gap_kind: &str,
+    detail: &str,
+) -> Result<()> {
+    if started_at_ns <= 0 || gap_kind.trim().is_empty() || gap_kind.len() > 96 {
+        bail!("temporal IGP coverage-gap metadata is malformed")
+    }
+    let detail: String = detail
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\0')
+        .take(200)
+        .collect();
+    let scope_key = format!(
+        "{}\u{0}{}\u{0}{}\u{0}{}",
+        canonical_device_id,
+        crate::enrichment::native_routing::NATIVE_ROUTING_IDENTITY_SCOPE,
+        crate::enrichment::native_routing::NATIVE_ROUTING_DEFAULT_NAMESPACE,
+        acquisition_profile
+    );
+    let evidence_ref = format!(
+        "igp-coverage-gap-{}",
+        hex::encode(Sha256::digest(
+            format!("{scope_key}\0{started_at_ns}\0{gap_kind}\0{detail}").as_bytes()
+        ))
+    );
+    let canonical = canonical_device_id.to_string();
+    let profile = acquisition_profile.to_string();
+    let kind = gap_kind.to_string();
+    store
+        .compare_write_config_items(vec![TEMPORAL_IGP_INDEX_ID.to_string()], move |existing| {
+            let mut index =
+                load_index(existing.get(TEMPORAL_IGP_INDEX_ID).and_then(|x| x.as_ref()))?;
+            if index
+                .coverage_gaps
+                .iter()
+                .any(|gap| gap.evidence_ref == evidence_ref)
+            {
+                return Ok((Vec::new(), ()));
+            }
+            index.coverage_gaps.push(TemporalIgpCoverageGap {
+                scope_key,
+                canonical_device_id: canonical,
+                acquisition_profile: profile,
+                started_at_ns,
+                gap_kind: kind,
+                detail,
+                evidence_ref,
+            });
+            index.last_updated_at_ns = crate::graph::common::now_ns();
+            drain_gap_ceiling(&mut index);
+            validate_index(&index)?;
+            Ok((
+                vec![ConfigItemRecord {
+                    id: TEMPORAL_IGP_INDEX_ID.into(),
+                    config_class: TEMPORAL_IGP_INDEX_CLASS.into(),
+                    vendor: "frr".into(),
+                    name: "global".into(),
+                    version: "1".into(),
+                    content_json: serde_json::to_string(&index)?,
+                    enabled: true,
+                    created_by: "oi5-temporal-retention".into(),
+                }],
+                (),
+            ))
+        })
+        .await
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TemporalRetentionMaintenanceStats {
+    pub newly_expired_snapshots: usize,
+    pub reclaimed_snapshot_records: usize,
+}
+
+/// Periodic retention maintenance independent of new capture arrivals. The
+/// index remains the durable eviction/coverage accounting surface; disabled
+/// snapshot payload rows are reclaimed opportunistically in bounded batches.
+/// Physical Ladybug file compaction is a database-engine concern and is not
+/// claimed here.
+pub async fn maintain_temporal_retention(
+    store: &GraphStore,
+    config: TemporalIgpRetentionConfig,
+) -> Result<TemporalRetentionMaintenanceStats> {
+    let now = crate::graph::common::now_ns();
+    let mut stats = TemporalRetentionMaintenanceStats::default();
+    let pre_index = read_retention_index(store).await?;
+    let mut write_ids = vec![TEMPORAL_IGP_INDEX_ID.to_string()];
+    write_ids.extend(
+        pre_index
+            .snapshots
+            .iter()
+            .map(|snapshot| snapshot_item_id(&snapshot.snapshot_id)),
+    );
+    let evicted_ids = store
+        .compare_write_config_items(write_ids, move |existing| {
+            let mut index =
+                load_index(existing.get(TEMPORAL_IGP_INDEX_ID).and_then(|x| x.as_ref()))?;
+            let before: std::collections::BTreeSet<String> = index
+                .snapshots
+                .iter()
+                .map(|snapshot| snapshot.snapshot_id.clone())
+                .collect();
+            let mut evicted = enforce_bounds(&mut index, config, now);
+            evicted.retain(|id| before.contains(id));
+            if evicted.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            index.last_updated_at_ns = now;
+            validate_index(&index)?;
+            let mut writes = vec![ConfigItemRecord {
+                id: TEMPORAL_IGP_INDEX_ID.into(),
+                config_class: TEMPORAL_IGP_INDEX_CLASS.into(),
+                vendor: "frr".into(),
+                name: "global".into(),
+                version: "1".into(),
+                content_json: serde_json::to_string(&index)?,
+                enabled: true,
+                created_by: "oi5-temporal-retention".into(),
+            }];
+            // Payload rows are first atomically disabled with the index update;
+            // reclamation below removes a bounded number of those tombstones in
+            // later exact-class transactions.
+            for evicted_id in &evicted {
+                writes.push(ConfigItemRecord {
+                    id: snapshot_item_id(evicted_id),
+                    config_class: TEMPORAL_IGP_SNAPSHOT_CLASS.into(),
+                    vendor: "frr".into(),
+                    name: "evicted".into(),
+                    version: "1".into(),
+                    content_json: String::new(),
+                    enabled: false,
+                    created_by: "oi5-temporal-retention".into(),
+                });
+            }
+            Ok((writes, evicted))
+        })
+        .await?;
+    stats.newly_expired_snapshots = evicted_ids.len();
+    let disabled = store
+        .list_disabled_config_items_bounded(TEMPORAL_IGP_SNAPSHOT_CLASS, 64)
+        .await?;
+    for item in disabled {
+        if store
+            .delete_config_item_if_exact_class(&item.id, TEMPORAL_IGP_SNAPSHOT_CLASS)
+            .await?
+        {
+            stats.reclaimed_snapshot_records = stats.reclaimed_snapshot_records.saturating_add(1);
+        }
+    }
+    Ok(stats)
 }
 
 pub async fn read_retention_index(store: &GraphStore) -> Result<TemporalIgpRetentionIndex> {
@@ -546,6 +815,52 @@ pub async fn read_temporal_snapshot(
     if record.schema_version != TEMPORAL_IGP_RETENTION_SCHEMA {
         bail!("temporal IGP snapshot schema mismatch")
     }
+    let population = IgpTemporalPopulation::from_retained_observation(
+        &record.observation,
+        "ospf_neighbors",
+        "ospf_lsdb",
+    )
+    .map_err(|e| {
+        anyhow::anyhow!("stored temporal snapshot is not a valid comparable population: {e}")
+    })?;
+    validate_stored_observation(&record.observation)?;
+    let expected_content = sha256_json(&(&record.observation, &population.evidence_revision))?;
+    let descriptor = &record.descriptor;
+    let expected_snapshot_id = format!(
+        "snap-{}",
+        hex::encode(Sha256::digest(
+            format!(
+                "{}\u{0}{}\u{0}{}",
+                record.observation.identity.canonical_device_id,
+                record.observation.identity.capture_id,
+                population.evidence_revision
+            )
+            .as_bytes()
+        ))
+    );
+    if descriptor.snapshot_id != snapshot_id
+        || descriptor.snapshot_id != expected_snapshot_id
+        || descriptor.capture_id != record.observation.identity.capture_id
+        || descriptor.batch_identity != record.observation.batch_identity
+        || descriptor.canonical_device_id != record.observation.identity.canonical_device_id
+        || descriptor.identity_scope != record.observation.identity.identity_scope
+        || descriptor.network_namespace != record.observation.identity.network_namespace
+        || descriptor.acquisition_profile != record.observation.identity.acquisition_profile
+        || descriptor.acquisition_started_at_ns != population.acquisition_started_at_ns
+        || descriptor.acquisition_completed_at_ns != population.acquisition_completed_at_ns
+        || descriptor.ingested_at_ns != record.observation.ingested_at_ns
+        || descriptor.evidence_revision != population.evidence_revision
+        || descriptor.content_sha256 != expected_content
+        || descriptor.snapshot_bytes != item.content_json.len()
+    {
+        bail!("temporal IGP snapshot descriptor/content integrity mismatch")
+    }
+    // The index association is part of the durable contract. A live payload not
+    // described byte-for-byte by the enabled index cannot be selected as history.
+    let index = read_retention_index(store).await?;
+    if !index.snapshots.iter().any(|entry| entry == descriptor) {
+        bail!("temporal IGP snapshot is not exactly associated with the retention index")
+    }
     Ok(Some(record))
 }
 
@@ -561,13 +876,31 @@ pub fn select_before_after<'a>(
     Option<&'a TemporalIgpSnapshotDescriptor>,
     Option<&'a TemporalIgpSnapshotDescriptor>,
 ) {
+    // Candidate selection must skip nearer evidence that cannot support the
+    // comparison at all. Otherwise one partial, evicted, wrong-scope or
+    // synthetic/replay capture permanently hides an older/newer usable capture.
+    // Authority pairing is enforced below so live evidence is never silently
+    // compared with a synthetic control or a different authority generation.
     let mut candidates: Vec<_> = index
         .snapshots
         .iter()
         .filter(|snapshot| {
             snapshot.canonical_device_id == canonical_device_id
                 && snapshot.acquisition_profile == acquisition_profile
+                && snapshot.identity_scope
+                    == crate::enrichment::native_routing::NATIVE_ROUTING_IDENTITY_SCOPE
+                && snapshot.network_namespace
+                    == crate::enrichment::native_routing::NATIVE_ROUTING_DEFAULT_NAMESPACE
                 && snapshot.eviction_state == "retained"
+                && snapshot.adjacency_coverage == ScopedPopulationCoverage::Complete
+                && snapshot.lsdb_coverage == ScopedPopulationCoverage::Complete
+                && snapshot.declared_scope == AcquisitionScopeContract::CompleteScopedTable
+                && matches!(
+                    snapshot.acquisition_authority.as_str(),
+                    "admitted_live_acquisition"
+                        | "qualified_historical_replay_no_live_authority"
+                        | "synthetic_control_no_operational_authority"
+                )
         })
         .collect();
     candidates.sort_by_key(|snapshot| {
@@ -591,6 +924,12 @@ pub fn select_before_after<'a>(
         .filter(|snapshot| {
             snapshot.acquisition_started_at_ns >= episode_receipt_start_ns
                 && Some(snapshot.capture_id.as_str()) != before.map(|b| b.capture_id.as_str())
+                && Some(snapshot.batch_identity.as_str())
+                    != before.map(|b| b.batch_identity.as_str())
+                && before.is_none_or(|b| {
+                    b.acquisition_authority == snapshot.acquisition_authority
+                        && b.synthetic_control == snapshot.synthetic_control
+                })
         })
         .min_by_key(|snapshot| {
             (
@@ -719,5 +1058,66 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["middle", "late"]);
         assert_eq!(index.evicted_snapshot_count, 1);
+    }
+
+    #[test]
+    fn unusable_nearest_capture_does_not_obscure_eligible_before_after_candidate() {
+        let mut index = TemporalIgpRetentionIndex::default();
+        index
+            .snapshots
+            .push(descriptor("eligible-before", "dev", 10, 20, 1));
+        let mut partial_before = descriptor("partial-nearest-before", "dev", 30, 40, 1);
+        partial_before.lsdb_coverage = ScopedPopulationCoverage::Partial;
+        index.snapshots.push(partial_before);
+        let mut partial_after = descriptor("partial-nearest-after", "dev", 50, 55, 1);
+        partial_after.adjacency_coverage = ScopedPopulationCoverage::Partial;
+        index.snapshots.push(partial_after);
+        index
+            .snapshots
+            .push(descriptor("eligible-after", "dev", 60, 70, 1));
+        let (before, after) = select_before_after(&index, "dev", "profile", 45);
+        assert_eq!(before.unwrap().snapshot_id, "eligible-before");
+        assert_eq!(after.unwrap().snapshot_id, "eligible-after");
+
+        let mut synthetic_after = descriptor("synthetic-after", "dev", 60, 70, 1);
+        synthetic_after.acquisition_authority = "synthetic_control_no_operational_authority".into();
+        synthetic_after.synthetic_control = true;
+        index.snapshots.clear();
+        index
+            .snapshots
+            .push(descriptor("live-before", "dev", 10, 20, 1));
+        index.snapshots.push(synthetic_after);
+        index
+            .snapshots
+            .push(descriptor("live-after", "dev", 80, 90, 1));
+        let (_, after) = select_before_after(&index, "dev", "profile", 45);
+        assert_eq!(after.unwrap().snapshot_id, "live-after");
+    }
+
+    #[test]
+    fn evicted_coverage_gaps_leave_scope_qualified_uncertainty_accounting() {
+        let mut index = TemporalIgpRetentionIndex::default();
+        for i in 0..(MAX_TEMPORAL_GAP_ENTRIES + 3) {
+            index.coverage_gaps.push(TemporalIgpCoverageGap {
+                scope_key: "dev-scope".into(),
+                canonical_device_id: "dev".into(),
+                acquisition_profile: "profile".into(),
+                started_at_ns: i as i64 + 10,
+                gap_kind: "test_gap".into(),
+                detail: String::new(),
+                evidence_ref: format!("gap-{i}"),
+            });
+        }
+        drain_gap_ceiling(&mut index);
+        assert_eq!(index.coverage_gaps.len(), MAX_TEMPORAL_GAP_ENTRIES);
+        let summary = index
+            .coverage_gap_evictions
+            .iter()
+            .find(|summary| summary.scope_key == "dev-scope")
+            .expect("eviction summary");
+        assert_eq!(summary.evicted_count, 3);
+        assert_eq!(summary.oldest_evicted_started_at_ns, 10);
+        assert_eq!(summary.newest_evicted_started_at_ns, 12);
+        assert!(validate_index(&index).is_ok());
     }
 }

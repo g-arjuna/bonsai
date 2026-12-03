@@ -30,6 +30,11 @@ pub const OI5_PENDING_CONFIG_CLASS: &str = "oi5_temporal_reconciliation_state";
 pub const OI5_PENDING_SCHEMA: &str = "oi5-pending-reconciliation-v1";
 pub const MAX_EPISODES_PER_SWEEP: u32 = 64;
 pub const MAX_BMP_JOURNAL_CONTROL_SCAN_LINES: usize = 100_000;
+pub const OI5_DISCOVERY_CURSOR_CLASS: &str = "oi5_temporal_episode_discovery_cursor";
+pub const OI5_DISCOVERY_CURSOR_ID: &str = "oi5-temporal-episode-discovery-cursor-v1";
+pub const OI5_DISCOVERY_PAGE_SIZE: u32 = 16;
+pub const MAX_OI5_PENDING_STATES_PER_SWEEP: u32 = 256;
+pub const OI5_TERMINAL_STATE_RETENTION_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Oi5ReconciliationState {
@@ -48,6 +53,10 @@ pub struct Oi5ReconciliationState {
     pub reconciliation_id: Option<String>,
     pub missing_prerequisites: Vec<String>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default)]
+    pub next_retry_at_ns: i64,
 }
 
 fn stable_id(parts: &[&str]) -> String {
@@ -210,14 +219,25 @@ pub fn bmp_control_from_journal(
     let mut first_ns = None::<i64>;
     let mut last_ns = None::<i64>;
     let mut scan_truncated = false;
+    let mut malformed_or_unreadable_records = 0usize;
+    let mut missing_session_epoch_records = 0usize;
 
     for (line_index, line) in reader.lines().enumerate() {
         if line_index >= MAX_BMP_JOURNAL_CONTROL_SCAN_LINES {
             scan_truncated = true;
             break;
         }
-        let Ok(line) = line else { continue };
+        let Ok(line) = line else {
+            malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
+            continue;
+        };
+        if line.len() > 1024 * 1024 {
+            malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
+            scan_truncated = true;
+            break;
+        }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            malformed_or_unreadable_records = malformed_or_unreadable_records.saturating_add(1);
             continue;
         };
         let line_no = line_index + 1;
@@ -279,6 +299,10 @@ pub fn bmp_control_from_journal(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let session_epoch = value.get("session_epoch").and_then(|v| v.as_u64());
+        if session_epoch.is_none() {
+            missing_session_epoch_records = missing_session_epoch_records.saturating_add(1);
+            continue;
+        }
         let session_key = format!(
             "{speaker}|{exporter_instance}|{}",
             session_epoch
@@ -411,10 +435,24 @@ pub fn bmp_control_from_journal(
                 "RD/local/Loc-RIB or otherwise non-default BMP peer evidence was not used for the default-scope control".into(),
             );
         }
+        if malformed_or_unreadable_records > 0 {
+            limitations.push(format!(
+                "bmp journal contained {malformed_or_unreadable_records} malformed, oversized or unreadable records"
+            ));
+        }
+        if missing_session_epoch_records > 0 {
+            limitations.push(format!(
+                "bmp journal contained {missing_session_epoch_records} records without a valid session epoch"
+            ));
+        }
         limitations
     };
 
-    if scan_truncated || peer_identity_overflow {
+    if scan_truncated
+        || peer_identity_overflow
+        || malformed_or_unreadable_records > 0
+        || missing_session_epoch_records > 0
+    {
         let mut limitations = base_limitations();
         limitations.push("bounded BMP journal scan or peer-identity ceiling was reached".into());
         return BmpControlEvidence {
@@ -500,17 +538,21 @@ pub fn bmp_control_from_journal(
             evidence_revision: revision,
         };
     }
+    let mut limitations = base_limitations();
+    limitations.push(
+        "peer establishment before the interval plus activity after it brackets the interval but does not prove uninterrupted session visibility".into(),
+    );
     BmpControlEvidence {
-        disposition: "positively_stable".into(),
+        disposition: "incomplete_visibility".into(),
         mapped_session_identity: mapped_sessions.first().cloned(),
         canonical_device: Some(canonical_device.into()),
         routing_scope,
         observation_started_at_ns: first_ns,
         observation_completed_at_ns: last_ns,
-        coverage: "complete_interval_coverage".into(),
+        coverage: "same_session_establishment_observed_before_and_activity_after_interval_continuity_unproven".into(),
         evidence_refs,
         contradictory_evidence_refs: Vec::new(),
-        limitations: base_limitations(),
+        limitations,
         evidence_revision: revision,
     }
 }
@@ -548,14 +590,59 @@ pub async fn process_episode(
 ) -> Result<Oi5ReconciliationState> {
     let now = crate::graph::common::now_ns();
     let state_id = reconciliation_state_id(&episode.episode_id);
-    let episode_key = stable_id(&[
-        &episode.episode_id,
-        &episode.canonical_subject,
-        &episode.interface_name,
-        &episode.opening_event_time_ns.to_string(),
-        &episode.association_end_event_time_ns.to_string(),
-        &episode.finalization,
-    ]);
+    let index = read_retention_index(store).await?;
+    let subject_for_revision = CanonicalOperationalSubject::parse(&episode.canonical_subject).ok();
+    let relevant_snapshot_revisions = subject_for_revision
+        .as_ref()
+        .map(|subject| {
+            index
+                .snapshots
+                .iter()
+                .filter(|snapshot| {
+                    snapshot.canonical_device_id == subject.device_identity
+                        && snapshot.acquisition_profile == IGP_FRR_ACQUISITION_PROFILE
+                })
+                .map(|snapshot| {
+                    format!(
+                        "{}:{}:{}",
+                        snapshot.snapshot_id, snapshot.evidence_revision, snapshot.eviction_state
+                    )
+                })
+                .chain(
+                    index
+                        .coverage_gaps
+                        .iter()
+                        .filter(|gap| {
+                            gap.canonical_device_id == subject.device_identity
+                                && gap.acquisition_profile == IGP_FRR_ACQUISITION_PROFILE
+                        })
+                        .map(|gap| format!("gap:{}:{}", gap.evidence_ref, gap.started_at_ns)),
+                )
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let episode_key = stable_id(
+        &[
+            episode.episode_id.clone(),
+            episode.canonical_subject.clone(),
+            episode.interface_name.clone(),
+            episode.opening_event_time_ns.to_string(),
+            episode.association_end_event_time_ns.to_string(),
+            episode.finalization.clone(),
+            episode.qualification.clone(),
+            episode.coverage.clone(),
+            episode.coverage_lost_evidence_count.to_string(),
+            relevant_snapshot_revisions.join("|"),
+            bmp_journal_path
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map(|metadata| metadata.len().to_string())
+                .unwrap_or_else(|| "no-bmp-journal".into()),
+            crate::temporal_topology_reconciliation::TEMPORAL_RECONCILIATION_SCHEMA_VERSION.into(),
+        ]
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>(),
+    );
     let existing_state = read_reconciliation_state(store, &episode.episode_id).await?;
     if let Some(existing) = &existing_state
         && existing.episode_evidence_key == episode_key
@@ -563,8 +650,10 @@ pub async fn process_episode(
     {
         return Ok(existing.clone());
     }
-    let receipt_start = i64::try_from(episode.receipt_time_range_ns.0).unwrap_or(0);
-    let receipt_end = i64::try_from(episode.receipt_time_range_ns.1).unwrap_or(receipt_start);
+    let (episode_boundary_start, episode_boundary_end, boundary_kind) =
+        crate::temporal_topology_reconciliation::episode_observation_boundary_ns(episode);
+    let receipt_start = i64::try_from(episode_boundary_start).unwrap_or(0);
+    let receipt_end = i64::try_from(episode_boundary_end).unwrap_or(receipt_start);
     let policy = TemporalReconciliationPolicy::default();
     let deadline = receipt_start
         .saturating_add(policy.max_after_capture_delay_ns)
@@ -588,6 +677,10 @@ pub async fn process_episode(
         reconciliation_id: None,
         missing_prerequisites: Vec::new(),
         last_error: None,
+        retry_count: existing_state.as_ref().map_or(0, |state| state.retry_count),
+        next_retry_at_ns: existing_state
+            .as_ref()
+            .map_or(0, |state| state.next_retry_at_ns),
     };
     let subject = match CanonicalOperationalSubject::parse(&episode.canonical_subject) {
         Ok(subject) => subject,
@@ -598,7 +691,6 @@ pub async fn process_episode(
             return Ok(state);
         }
     };
-    let index = read_retention_index(store).await?;
     let (before_descriptor, after_descriptor) = select_before_after(
         &index,
         &subject.device_identity,
@@ -626,6 +718,11 @@ pub async fn process_episode(
         state
             .missing_prerequisites
             .push("required_before_or_after_temporal_snapshot_unavailable_or_evicted".into());
+        if state.status == "awaiting_after_capture" {
+            state.retry_count = state.retry_count.saturating_add(1);
+            let backoff_secs = (state.retry_count.min(6) as i64) * 5;
+            state.next_retry_at_ns = now.saturating_add(backoff_secs * 1_000_000_000);
+        }
         write_reconciliation_state(store, &state).await?;
         return Ok(state);
     }
@@ -680,24 +777,62 @@ pub async fn process_episode(
             return Ok(state);
         }
     };
-    let bmp_control = bmp_journal_path.map_or_else(
-        || BmpControlEvidence::unknown("bmp journal path unavailable in this runtime"),
-        |path| bmp_control_from_journal(path, &subject.device_identity, receipt_start, receipt_end),
-    );
+    let bmp_journal_path_for_analysis = bmp_journal_path.map(|path| path.to_path_buf());
+    let bmp_device_identity = subject.device_identity.clone();
+    // A shared clock is claimed only when both the episode boundary and both
+    // capture timestamps carry explicit core-host clock provenance. Remote
+    // collector receipt time, legacy episodes, synthetic controls and older
+    // durable rows honestly remain ClockAlignment::Unknown. Zero is not an
+    // invented cross-clock uncertainty: it is the same realtime clock domain.
+    let core_clock = "core_host_realtime_clock";
+    let clock_alignment = if boundary_kind != "collector_receipt_clock_unproven"
+        && before.acquisition_clock_domain == core_clock
+        && before.ingestion_clock_domain == core_clock
+        && after.acquisition_clock_domain == core_clock
+        && after.ingestion_clock_domain == core_clock
+    {
+        ClockAlignment::SharedTrustedLocalClock {
+            maximum_uncertainty_ns: 0,
+        }
+    } else {
+        ClockAlignment::Unknown
+    };
+    let gap_overlaps = |started_at_ns: i64| {
+        started_at_ns.saturating_add(policy.max_capture_interval_ns)
+            >= before.acquisition_completed_at_ns
+            && started_at_ns <= after.acquisition_started_at_ns
+    };
     let known_gaps = index
         .coverage_gaps
         .iter()
         .filter(|gap| {
             gap.canonical_device_id == subject.device_identity
                 && gap.acquisition_profile == IGP_FRR_ACQUISITION_PROFILE
-                && gap.started_at_ns > before.acquisition_completed_at_ns
-                && gap.started_at_ns < after.acquisition_started_at_ns
+                && gap_overlaps(gap.started_at_ns)
         })
-        .count();
+        .count()
+        + index
+            .coverage_gap_evictions
+            .iter()
+            .filter(|summary| {
+                summary.canonical_device_id == subject.device_identity
+                    && summary.acquisition_profile == IGP_FRR_ACQUISITION_PROFILE
+                    && (gap_overlaps(summary.oldest_evicted_started_at_ns)
+                        || gap_overlaps(summary.newest_evicted_started_at_ns)
+                        || (summary.oldest_evicted_started_at_ns
+                            <= before.acquisition_completed_at_ns
+                            && summary.newest_evicted_started_at_ns
+                                >= before.acquisition_completed_at_ns))
+            })
+            .count();
     let analysis_episode = episode.clone();
     let analysis_before = before.clone();
     let analysis_after = after.clone();
     let analysis = tokio::task::spawn_blocking(move || {
+        let bmp_control = bmp_journal_path_for_analysis.as_deref().map_or_else(
+            || BmpControlEvidence::unknown("bmp journal path unavailable in this runtime"),
+            |path| bmp_control_from_journal(path, &bmp_device_identity, receipt_start, receipt_end),
+        );
         reconcile_temporal_topology(TemporalReconciliationInput {
             episode: &analysis_episode,
             before: &analysis_before,
@@ -709,9 +844,7 @@ pub async fn process_episode(
             topology_limits: Default::default(),
             spf_limits: Default::default(),
             temporal_policy: policy,
-            clock_alignment: ClockAlignment::SharedTrustedLocalClock {
-                maximum_uncertainty_ns: 1_000_000,
-            },
+            clock_alignment,
             known_intervening_coverage_gaps: known_gaps,
         })
     })
@@ -737,19 +870,161 @@ pub async fn process_episode(
     Ok(state)
 }
 
-/// Bounded polling worker. Polling the durable OI-4 detection surface is
-/// deliberate: episodes survive process restart and after-captures naturally
-/// arrive later. Stable state identities coalesce repeat scans and replay.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+struct Oi5DiscoveryCursor {
+    fired_at_ns: i64,
+    detection_id: String,
+}
+
+async fn read_discovery_cursor(store: &GraphStore) -> Result<Oi5DiscoveryCursor> {
+    let Some(item) = store.get_config_item(OI5_DISCOVERY_CURSOR_ID).await? else {
+        return Ok(Oi5DiscoveryCursor::default());
+    };
+    if item.config_class != OI5_DISCOVERY_CURSOR_CLASS {
+        bail!("OI-5 discovery cursor storage-class collision")
+    }
+    Ok(serde_json::from_str(&item.content_json)?)
+}
+
+async fn write_discovery_cursor(store: &GraphStore, cursor: &Oi5DiscoveryCursor) -> Result<()> {
+    store
+        .upsert_config_item(ConfigItemRecord {
+            id: OI5_DISCOVERY_CURSOR_ID.into(),
+            config_class: OI5_DISCOVERY_CURSOR_CLASS.into(),
+            vendor: "frr".into(),
+            name: "global".into(),
+            version: "1".into(),
+            content_json: serde_json::to_string(cursor)?,
+            enabled: true,
+            created_by: "oi5-reconciliation-worker".into(),
+        })
+        .await
+}
+
+async fn admit_discovered_episode(
+    store: &GraphStore,
+    detection_id: &str,
+    episode: &OperationalEpisode,
+) -> Result<()> {
+    if read_reconciliation_state(store, &episode.episode_id)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let now = crate::graph::common::now_ns();
+    let policy = TemporalReconciliationPolicy::default();
+    let (boundary_start, _, _) =
+        crate::temporal_topology_reconciliation::episode_observation_boundary_ns(episode);
+    let receipt_start = i64::try_from(boundary_start).unwrap_or(now);
+    write_reconciliation_state(
+        store,
+        &Oi5ReconciliationState {
+            schema_version: OI5_PENDING_SCHEMA.into(),
+            state_id: reconciliation_state_id(&episode.episode_id),
+            episode_id: episode.episode_id.clone(),
+            episode_evidence_key: String::new(),
+            canonical_subject: episode.canonical_subject.clone(),
+            interface_name: episode.interface_name.clone(),
+            status: "discovered".into(),
+            created_at_ns: now,
+            updated_at_ns: now,
+            deadline_at_ns: receipt_start
+                .saturating_add(policy.max_after_capture_delay_ns)
+                .saturating_add(policy.max_capture_separation_ns),
+            before_snapshot_id: None,
+            after_snapshot_id: None,
+            reconciliation_id: None,
+            missing_prerequisites: vec!["durable_discovery_admitted_analysis_not_started".into()],
+            last_error: None,
+            retry_count: 0,
+            next_retry_at_ns: 0,
+        },
+    )
+    .await?;
+    let _ = detection_id;
+    Ok(())
+}
+
+async fn reclaim_terminal_states(store: &GraphStore) -> Result<usize> {
+    let now = crate::graph::common::now_ns();
+    let disabled = store
+        .list_disabled_config_items_bounded(OI5_PENDING_CONFIG_CLASS, 64)
+        .await?;
+    let mut reclaimed = 0usize;
+    for item in disabled {
+        let Ok(state) = serde_json::from_str::<Oi5ReconciliationState>(&item.content_json) else {
+            continue;
+        };
+        if state_is_terminal(&state.status)
+            && now.saturating_sub(state.updated_at_ns) > OI5_TERMINAL_STATE_RETENTION_NS
+            && store
+                .delete_config_item_if_exact_class(&item.id, OI5_PENDING_CONFIG_CLASS)
+                .await?
+        {
+            reclaimed = reclaimed.saturating_add(1);
+        }
+    }
+    Ok(reclaimed)
+}
+
+fn fair_state_order(
+    states: Vec<Oi5ReconciliationState>,
+    rotation: usize,
+) -> Vec<Oi5ReconciliationState> {
+    let mut by_subject: BTreeMap<String, std::collections::VecDeque<Oi5ReconciliationState>> =
+        BTreeMap::new();
+    for state in states {
+        by_subject
+            .entry(state.canonical_subject.clone())
+            .or_default()
+            .push_back(state);
+    }
+    for queue in by_subject.values_mut() {
+        let mut values: Vec<_> = queue.iter().cloned().collect();
+        values.sort_by_key(|state| (state.created_at_ns, state.episode_id.clone()));
+        *queue = values.into();
+    }
+    let keys: Vec<String> = by_subject.keys().cloned().collect();
+    let mut out = Vec::new();
+    if keys.is_empty() {
+        return out;
+    }
+    loop {
+        let mut progressed = false;
+        for offset in 0..keys.len() {
+            let key = &keys[(rotation + offset) % keys.len()];
+            if let Some(queue) = by_subject.get_mut(key)
+                && let Some(state) = queue.pop_front()
+            {
+                out.push(state);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
+}
+
+/// Restart-safe durable discovery plus fair bounded scheduling. Detection
+/// retention itself is a separate bounded evidence surface: this worker can
+/// guarantee eventual admission for episodes still visible to the cursor scan,
+/// but cannot recover OI-4 evidence that was evicted before first discovery.
+/// That boundary is explicit rather than claiming lossless discovery.
 pub fn spawn_temporal_reconciliation_worker(
     store: Arc<GraphStore>,
     bmp_journal_path: Option<std::path::PathBuf>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let config = TemporalIgpRetentionConfig::default();
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(
-            config.max_concurrent_analysis.max(1),
-        ));
+        let config = TemporalIgpRetentionConfig::effective();
+        let max_permits = config.max_concurrent_analysis.max(1);
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(max_permits));
         let in_flight = Arc::new(tokio::sync::Mutex::new(
+            std::collections::BTreeSet::<String>::new(),
+        ));
+        let active_subjects = Arc::new(tokio::sync::Mutex::new(
             std::collections::BTreeSet::<String>::new(),
         ));
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
@@ -758,109 +1033,226 @@ pub fn spawn_temporal_reconciliation_worker(
         loop {
             interval.tick().await;
             sweep = sweep.wrapping_add(1);
-            let mut episodes = BTreeMap::<String, OperationalEpisode>::new();
+            if sweep % 300 == 1 {
+                match crate::temporal_igp_retention::maintain_temporal_retention(&store, config)
+                    .await
+                {
+                    Ok(stats) => {
+                        metrics::counter!(
+                            "bonsai_oi5_retention_maintenance_expired_snapshots_total"
+                        )
+                        .increment(stats.newly_expired_snapshots as u64);
+                        metrics::counter!("bonsai_oi5_retention_snapshot_records_reclaimed_total")
+                            .increment(stats.reclaimed_snapshot_records as u64);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "OI-5 temporal retention maintenance failed");
+                    }
+                }
+                match reclaim_terminal_states(&store).await {
+                    Ok(reclaimed) => {
+                        metrics::counter!("bonsai_oi5_terminal_states_reclaimed_total")
+                            .increment(reclaimed as u64);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "OI-5 terminal reconciliation state reclamation failed");
+                    }
+                }
+            }
+
+            // Durable cursor discovery. State admission is written before cursor
+            // advancement; a crash can therefore duplicate idempotent admissions but
+            // cannot acknowledge an episode whose admission was lost.
+            let cursor = match read_discovery_cursor(&store).await {
+                Ok(cursor) => cursor,
+                Err(error) => {
+                    tracing::warn!(%error, "OI-5 discovery cursor read failed");
+                    continue;
+                }
+            };
             match store
-                .read_detections_filtered(
-                    MAX_EPISODES_PER_SWEEP,
-                    None,
-                    None,
-                    None,
-                    Some("interface_operational_episode".into()),
+                .read_detection_rule_page(
+                    "interface_operational_episode".into(),
+                    OI5_DISCOVERY_PAGE_SIZE,
+                    cursor.fired_at_ns,
+                    cursor.detection_id.clone(),
                 )
                 .await
             {
                 Ok(rows) => {
+                    metrics::gauge!("bonsai_oi5_discovery_page_rows").set(rows.len() as f64);
                     for row in rows {
-                        if let Ok(episode) =
-                            serde_json::from_str::<OperationalEpisode>(&row.features_json)
-                        {
-                            episodes.insert(episode.episode_id.clone(), episode);
+                        let next_cursor = Oi5DiscoveryCursor {
+                            fired_at_ns: row.fired_at_ns,
+                            detection_id: row.id.clone(),
+                        };
+                        let admitted =
+                            match serde_json::from_str::<OperationalEpisode>(&row.features_json) {
+                                Ok(episode) => {
+                                    admit_discovered_episode(&store, &row.id, &episode).await
+                                }
+                                Err(error) => {
+                                    let now = crate::graph::common::now_ns();
+                                    write_reconciliation_state(
+                                    &store,
+                                    &Oi5ReconciliationState {
+                                        schema_version: OI5_PENDING_SCHEMA.into(),
+                                        state_id: reconciliation_state_id(&row.id),
+                                        episode_id: row.id.clone(),
+                                        episode_evidence_key: String::new(),
+                                        canonical_subject: String::new(),
+                                        interface_name: String::new(),
+                                        status: "failed_closed".into(),
+                                        created_at_ns: now,
+                                        updated_at_ns: now,
+                                        deadline_at_ns: now,
+                                        before_snapshot_id: None,
+                                        after_snapshot_id: None,
+                                        reconciliation_id: None,
+                                        missing_prerequisites: Vec::new(),
+                                        last_error: Some(format!(
+                                            "persisted OI-4 episode payload is malformed: {error}"
+                                        )),
+                                        retry_count: 0,
+                                        next_retry_at_ns: 0,
+                                    },
+                                )
+                                .await
+                                }
+                            };
+                        if let Err(error) = admitted {
+                            metrics::counter!("bonsai_oi5_discovery_admission_failures_total")
+                                .increment(1);
+                            tracing::warn!(%error, detection_id=%row.id, "OI-5 durable episode admission failed; cursor not advanced past row");
+                            break;
+                        }
+                        if let Err(error) = write_discovery_cursor(&store, &next_cursor).await {
+                            tracing::warn!(%error, detection_id=%row.id, "OI-5 discovery cursor write failed");
+                            break;
                         }
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "OI-5 reconciliation worker could not read recent OI-4 episodes");
+                    tracing::warn!(%error, "OI-5 reconciliation worker could not page OI-4 episodes");
                 }
             }
 
-            // Recent-detection scans are intentionally bounded. To avoid losing
-            // work when more than that many newer episodes arrive before an
-            // after-capture, nonterminal states remain enabled and are scanned
-            // periodically through a bounded durable recovery queue. Terminal
-            // states are disabled and therefore do not crowd the queue. Exact
-            // episode payloads are re-read by their deterministic OI-4 detection
-            // identity rather than duplicating episode evidence into state.
-            if sweep % 15 == 1 {
-                match store
-                    .list_enabled_config_items_bounded(
-                        OI5_PENDING_CONFIG_CLASS,
-                        MAX_EPISODES_PER_SWEEP,
-                    )
-                    .await
-                {
-                    Ok(items) => {
-                        for item in items {
-                            if episodes.contains_key(&item.name) {
-                                continue;
-                            }
-                            match store
-                                .read_detections_filtered(
-                                    1,
-                                    Some(item.name.clone()),
-                                    None,
-                                    None,
-                                    Some("interface_operational_episode".into()),
-                                )
-                                .await
-                            {
-                                Ok(rows) => {
-                                    if let Some(row) = rows.first()
-                                        && row.id == item.name
-                                        && let Ok(episode) =
-                                            serde_json::from_str::<OperationalEpisode>(
-                                                &row.features_json,
-                                            )
-                                    {
-                                        episodes.insert(episode.episode_id.clone(), episode);
-                                    }
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, episode_id = %item.name, "OI-5 pending recovery could not re-read exact episode");
-                                }
-                            }
+            // Enabled state rows are the durable work queue. Terminal rows are
+            // disabled in storage and are never candidates for analysis permits.
+            let pending_states = match store
+                .list_enabled_config_items_bounded(
+                    OI5_PENDING_CONFIG_CLASS,
+                    MAX_OI5_PENDING_STATES_PER_SWEEP,
+                )
+                .await
+            {
+                Ok(items) => {
+                    if items.len() as u32 == MAX_OI5_PENDING_STATES_PER_SWEEP {
+                        metrics::counter!("bonsai_oi5_pending_scan_bound_exhausted_total")
+                            .increment(1);
+                    }
+                    items
+                        .into_iter()
+                        .filter_map(|item| {
+                            serde_json::from_str::<Oi5ReconciliationState>(&item.content_json).ok()
+                        })
+                        .collect::<Vec<_>>()
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "OI-5 reconciliation worker could not scan durable pending states");
+                    Vec::new()
+                }
+            };
+            let now = crate::graph::common::now_ns();
+            let queue_depth = pending_states.len();
+            let oldest_age_ms = pending_states
+                .iter()
+                .map(|state| now.saturating_sub(state.created_at_ns).max(0) / 1_000_000)
+                .max()
+                .unwrap_or(0);
+            metrics::gauge!("bonsai_oi5_pending_queue_depth").set(queue_depth as f64);
+            metrics::gauge!("bonsai_oi5_pending_oldest_age_ms").set(oldest_age_ms as f64);
+            let eligible = pending_states
+                .into_iter()
+                .filter(|state| {
+                    !state_is_terminal(&state.status)
+                        && (state.next_retry_at_ns == 0 || state.next_retry_at_ns <= now)
+                })
+                .collect::<Vec<_>>();
+            let ordered = fair_state_order(eligible, (sweep as usize).max(0));
+
+            for state in ordered {
+                if state.episode_evidence_key.is_empty() || !state_is_terminal(&state.status) {
+                    // Exact episode payloads remain in the OI-4 detection surface;
+                    // pending state is only scheduling/result metadata.
+                    let episode = match store
+                        .read_detections_filtered(
+                            1,
+                            Some(state.episode_id.clone()),
+                            None,
+                            None,
+                            Some("interface_operational_episode".into()),
+                        )
+                        .await
+                    {
+                        Ok(rows) => rows.first().and_then(|row| {
+                            serde_json::from_str::<OperationalEpisode>(&row.features_json).ok()
+                        }),
+                        Err(error) => {
+                            tracing::warn!(%error, episode_id=%state.episode_id, "OI-5 exact episode read failed");
+                            None
+                        }
+                    };
+                    let Some(episode) = episode else {
+                        let mut missing = state.clone();
+                        missing.status = "expired_analysis_window".into();
+                        missing.last_error =
+                            Some("OI-4 episode detection is no longer visible in retention".into());
+                        missing.updated_at_ns = crate::graph::common::now_ns();
+                        if let Err(error) = write_reconciliation_state(&store, &missing).await {
+                            tracing::warn!(%error, episode_id=%missing.episode_id, "OI-5 missing-episode terminal accounting failed");
+                        }
+                        continue;
+                    };
+                    {
+                        let mut active = in_flight.lock().await;
+                        if !active.insert(episode.episode_id.clone()) {
+                            continue;
+                        }
+                        let mut subjects = active_subjects.lock().await;
+                        if !subjects.insert(episode.canonical_subject.clone()) {
+                            active.remove(&episode.episode_id);
+                            continue;
                         }
                     }
-                    Err(error) => {
-                        tracing::warn!(%error, "OI-5 reconciliation worker could not scan durable pending states");
-                    }
-                }
-            }
-
-            for (episode_key, episode) in episodes {
-                {
-                    let mut active = in_flight.lock().await;
-                    if !active.insert(episode_key.clone()) {
+                    let Ok(permit) = semaphore.clone().try_acquire_owned() else {
+                        in_flight.lock().await.remove(&episode.episode_id);
+                        active_subjects
+                            .lock()
+                            .await
+                            .remove(&episode.canonical_subject);
                         continue;
-                    }
+                    };
+                    let worker_store = Arc::clone(&store);
+                    let path = bmp_journal_path.clone();
+                    let worker_in_flight = Arc::clone(&in_flight);
+                    let worker_subjects = Arc::clone(&active_subjects);
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        if let Err(error) =
+                            process_episode(&worker_store, &episode, path.as_deref()).await
+                        {
+                            metrics::counter!("bonsai_oi5_reconciliation_worker_errors_total")
+                                .increment(1);
+                            tracing::warn!(%error, episode_id = %episode.episode_id, "OI-5 reconciliation processing failed");
+                        }
+                        worker_in_flight.lock().await.remove(&episode.episode_id);
+                        worker_subjects
+                            .lock()
+                            .await
+                            .remove(&episode.canonical_subject);
+                    });
                 }
-                let Ok(permit) = semaphore.clone().try_acquire_owned() else {
-                    in_flight.lock().await.remove(&episode_key);
-                    continue;
-                };
-                let worker_store = Arc::clone(&store);
-                let path = bmp_journal_path.clone();
-                let worker_in_flight = Arc::clone(&in_flight);
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    if let Err(error) =
-                        process_episode(&worker_store, &episode, path.as_deref()).await
-                    {
-                        metrics::counter!("bonsai_oi5_reconciliation_worker_errors_total")
-                            .increment(1);
-                        tracing::warn!(%error, episode_id = %episode.episode_id, "OI-5 reconciliation processing failed");
-                    }
-                    worker_in_flight.lock().await.remove(&episode_key);
-                });
             }
         }
     })
@@ -1061,7 +1453,14 @@ mod tests {
             reported_state: "down".into(),
             interval_start_event_time_ns: 0,
             interval_end_event_time_ns: 0,
-            detail_json: "{}".into(),
+            detail_json: serde_json::json!({
+                "critical_observation": {
+                    "collector_received_at_ns": receipt_start,
+                    "core_received_at_ns": receipt_start,
+                    "durable_accepted_at_ns": receipt_start,
+                }
+            })
+            .to_string(),
         };
         let mut correlator =
             EventTimeCorrelator::new(crate::event_time_correlation::EventTimeCorrelationConfig {
@@ -1126,8 +1525,18 @@ mod tests {
             .timestamp_nanos_opt()
             .unwrap();
         let evidence = bmp_control_from_journal(&path, DEVICE, start, end);
-        assert_eq!(evidence.disposition, "positively_stable");
+        assert_eq!(evidence.disposition, "incomplete_visibility");
+        assert_eq!(
+            evidence.coverage,
+            "same_session_establishment_observed_before_and_activity_after_interval_continuity_unproven"
+        );
         assert!(evidence.limitations[0].contains("not prefix reachability"));
+        assert!(
+            evidence
+                .limitations
+                .iter()
+                .any(|item| item.contains("does not prove uninterrupted"))
+        );
         assert!(!evidence.evidence_refs.is_empty());
     }
 
@@ -1464,5 +1873,100 @@ mod tests {
                 .missing_prerequisites
                 .contains(&"absence_of_known_intervening_coverage_gaps".into())
         );
+    }
+
+    fn state_for(episode_id: &str, subject: &str, created: i64) -> Oi5ReconciliationState {
+        Oi5ReconciliationState {
+            schema_version: OI5_PENDING_SCHEMA.into(),
+            state_id: reconciliation_state_id(episode_id),
+            episode_id: episode_id.into(),
+            episode_evidence_key: "key".into(),
+            canonical_subject: subject.into(),
+            interface_name: "eth1".into(),
+            status: "pending".into(),
+            created_at_ns: created,
+            updated_at_ns: created,
+            deadline_at_ns: created + 1_000,
+            before_snapshot_id: None,
+            after_snapshot_id: None,
+            reconciliation_id: None,
+            missing_prerequisites: Vec::new(),
+            last_error: None,
+            retry_count: 0,
+            next_retry_at_ns: 0,
+        }
+    }
+
+    #[test]
+    fn fair_state_order_interleaves_high_rate_and_other_devices() {
+        let mut states = Vec::new();
+        for i in 0..8 {
+            states.push(state_for(&format!("hot-{i}"), "scope\0hot-device", i));
+        }
+        states.push(state_for("cold-0", "scope\0cold-device", 100));
+        states.push(state_for("cold-1", "scope\0cold-device", 101));
+        let ordered = fair_state_order(states, 0);
+        let first_subjects: Vec<_> = ordered
+            .iter()
+            .take(4)
+            .map(|state| state.canonical_subject.as_str())
+            .collect();
+        assert!(first_subjects.contains(&"scope\0cold-device"));
+        assert!(first_subjects.contains(&"scope\0hot-device"));
+        assert_eq!(ordered.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn durable_discovery_cursor_pages_more_than_latest_sweep_population() {
+        let path = graph_path("discovery-pagination");
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let base = crate::graph::common::now_ns() - 1_000_000;
+        for i in 0..(MAX_EPISODES_PER_SWEEP as i64 + 8) {
+            let mut episode = emitted_episode(2_000_100);
+            episode.episode_id = format!("fixture-episode-{i:03}");
+            episode.opening_event_time_ns = episode.opening_event_time_ns.saturating_add(i as u64);
+            let features = serde_json::to_string(&episode).unwrap();
+            store
+                .write_detection_with_identity(
+                    "192.0.2.11".into(),
+                    "interface_operational_episode".into(),
+                    "info".into(),
+                    features,
+                    "[\"fixture\"]".into(),
+                    0,
+                    base + i,
+                    String::new(),
+                    Vec::new(),
+                    Some(episode.episode_id.clone()),
+                )
+                .await
+                .unwrap();
+        }
+        let mut cursor = Oi5DiscoveryCursor::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..8 {
+            let page = store
+                .read_detection_rule_page(
+                    "interface_operational_episode".into(),
+                    OI5_DISCOVERY_PAGE_SIZE,
+                    cursor.fired_at_ns,
+                    cursor.detection_id.clone(),
+                )
+                .await
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            for row in page {
+                cursor = Oi5DiscoveryCursor {
+                    fired_at_ns: row.fired_at_ns,
+                    detection_id: row.id.clone(),
+                };
+                seen.insert(row.id);
+            }
+        }
+        assert_eq!(seen.len(), (MAX_EPISODES_PER_SWEEP + 8) as usize);
+        assert!(seen.contains("fixture-episode-000"));
+        assert!(seen.contains("fixture-episode-071"));
     }
 }

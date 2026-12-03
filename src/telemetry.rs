@@ -122,6 +122,14 @@ pub struct CriticalObservationMetadata {
     pub collector_epoch: String,
     pub collector_sequence: u64,
     pub collector_received_at_ns: i64,
+    /// Core-host realtime-clock time when the trusted ingest boundary received
+    /// the admission request. Zero means no core-local receipt measurement is
+    /// available (legacy/direct in-process evidence).
+    pub core_received_at_ns: i64,
+    /// Core-host realtime-clock time at which the durable receipt transaction
+    /// accepted the immutable evidence. Zero means the evidence has no durable
+    /// core admission boundary.
+    pub durable_accepted_at_ns: i64,
     pub event_time_quality: String,
     /// Canonical inventory identity and authorization scope resolved at the
     /// core admission boundary. These are intentionally absent from the

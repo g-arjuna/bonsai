@@ -22,6 +22,44 @@ pub struct ReconciliationQueryParams {
     pub limit: Option<u32>,
 }
 
+async fn operational_scope_currently_authorized(
+    state: &AppState,
+    target: &crate::config::TargetConfig,
+    subject: &crate::telemetry::CanonicalOperationalSubject,
+) -> Result<bool, ApiError> {
+    let canonical = crate::enrichment::native_routing::canonical_device_id(target);
+    if subject.device_identity != canonical {
+        return Ok(false);
+    }
+    let Some(store) = state.registry.sqlite_store() else {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "authority_store_unavailable",
+            "current authority bindings are unavailable; OI-5 evidence is fail-closed",
+        ));
+    };
+    let bindings = store
+        .list_exporter_bindings(
+            Some(&subject.scope),
+            Some(crate::collector_auth::COLLECTOR_PROTOCOL),
+            false,
+        )
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "authority_binding_query_failed",
+                "current authority binding lookup failed",
+            )
+        })?;
+    Ok(bindings.iter().any(|binding| {
+        binding.device_id == canonical
+            && target
+                .collector_id
+                .as_deref()
+                .is_some_and(|collector| collector == binding.exporter_id)
+    }))
+}
+
 pub async fn query(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -38,23 +76,39 @@ pub async fn query(
     }
     let canonical = crate::enrichment::native_routing::canonical_device_id(&target);
     let limit = params.limit.unwrap_or(20).clamp(1, 100);
-    let rows = state
-        .store
-        .read_detections_filtered(
-            limit.saturating_mul(4).min(400),
-            params.reconciliation_id.clone(),
-            None,
-            None,
-            Some(crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into()),
-        )
-        .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "reconciliation_query_failed",
-                "failed to query persisted reconciliation evidence",
+    // Pre-filter in storage wherever possible: an exact reconciliation id is
+    // an identity lookup, otherwise the exact canonical device identity is
+    // applied before ORDER BY/LIMIT so foreign devices cannot crowd out an
+    // authorized device's evidence. OI-5 rows are keyed by encoded canonical
+    // subject, never by the management address path parameter.
+    let rows = if params.reconciliation_id.is_some() {
+        state
+            .store
+            .read_detections_filtered(
+                limit.saturating_mul(4).min(400),
+                params.reconciliation_id.clone(),
+                None,
+                None,
+                Some(crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into()),
             )
-        })?;
+            .await
+    } else {
+        state
+            .store
+            .read_detection_rule_for_device_identity(
+                crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into(),
+                canonical.clone(),
+                limit.saturating_mul(4).min(400),
+            )
+            .await
+    }
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "reconciliation_query_failed",
+            "failed to query persisted reconciliation evidence",
+        )
+    })?;
     let mut results = Vec::new();
     let mut response_bytes = 256usize;
     let mut response_truncated = false;
@@ -65,6 +119,14 @@ pub async fn query(
             continue;
         };
         if result.dependency.canonical_device != canonical {
+            continue;
+        }
+        let Ok(result_subject) =
+            crate::telemetry::CanonicalOperationalSubject::parse(&result.canonical_subject)
+        else {
+            continue;
+        };
+        if !operational_scope_currently_authorized(&state, &target, &result_subject).await? {
             continue;
         }
         if params
@@ -87,7 +149,13 @@ pub async fn query(
             "episode_id": result.episode_id,
             "canonical_subject": result.canonical_subject,
             "interface_name": result.interface_name,
-            "status": state_row.as_ref().map(|s| s.status.as_str()).unwrap_or("persisted_result_state_unavailable"),
+            "status": state_row.as_ref().map(|s| {
+                if s.reconciliation_id.as_deref() == Some(result.reconciliation_id.as_str()) {
+                    s.status.as_str()
+                } else {
+                    "historical_revision_not_latest_episode_state"
+                }
+            }).unwrap_or("persisted_result_state_unavailable"),
             "causal_qualification": result.causal_qualification,
             "evidence_boundary": result.evidence_boundary,
             "temporal_relationship": result.temporal_relationship,
@@ -120,14 +188,40 @@ pub async fn query(
     // distinguish awaiting-after-capture/missing-history from absence of work.
     let mut pending = Vec::new();
     if params.reconciliation_id.is_none() {
-        let pending_items = state
-            .store
-            .list_enabled_config_items_bounded(
-                crate::temporal_reconciliation_service::OI5_PENDING_CONFIG_CLASS,
-                limit.saturating_mul(2).min(200),
-            )
-            .await
-            .unwrap_or_default();
+        let pending_items = if let Some(episode_id) = params.episode_id.as_deref() {
+            state
+                .store
+                .get_config_item(
+                    &crate::temporal_reconciliation_service::reconciliation_state_id(episode_id),
+                )
+                .await
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "pending_state_query_failed",
+                        "failed to query exact pending reconciliation state",
+                    )
+                })?
+                .into_iter()
+                .filter(|item| item.enabled)
+                .collect::<Vec<_>>()
+        } else {
+            state
+                .store
+                .list_enabled_config_items_containing_bounded(
+                    crate::temporal_reconciliation_service::OI5_PENDING_CONFIG_CLASS,
+                    &canonical,
+                    512,
+                )
+                .await
+                .map_err(|_| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "pending_state_query_failed",
+                        "failed to query pending reconciliation state",
+                    )
+                })?
+        };
         for item in pending_items {
             let Ok(state_row) = serde_json::from_str::<
                 crate::temporal_reconciliation_service::Oi5ReconciliationState,
@@ -146,7 +240,9 @@ pub async fn query(
             else {
                 continue;
             };
-            if subject.device_identity != canonical {
+            if subject.device_identity != canonical
+                || !operational_scope_currently_authorized(&state, &target, &subject).await?
+            {
                 continue;
             }
             pending.push(json!({

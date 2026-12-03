@@ -127,6 +127,10 @@ pub struct IgpTemporalPopulation {
     pub acquisition_started_at_ns: i64,
     pub acquisition_completed_at_ns: i64,
     pub ingested_at_ns: i64,
+    #[serde(default)]
+    pub acquisition_clock_domain: String,
+    #[serde(default)]
+    pub ingestion_clock_domain: String,
     pub envelope_sha256: String,
     pub normalization_sha256: Option<String>,
     pub software_release: Option<String>,
@@ -366,6 +370,16 @@ impl IgpTemporalPopulation {
             acquisition_started_at_ns: started,
             acquisition_completed_at_ns: completed,
             ingested_at_ns: observation.ingested_at_ns,
+            acquisition_clock_domain: if observation.acquisition_clock_domain.is_empty() {
+                "unknown_clock_domain".into()
+            } else {
+                observation.acquisition_clock_domain.clone()
+            },
+            ingestion_clock_domain: if observation.ingestion_clock_domain.is_empty() {
+                "unknown_clock_domain".into()
+            } else {
+                observation.ingestion_clock_domain.clone()
+            },
             envelope_sha256: observation.envelope_sha256.clone(),
             normalization_sha256: observation.normalization_sha256.clone(),
             software_release: observation.software_release.clone(),
@@ -473,6 +487,8 @@ impl IgpTemporalPopulation {
             acquisition_started_at_ns: start,
             acquisition_completed_at_ns: end,
             ingested_at_ns: end,
+            acquisition_clock_domain: "unknown_clock_domain".into(),
+            ingestion_clock_domain: "unknown_clock_domain".into(),
             envelope_sha256: stable_hash(&("synthetic-envelope", capture_id, batch_identity))?,
             normalization_sha256: None,
             software_release: None,
@@ -1963,6 +1979,32 @@ fn compare_spf(
     })
 }
 
+/// Select the observation boundary supported by the episode evidence. Durable
+/// core admission is preferred because it is the only boundary that can be in
+/// the core clock domain without trusting a remote collector. Legacy/synthetic
+/// evidence falls back to collector receipt explicitly as non-core evidence.
+pub fn episode_observation_boundary_ns(episode: &OperationalEpisode) -> (u64, u64, &'static str) {
+    if episode.durable_admission_time_range_ns.0 > 0 {
+        (
+            episode.durable_admission_time_range_ns.0,
+            episode.durable_admission_time_range_ns.1,
+            "core_durable_admission_receipt",
+        )
+    } else if episode.core_received_time_range_ns.0 > 0 {
+        (
+            episode.core_received_time_range_ns.0,
+            episode.core_received_time_range_ns.1,
+            "core_ingest_receipt",
+        )
+    } else {
+        (
+            episode.receipt_time_range_ns.0,
+            episode.receipt_time_range_ns.1,
+            "collector_receipt_clock_unproven",
+        )
+    }
+}
+
 fn temporal_qualification(
     input: &TemporalReconciliationInput<'_>,
 ) -> (String, String, Vec<String>) {
@@ -2025,18 +2067,29 @@ fn temporal_qualification(
     {
         missing.push("current_operational_authority_not_acquired_by_historical_replay".into());
     }
+    if input.before.synthetic_control || input.after.synthetic_control {
+        missing.push("operational_authority_not_acquired_by_synthetic_control".into());
+    }
     if input.known_intervening_coverage_gaps > 0 {
         missing.push("absence_of_known_intervening_coverage_gaps".into());
     }
+    let (episode_boundary_start, _episode_boundary_end, boundary_kind) =
+        episode_observation_boundary_ns(input.episode);
     if input.episode.opening_event_time_ns == 0
         || input.episode.observation_time_range_ns.0 > input.episode.observation_time_range_ns.1
-        || input.episode.receipt_time_range_ns.0 == 0
-        || input.episode.receipt_time_range_ns.0 > input.episode.receipt_time_range_ns.1
-        || input.episode.finalization.is_empty()
+        || episode_boundary_start == 0
+        || input.episode.finalization != "event_time_progress"
+        || !input.episode.qualification.starts_with("finalized_")
+        || input.episode.coverage == "partial_known_loss"
+        || input.episode.coverage == "incomplete_processing_time_fallback"
+        || input.episode.coverage_lost_evidence_count > 0
     {
         missing.push("usable_finalized_episode_time_ranges".into());
     }
-    let Ok(episode_receipt_start) = i64::try_from(input.episode.receipt_time_range_ns.0) else {
+    if boundary_kind == "collector_receipt_clock_unproven" {
+        missing.push("core_durable_episode_receipt_boundary".into());
+    }
+    let Ok(episode_receipt_start) = i64::try_from(episode_boundary_start) else {
         missing.push("timestamp_conversion_without_overflow".into());
         return (
             "ordering_uncertain_or_outside_selected_capture_interval".into(),
@@ -2071,21 +2124,27 @@ fn temporal_qualification(
             maximum_uncertainty_ns,
         } if missing.is_empty() => {
             let uncertainty = i64::try_from(maximum_uncertainty_ns).unwrap_or(i64::MAX);
-            let ordering_margin = after
+            let before_boundary_margin =
+                episode_receipt_start.saturating_sub(before.acquisition_completed_at_ns);
+            let after_boundary_margin = after
                 .acquisition_started_at_ns
-                .saturating_sub(before.acquisition_completed_at_ns);
-            if ordering_margin < uncertainty {
-                missing.push("capture_ordering_margin_exceeds_clock_uncertainty".into());
+                .saturating_sub(episode_receipt_start);
+            if before_boundary_margin < uncertainty {
+                missing.push("before_episode_boundary_margin_exceeds_clock_uncertainty".into());
+            }
+            if after_boundary_margin < uncertainty {
+                missing.push("episode_after_boundary_margin_exceeds_clock_uncertainty".into());
+            }
+            if before_boundary_margin < uncertainty || after_boundary_margin < uncertainty {
                 (
-                    "ordering_uncertain_clock_uncertainty_exceeds_capture_separation".into(),
-                    "capture_ordering_margins_are_not_larger_than_the_declared_clock_uncertainty"
-                        .into(),
+                    "ordering_uncertain_clock_uncertainty_exceeds_receipt_boundary_margin".into(),
+                    "before_or_after_receipt_boundary_margin_is_not_larger_than_the_declared_clock_uncertainty".into(),
                     missing,
                 )
             } else {
                 (
                     "before_capture_precedes_episode_receipt_and_after_capture_follows_episode_receipt_in_shared_local_time".into(),
-                    "conservative_receipt_time_ordering_device_reported_event_time_not_directly_trusted".into(),
+                    "conservative_core_durable_receipt_ordering_device_reported_event_time_not_directly_trusted".into(),
                     missing,
                 )
             }
@@ -2444,6 +2503,12 @@ pub fn reconcile_temporal_topology(
     {
         missing.push("comparable_complete_logical_spf_result".into());
     }
+    if matches!(
+        input.bmp_control.disposition.as_str(),
+        "observed_change" | "contradictory"
+    ) {
+        missing.push("independent_bmp_control_evidence_not_contradictory".into());
+    }
     missing.sort();
     missing.dedup();
     let mut coverage_limitations = topology_comparison.coverage_limitations.clone();
@@ -2649,14 +2714,16 @@ pub fn reconcile_temporal_topology(
     let causal_qualification = if !missing.is_empty() {
         "no_temporal_causal_qualification_prerequisites_incomplete"
     } else if adjacency_transition == "adjacency_state_transition_observed"
-        || topology_dependency_mapping
-            .qualification
-            .starts_with("positively_mapped_edge")
-        || logical_path_comparison
-            .qualification
-            .starts_with("logical_")
-            && logical_path_comparison.qualification != "logical_path_unchanged"
+        && matches!(
+            topology_dependency_mapping.qualification.as_str(),
+            "positively_mapped_edge_absent_in_after_capture_not_withdrawal_proof"
+                | "positively_mapped_edge_metric_changed"
+        )
     {
+        // Both the exact operational dependency transition and the mapped
+        // advertised-edge consequence must be present. An unrelated topology
+        // difference, a mere mapped-edge existence result, or an independent
+        // logical-path difference never substitutes for that linkage.
         "temporally_compatible_dependency_evidence_not_root_cause"
     } else {
         "temporally_compatible_no_positively_linked_consequence_not_root_cause"
@@ -2902,6 +2969,8 @@ mod tests {
             event_time_progress_ns: 2_100_000,
             observation_time_range_ns: (2_000_000, 2_100_000),
             receipt_time_range_ns: (2_000_100, 2_100_100),
+            core_received_time_range_ns: (2_000_100, 2_100_100),
+            durable_admission_time_range_ns: (2_000_100, 2_100_100),
             time_quality: "source_reported_unverified".into(),
             qualification: "finalized_temporal_same_subject_association".into(),
             finalization: "event_time_progress".into(),
@@ -3388,7 +3457,19 @@ mod tests {
         );
         let after = population("after", 2_200_000, 2_900_000, &empty_neighbor_input(), 20);
         let mut episode = manual_episode("eth1");
+        // The comparison boundary is the core durable admission time, not the
+        // remote collector receipt. Moving only the remote receipt must not
+        // move the episode outside the capture interval.
         episode.receipt_time_range_ns = (5_000_000, 5_100_000);
+        let remote_only = reconcile(&episode, &before, &after);
+        assert!(
+            !remote_only
+                .missing_prerequisites
+                .iter()
+                .any(|item| item.contains("after_capture") || item.contains("baseline_capture"))
+        );
+        episode.core_received_time_range_ns = (5_000_000, 5_100_000);
+        episode.durable_admission_time_range_ns = (5_000_000, 5_100_000);
         let result = reconcile(&episode, &before, &after);
         assert!(
             result
@@ -3561,6 +3642,235 @@ mod tests {
         assert_eq!(
             result.logical_path_comparison.evidence_boundary,
             LOGICAL_PATH_SEMANTIC_BOUNDARY
+        );
+    }
+
+    fn temporal_input<'a>(
+        episode: &'a OperationalEpisode,
+        before: &'a IgpTemporalPopulation,
+        after: &'a IgpTemporalPopulation,
+        clock_alignment: ClockAlignment,
+    ) -> TemporalReconciliationInput<'a> {
+        TemporalReconciliationInput {
+            episode,
+            before,
+            after,
+            scope: scope(),
+            spf_source_vertex_id: None,
+            spf_destination_vertex_id: None,
+            bmp_control: BmpControlEvidence::default(),
+            topology_limits: Default::default(),
+            spf_limits: Default::default(),
+            temporal_policy: TemporalReconciliationPolicy {
+                max_capture_interval_ns: 10_000_000,
+                max_capture_separation_ns: 10_000_000,
+                max_baseline_age_ns: 10_000_000,
+                max_after_capture_delay_ns: 10_000_000,
+            },
+            clock_alignment,
+            known_intervening_coverage_gaps: 0,
+        }
+    }
+
+    fn operationally_qualified_fixture(
+        mut population: IgpTemporalPopulation,
+    ) -> IgpTemporalPopulation {
+        population.synthetic_control = false;
+        population.acquisition_authority = "admitted_live_acquisition".into();
+        population.acquisition_clock_domain = "core_host_realtime_clock".into();
+        population.ingestion_clock_domain = "core_host_realtime_clock".into();
+        population
+    }
+
+    #[test]
+    fn clock_domain_boundaries_are_core_durable_not_remote_collector_receipt() {
+        let before = operationally_qualified_fixture(population(
+            "before",
+            1_000_000,
+            1_900_000,
+            &neighbor_input("Full/-"),
+            10,
+        ));
+        let after = operationally_qualified_fixture(population(
+            "after",
+            2_200_000,
+            2_900_000,
+            &empty_neighbor_input(),
+            20,
+        ));
+        let positive = ClockAlignment::SharedTrustedLocalClock {
+            maximum_uncertainty_ns: 1,
+        };
+        let expected = "before_capture_precedes_episode_receipt_and_after_capture_follows_episode_receipt_in_shared_local_time";
+
+        for skew in [-20_000_000i64, 20_000_000i64] {
+            let mut episode = manual_episode("eth1");
+            episode.receipt_time_range_ns = (
+                (2_000_100i64 + skew).max(1) as u64,
+                (2_100_100i64 + skew).max(1) as u64,
+            );
+            let result =
+                reconcile_temporal_topology(temporal_input(&episode, &before, &after, positive))
+                    .unwrap();
+            assert_eq!(
+                result.temporal_relationship, expected,
+                "remote collector skew must not replace the durable core boundary"
+            );
+        }
+
+        let mut delayed = manual_episode("eth1");
+        delayed.receipt_time_range_ns = (5_000_000, 5_000_100);
+        delayed.core_received_time_range_ns = (5_000_000, 5_000_100);
+        delayed.durable_admission_time_range_ns = (5_000_000, 5_000_100);
+        let result =
+            reconcile_temporal_topology(temporal_input(&delayed, &before, &after, positive))
+                .unwrap();
+        assert!(
+            result
+                .missing_prerequisites
+                .iter()
+                .any(|item| item.contains("after_capture") || item.contains("baseline_capture"))
+        );
+        assert_eq!(
+            result.causal_qualification,
+            "no_temporal_causal_qualification_prerequisites_incomplete"
+        );
+
+        let episode = manual_episode("eth1");
+        let uncertain = reconcile_temporal_topology(temporal_input(
+            &episode,
+            &before,
+            &after,
+            ClockAlignment::SharedTrustedLocalClock {
+                maximum_uncertainty_ns: 150_000,
+            },
+        ))
+        .unwrap();
+        assert!(
+            uncertain
+                .missing_prerequisites
+                .iter()
+                .any(|item| item.contains("boundary_margin_exceeds_clock_uncertainty"))
+        );
+        assert_eq!(
+            uncertain.temporal_relationship,
+            "ordering_uncertain_clock_uncertainty_exceeds_receipt_boundary_margin"
+        );
+
+        let mut incomplete = manual_episode("eth1");
+        incomplete.coverage = "partial_known_loss".into();
+        incomplete.coverage_lost_evidence_count = 1;
+        let result =
+            reconcile_temporal_topology(temporal_input(&incomplete, &before, &after, positive))
+                .unwrap();
+        assert!(
+            result
+                .missing_prerequisites
+                .contains(&"usable_finalized_episode_time_ranges".into())
+        );
+        assert_eq!(
+            result.causal_qualification,
+            "no_temporal_causal_qualification_prerequisites_incomplete"
+        );
+
+        let episode = manual_episode("eth1");
+        let synthetic_before = population(
+            "before",
+            1_000_000,
+            1_900_000,
+            &neighbor_input("Full/-"),
+            10,
+        );
+        let synthetic = reconcile_temporal_topology(temporal_input(
+            &episode,
+            &synthetic_before,
+            &after,
+            positive,
+        ))
+        .unwrap();
+        assert!(
+            synthetic
+                .missing_prerequisites
+                .contains(&"operational_authority_not_acquired_by_synthetic_control".into())
+        );
+
+        let before_live = operationally_qualified_fixture(before.clone());
+        let mut after_replay = operationally_qualified_fixture(after.clone());
+        after_replay.acquisition_authority = "qualified_historical_replay_no_live_authority".into();
+        let replay = reconcile_temporal_topology(temporal_input(
+            &episode,
+            &before_live,
+            &after_replay,
+            positive,
+        ))
+        .unwrap();
+        assert!(
+            replay
+                .missing_prerequisites
+                .contains(&"qualified_comparable_acquisition_authority".into())
+                || replay.missing_prerequisites.contains(
+                    &"current_operational_authority_not_acquired_by_historical_replay".into()
+                )
+        );
+    }
+
+    #[test]
+    fn cross_source_consequence_requires_linked_dependency_not_independent_topology_change() {
+        let before = operationally_qualified_fixture(population(
+            "before",
+            1_000_000,
+            1_900_000,
+            &neighbor_input("Full/-"),
+            10,
+        ));
+        let linked_after = operationally_qualified_fixture(population(
+            "after",
+            2_200_000,
+            2_900_000,
+            &neighbor_input("Down/-"),
+            20,
+        ));
+        let episode = manual_episode("eth1");
+        let clock = ClockAlignment::SharedTrustedLocalClock {
+            maximum_uncertainty_ns: 1,
+        };
+        let linked =
+            reconcile_temporal_topology(temporal_input(&episode, &before, &linked_after, clock))
+                .unwrap();
+        assert_eq!(
+            linked.adjacency_transition_qualification,
+            "adjacency_state_transition_observed"
+        );
+        assert_eq!(
+            linked.topology_dependency_mapping.qualification,
+            "positively_mapped_edge_metric_changed"
+        );
+        assert_eq!(
+            linked.causal_qualification,
+            "temporally_compatible_dependency_evidence_not_root_cause"
+        );
+
+        let unrelated_after = operationally_qualified_fixture(population(
+            "after",
+            2_200_000,
+            2_900_000,
+            &neighbor_input("Full/-"),
+            20,
+        ));
+        let unrelated =
+            reconcile_temporal_topology(temporal_input(&episode, &before, &unrelated_after, clock))
+                .unwrap();
+        assert_eq!(
+            unrelated.adjacency_transition_qualification,
+            "adjacency_state_unchanged_in_selected_captures"
+        );
+        assert_eq!(
+            unrelated.topology_dependency_mapping.qualification,
+            "positively_mapped_edge_metric_changed"
+        );
+        assert_eq!(
+            unrelated.causal_qualification,
+            "temporally_compatible_no_positively_linked_consequence_not_root_cause"
         );
     }
 }
