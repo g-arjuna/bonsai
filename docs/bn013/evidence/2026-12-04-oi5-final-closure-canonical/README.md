@@ -44,7 +44,7 @@ against this SHA.
 - Peak RSS: not separately instrumented by the gate harness in this run;
   host resource policy was enforced via `CARGO_BUILD_JOBS=2` on the shared
   lane and no OOM events occurred.
-- Raw output: `canonical-gate-l0-l3.raw.log` (complete, including per-tier
+- Raw output: `canonical-gate-l0-l3.raw.txt` (complete, including per-tier
   compilation and test output).
 
 ## Focused pre-freeze regression matrix (same implementation content)
