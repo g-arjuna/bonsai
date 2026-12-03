@@ -1,0 +1,21 @@
+Command: scripts/ci/build-lane.sh --dir ~/.cache/bonsai-ci/build-lane --lbug-native ~/.cache/bonsai-ci/lbug-native -- cargo test -p bonsai --lib temporal --profile ci -- --nocapture
+Profile: ci, trusted shared lane, prebuilt lbug
+
+Final round: 33 passed / 0 failed / 0 ignored / 1174 filtered in 3.52s after
+6m23s compile; wall 394.01s; peak RSS 6,715,592 KiB.
+
+Includes: clock-domain boundary matrix (remote skew ahead/behind, delayed
+delivery, unknown alignment, shared clock, receipt-boundary uncertainty,
+incomplete coverage, synthetic/replay authority isolation), fair scheduling and
+durable discovery pagination, BMP qualification matrix, incident isolation,
+retention selection/eviction accounting, cross-source linked-consequence
+gating, and the fixture-backed production-path retention/restart measurement:
+
+OI5_FIXTURE_MEASUREMENT before_snapshot_bytes=15440 after_snapshot_bytes=14127
+retained_snapshot_bytes=29567 reconciliation_wall_us=32318
+detection_features_bytes=8700 state_bytes=1055
+rss_before_kib=1883252 rss_after_kib=1873960 rss_delta_kib=0 (warm run)
+
+First-run RSS delta of ~440 MiB characterized as graph initialization and cache
+population, not per-reconciliation analytical allocation: the warm-repeat delta
+is ~0 while performing the same retention+reconciliation+restart work.
