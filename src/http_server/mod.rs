@@ -48,6 +48,7 @@ pub mod auth;
 mod change_capture;
 mod ddos;
 mod device;
+mod failure_investigation;
 mod frr_interfaces;
 mod governance;
 mod ha;
@@ -1890,6 +1891,10 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/oi5-reconciliation",
             get(temporal_reconciliation::query),
+        )
+        .route(
+            "/api/devices/{address}/failure-investigations",
+            get(failure_investigation::query).post(failure_investigation::create),
         )
         .route(
             "/api/devices/{address}/igp-evidence/frr/collect",

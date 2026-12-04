@@ -269,10 +269,27 @@ impl EventTimeCorrelationConfig {
 pub struct EpisodeEvidenceRef {
     pub evidence_id: String,
     pub evidence_ref: String,
+    /// Exact source evidence revision. Older persisted episodes may not carry
+    /// this field; consumers must treat that absence as an explicit evidence
+    /// limitation rather than assume revision identity.
+    #[serde(default)]
+    pub evidence_revision: String,
     pub kind: EvidenceKind,
     pub semantic_type: String,
     pub source_type: String,
     pub authority_class: String,
+    #[serde(default)]
+    pub collector_epoch: String,
+    #[serde(default)]
+    pub collector_sequence: u64,
+    #[serde(default)]
+    pub authority_epoch: u64,
+    #[serde(default)]
+    pub authority_instance: u64,
+    #[serde(default)]
+    pub collector_session_generation: u64,
+    #[serde(default)]
+    pub execution_generation: u64,
     pub event_time_ns: u64,
     pub lifecycle: EvidenceLifecycle,
     pub relationship: String,
@@ -282,11 +299,13 @@ impl EpisodeEvidenceRef {
     fn estimated_bytes(&self) -> usize {
         self.evidence_id.len()
             + self.evidence_ref.len()
+            + self.evidence_revision.len()
             + self.semantic_type.len()
             + self.source_type.len()
             + self.authority_class.len()
+            + self.collector_epoch.len()
             + self.relationship.len()
-            + 128
+            + 176
     }
 }
 
@@ -836,10 +855,17 @@ impl EventTimeCorrelator {
         EpisodeEvidenceRef {
             evidence_id: e.evidence_id.clone(),
             evidence_ref: e.evidence_ref.clone(),
+            evidence_revision: e.evidence_revision.clone(),
             kind: e.kind,
             semantic_type: e.semantic_type.clone(),
             source_type: e.source_type.clone(),
             authority_class: e.authority_class.clone(),
+            collector_epoch: e.collector_epoch.clone(),
+            collector_sequence: e.collector_sequence,
+            authority_epoch: e.authority_epoch,
+            authority_instance: e.authority_instance,
+            collector_session_generation: e.collector_session_generation,
+            execution_generation: e.execution_generation,
             event_time_ns: e.event_time_ns,
             lifecycle: e.lifecycle,
             relationship: relationship.to_string(),

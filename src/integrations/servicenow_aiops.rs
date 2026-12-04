@@ -381,6 +381,12 @@ where
     let window_ns = (window_secs as i64).saturating_mul(1_000_000_000);
     let mut groups: Vec<Vec<DetectionSnapshot>> = Vec::new();
     for det in detections {
+        if det.rule_id == "interface_operational_episode"
+            || det.rule_id == crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID
+            || det.rule_id == crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID
+        {
+            continue;
+        }
         if let Some(group) = groups
             .iter_mut()
             .rev()

@@ -466,7 +466,8 @@ async fn run_coordinator(
                     let res = store.write_detection_with_identity(device_address.clone(), rule_id.clone(), severity, features_json.clone(), source_types_json, latency_ns, fired_at_ns, state_change_event_id, source_event_ids, detection_id).await;
                     let vendor = extract_vendor(&features_json);
                     let association_only = rule_id == "interface_operational_episode"
-                        || rule_id == crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID;
+                        || rule_id == crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID
+                        || rule_id == crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID;
                     let playbook_matched = if association_only {
                         true
                     } else if cfg.auto_propose {

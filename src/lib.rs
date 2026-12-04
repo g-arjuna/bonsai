@@ -17,6 +17,7 @@ pub mod config_store;
 pub mod correlation_buffer;
 pub mod counter_summarizer;
 pub mod credentials;
+pub mod deterministic_failure_investigation;
 pub mod discovery;
 pub mod disk_guard;
 pub mod enrichment;

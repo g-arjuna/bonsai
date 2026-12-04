@@ -1154,6 +1154,7 @@ pub(super) fn group_into_incidents(
     detections.retain(|d| {
         d.rule_id != "interface_operational_episode"
             && d.rule_id != crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID
+            && d.rule_id != crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID
     });
     detections.sort_by_key(|d| d.fired_at_ns);
     let window_ns = (window_secs as i64).saturating_mul(1_000_000_000);

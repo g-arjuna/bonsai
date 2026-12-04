@@ -1,0 +1,75 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci -p bonsai --lib temporal_ --offline
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 7m 44s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 41 tests
+test temporal_igp_retention::tests::before_after_selection_is_deterministic_and_does_not_borrow_current_evidence ... ok
+test http_server::observability::observability_tests::simultaneous_unrelated_failures_are_temporal_candidates_not_common_cause ... ok
+test event_time_correlation::tests::nonzero_metric_is_temporal_context_not_positive_corroboration ... ok
+test temporal_igp_retention::tests::evicted_coverage_gaps_leave_scope_qualified_uncertainty_accounting ... ok
+test temporal_igp_retention::tests::global_byte_and_age_bounds_evict_oldest_without_borrowing_current_evidence ... ok
+test temporal_igp_retention::tests::out_of_order_insert_order_and_count_eviction_are_deterministic ... ok
+test temporal_igp_retention::tests::unusable_nearest_capture_does_not_obscure_eligible_before_after_candidate ... ok
+test temporal_reconciliation_service::tests::fair_state_order_interleaves_high_rate_and_other_devices ... ok
+test temporal_reconciliation_service::tests::bmp_cross_vrf_epoch_and_legacy_attribution_do_not_establish_positive_default_control ... ok
+test temporal_reconciliation_service::tests::bmp_positive_stability_requires_mapped_session_coverage_and_is_not_route_proof ... ok
+test temporal_reconciliation_service::tests::bmp_unmapped_peer_or_peer_down_is_not_stable ... ok
+test temporal_igp_retention::tests::coverage_summary_exhaustion_preserves_global_uncertainty_accounting ... ok
+test temporal_reconciliation_service::tests::bmp_oversized_record_is_bounded_and_visibility_is_incomplete ... ok
+test temporal_reconciliation_service::tests::missing_baseline_with_after_capture_expires_at_deadline ... ok
+test temporal_reconciliation_service::tests::pending_after_capture_replay_and_conflict_fail_closed ... ok
+test temporal_igp_retention::tests::conditional_reclamation_survives_reactivation_and_index_reference_race ... ok
+test temporal_topology_reconciliation::tests::clock_domain_boundaries_are_core_durable_not_remote_collector_receipt ... ok
+test temporal_topology_reconciliation::tests::complete_empty_after_topology_supports_logical_reachability_loss_without_forwarding_claim ... ok
+test temporal_topology_reconciliation::tests::conflicting_duplicates_and_candidate_exhaustion_do_not_establish_uniqueness ... ok
+test temporal_topology_reconciliation::tests::cross_source_consequence_requires_linked_dependency_not_independent_topology_change ... ok
+test temporal_topology_reconciliation::tests::exact_mapping_adjacency_absence_topology_metric_change_and_logical_cost_change ... ok
+test temporal_topology_reconciliation::tests::lsdb_input_permutation_preserves_semantic_topology_content_identity ... ok
+test temporal_topology_reconciliation::tests::malformed_subject_and_cross_scope_device_are_rejected_or_unobserved ... ok
+test temporal_reconciliation_service::tests::intervening_acquisition_gap_is_explicit_in_reconciliation_evidence ... ok
+test temporal_topology_reconciliation::tests::parallel_links_are_not_collapsed_or_guessed_when_interface_evidence_is_missing ... ok
+test temporal_topology_reconciliation::tests::partial_lsdb_coverage_does_not_fabricate_withdrawal_or_definitive_path_change ... ok
+test temporal_topology_reconciliation::tests::real_oi4_correlator_episode_identity_decodes_and_maps ... ok
+test temporal_topology_reconciliation::tests::reversed_overlapping_and_stale_capture_inputs_are_not_temporally_qualified ... ok
+test temporal_topology_reconciliation::tests::replay_identity_is_deterministic_and_different_evidence_has_different_revision ... ok
+test temporal_topology_reconciliation::tests::tampered_population_content_is_rejected_instead_of_trusting_declared_digests ... ok
+test temporal_topology_reconciliation::tests::unknown_clock_alignment_preserves_evidence_but_suppresses_causal_qualification ... ok
+test temporal_topology_reconciliation::tests::stale_baseline_episode_outside_interval_and_authority_replacement_are_not_causally_qualified ... ok
+test temporal_topology_reconciliation::tests::unmodified_projection_is_not_reported_as_a_topology_difference ... ok
+test typed_facts::tests::lifecycle_and_temporal_fields_do_not_change_fact_id ... ok
+test temporal_topology_reconciliation::tests::unrelated_interface_and_cross_device_population_do_not_establish_dependency ... ok
+test temporal_reconciliation_service::tests::durable_discovery_cursor_pages_more_than_latest_sweep_population ... ok
+test temporal_reconciliation_service::tests::fixture_backed_production_path_retention_episode_reconciliation_and_restart ... ok
+test temporal_reconciliation_service::tests::worker_deadline_is_hard_and_in_flight_terminal_completion_is_immutable ... ok
+test temporal_reconciliation_service::tests::terminal_state_reclamation_is_conditional_and_reclaims_exact_result_lifecycle ... ok
+test temporal_reconciliation_service::tests::production_pending_scan_rotates_beyond_first_page_and_applies_retry_before_limit ... ok
+test temporal_reconciliation_service::tests::pending_admission_ceiling_is_explicit_and_does_not_acknowledge_discovery ... ok
+
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 1175 filtered out; finished in 13.76s
+
+	Command being timed: "scripts/ci/build-lane.sh --dir /home/arjuna/.cache/bonsai-ci/build-lane --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 cargo test --profile ci -p bonsai --lib temporal_ --offline"
+	User time (seconds): 1531.60
+	System time (seconds): 36.12
+	Percent of CPU this job got: 321%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 8:07.31
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 7122912
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 5
+	Minor (reclaiming a frame) page faults: 7064344
+	Voluntary context switches: 54992
+	Involuntary context switches: 789510
+	Swaps: 0
+	File system inputs: 1392
+	File system outputs: 5261960
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
