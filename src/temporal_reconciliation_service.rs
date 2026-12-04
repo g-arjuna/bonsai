@@ -39,6 +39,10 @@ pub const OI5_DISCOVERY_PAGE_SIZE: u32 = 16;
 pub const MAX_OI5_PENDING_STATES_PER_SWEEP: u32 = 256;
 pub const MAX_OI5_PENDING_ADMITTED_STATES: u64 = 1024;
 pub const OI5_TERMINAL_STATE_RETENTION_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
+pub const OI5_MALFORMED_DISCOVERY_ACCOUNTING_CLASS: &str =
+    "oi5_temporal_malformed_discovery_accounting";
+pub const OI5_MALFORMED_DISCOVERY_ACCOUNTING_ID: &str = "oi5-malformed-discovery-accounting-v1";
+pub const OI5_MALFORMED_DISCOVERY_ACCOUNTING_SCHEMA: &str = "oi5-malformed-discovery-accounting-v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Oi5ReconciliationState {
@@ -606,6 +610,19 @@ async fn persist_result(store: &GraphStore, result: &TemporalReconciliationResul
     Ok(())
 }
 
+/// Conservative hard analysis-admission deadline for one episode. The first
+/// term is the contracted after-capture window; the second is the existing
+/// bounded scheduling margin carried by the OI-5 lifecycle. Once this deadline
+/// has passed the production worker must not admit a new analysis, even if a
+/// snapshot pair is subsequently retained. An analysis already admitted by the
+/// worker is allowed to finish so terminal states cannot be overwritten by a
+/// concurrent expiry transition.
+fn analysis_deadline_ns(receipt_start: i64, policy: TemporalReconciliationPolicy) -> i64 {
+    receipt_start
+        .saturating_add(policy.max_after_capture_delay_ns)
+        .saturating_add(policy.max_capture_separation_ns)
+}
+
 /// Process one persisted OI-4 episode. This function is deterministic and
 /// idempotent for identical episode/snapshot evidence.
 pub async fn process_episode(
@@ -705,9 +722,7 @@ pub async fn process_episode(
     let receipt_start = i64::try_from(episode_boundary_start).unwrap_or(0);
     let receipt_end = i64::try_from(episode_boundary_end).unwrap_or(receipt_start);
     let policy = TemporalReconciliationPolicy::default();
-    let deadline = receipt_start
-        .saturating_add(policy.max_after_capture_delay_ns)
-        .saturating_add(policy.max_capture_separation_ns);
+    let deadline = analysis_deadline_ns(receipt_start, policy);
     let mut state = Oi5ReconciliationState {
         schema_version: OI5_PENDING_SCHEMA.into(),
         state_id,
@@ -972,6 +987,147 @@ async fn write_discovery_cursor(store: &GraphStore, cursor: &Oi5DiscoveryCursor)
         .await
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Oi5MalformedDiscoveryAccounting {
+    schema_version: String,
+    state_ceiling_not_admitted_count: u64,
+    first_detection_id: Option<String>,
+    latest_detection_id: Option<String>,
+    latest_error_excerpt: String,
+    updated_at_ns: i64,
+}
+
+impl Default for Oi5MalformedDiscoveryAccounting {
+    fn default() -> Self {
+        Self {
+            schema_version: OI5_MALFORMED_DISCOVERY_ACCOUNTING_SCHEMA.into(),
+            state_ceiling_not_admitted_count: 0,
+            first_detection_id: None,
+            latest_detection_id: None,
+            latest_error_excerpt: String::new(),
+            updated_at_ns: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MalformedDiscoveryDisposition {
+    TerminalStateWritten,
+    AlreadyAccounted,
+    StateCeilingNotAdmitted,
+}
+
+fn bounded_accounting_text(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+async fn record_malformed_discovery_ceiling_drop(
+    store: &GraphStore,
+    detection_id: &str,
+    error: &serde_json::Error,
+) -> Result<()> {
+    let id = OI5_MALFORMED_DISCOVERY_ACCOUNTING_ID.to_string();
+    let detection_id = bounded_accounting_text(detection_id, 256);
+    let error_excerpt = bounded_accounting_text(&error.to_string(), 512);
+    let now = crate::graph::common::now_ns();
+    store
+        .compare_write_config_items(vec![id.clone()], move |existing| {
+            let current = existing.get(&id).and_then(|item| item.as_ref());
+            let mut accounting = match current {
+                None => Oi5MalformedDiscoveryAccounting::default(),
+                Some(item) => {
+                    if item.config_class != OI5_MALFORMED_DISCOVERY_ACCOUNTING_CLASS {
+                        anyhow::bail!(
+                            "OI-5 malformed discovery accounting storage-class collision"
+                        );
+                    }
+                    let parsed: Oi5MalformedDiscoveryAccounting =
+                        serde_json::from_str(&item.content_json)?;
+                    if parsed.schema_version != OI5_MALFORMED_DISCOVERY_ACCOUNTING_SCHEMA {
+                        anyhow::bail!("OI-5 malformed discovery accounting schema mismatch");
+                    }
+                    parsed
+                }
+            };
+            accounting.state_ceiling_not_admitted_count = accounting
+                .state_ceiling_not_admitted_count
+                .saturating_add(1);
+            if accounting.first_detection_id.is_none() {
+                accounting.first_detection_id = Some(detection_id.clone());
+            }
+            accounting.latest_detection_id = Some(detection_id.clone());
+            accounting.latest_error_excerpt = error_excerpt.clone();
+            accounting.updated_at_ns = now;
+            let content_json = serde_json::to_string(&accounting)?;
+            Ok((
+                vec![ConfigItemRecord {
+                    id: id.clone(),
+                    config_class: OI5_MALFORMED_DISCOVERY_ACCOUNTING_CLASS.into(),
+                    vendor: "frr".into(),
+                    name: "global".into(),
+                    version: "1".into(),
+                    content_json,
+                    enabled: true,
+                    created_by: "oi5-reconciliation-worker".into(),
+                }],
+                (),
+            ))
+        })
+        .await
+}
+
+/// Terminally account one malformed persisted episode payload without letting
+/// malformed input bypass the persistent OI-5 state population ceiling. When
+/// the ceiling is full the malformed row is not retried forever: discovery may
+/// advance because the payload cannot become valid, and the loss of the
+/// per-episode terminal row is itself durably accounted in one bounded record.
+async fn account_malformed_discovered_episode(
+    store: &GraphStore,
+    detection_id: &str,
+    error: &serde_json::Error,
+) -> Result<MalformedDiscoveryDisposition> {
+    if read_reconciliation_state(store, detection_id)
+        .await?
+        .is_some()
+    {
+        return Ok(MalformedDiscoveryDisposition::AlreadyAccounted);
+    }
+    let admitted_population = store.count_config_items(OI5_PENDING_CONFIG_CLASS).await?;
+    metrics::gauge!("bonsai_oi5_pending_admitted_population").set(admitted_population as f64);
+    if admitted_population >= MAX_OI5_PENDING_ADMITTED_STATES {
+        metrics::counter!("bonsai_oi5_malformed_episode_state_ceiling_drops_total").increment(1);
+        record_malformed_discovery_ceiling_drop(store, detection_id, error).await?;
+        return Ok(MalformedDiscoveryDisposition::StateCeilingNotAdmitted);
+    }
+    let now = crate::graph::common::now_ns();
+    write_reconciliation_state(
+        store,
+        &Oi5ReconciliationState {
+            schema_version: OI5_PENDING_SCHEMA.into(),
+            state_id: reconciliation_state_id(detection_id),
+            episode_id: detection_id.into(),
+            episode_evidence_key: String::new(),
+            canonical_subject: String::new(),
+            interface_name: String::new(),
+            status: "failed_closed".into(),
+            created_at_ns: now,
+            updated_at_ns: now,
+            deadline_at_ns: now,
+            before_snapshot_id: None,
+            after_snapshot_id: None,
+            reconciliation_id: None,
+            missing_prerequisites: Vec::new(),
+            last_error: Some(format!(
+                "persisted OI-4 episode payload is malformed: {error}"
+            )),
+            retry_count: 0,
+            next_retry_at_ns: 0,
+        },
+    )
+    .await?;
+    Ok(MalformedDiscoveryDisposition::TerminalStateWritten)
+}
+
 async fn admit_discovered_episode(
     store: &GraphStore,
     detection_id: &str,
@@ -1010,9 +1166,7 @@ async fn admit_discovered_episode(
             status: "discovered".into(),
             created_at_ns: now,
             updated_at_ns: now,
-            deadline_at_ns: receipt_start
-                .saturating_add(policy.max_after_capture_delay_ns)
-                .saturating_add(policy.max_capture_separation_ns),
+            deadline_at_ns: analysis_deadline_ns(receipt_start, policy),
             before_snapshot_id: None,
             after_snapshot_id: None,
             reconciliation_id: None,
@@ -1124,6 +1278,71 @@ fn fair_state_order(
         }
     }
     out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerDeadlineDisposition {
+    Admissible,
+    ActiveAnalysis,
+    Expired,
+    TerminalOrChanged,
+}
+
+/// Enforce the hard worker admission deadline before any state mutation or
+/// analysis-permit allocation. The in-flight fence is checked first so an
+/// already admitted analysis cannot be terminally expired underneath itself;
+/// the terminal write is also compare-written against the exact scanned state
+/// so a stale sweep cannot overwrite a finalized or concurrently updated row.
+async fn enforce_worker_deadline_before_admission(
+    store: &GraphStore,
+    state: &Oi5ReconciliationState,
+    now: i64,
+    in_flight: &tokio::sync::Mutex<std::collections::BTreeSet<String>>,
+) -> Result<WorkerDeadlineDisposition> {
+    if in_flight.lock().await.contains(&state.episode_id) {
+        return Ok(WorkerDeadlineDisposition::ActiveAnalysis);
+    }
+    if now <= state.deadline_at_ns {
+        return Ok(WorkerDeadlineDisposition::Admissible);
+    }
+
+    let mut expired = state.clone();
+    expired.status = "expired_analysis_window".into();
+    if !expired
+        .missing_prerequisites
+        .iter()
+        .any(|item| item == "analysis_window_expired_before_resolution")
+    {
+        expired
+            .missing_prerequisites
+            .push("analysis_window_expired_before_resolution".into());
+    }
+    expired.updated_at_ns = now;
+    expired.next_retry_at_ns = 0;
+
+    let expected_content_json = serde_json::to_string(state)?;
+    let expected_id = state.state_id.clone();
+    let replacement = state_item(&expired)?;
+    let written = store
+        .compare_write_config_items(vec![expected_id.clone()], move |existing| {
+            let matches_scanned_state = existing
+                .get(&expected_id)
+                .and_then(|item| item.as_ref())
+                .is_some_and(|item| {
+                    item.config_class == OI5_PENDING_CONFIG_CLASS
+                        && item.content_json == expected_content_json
+                });
+            if !matches_scanned_state {
+                return Ok((Vec::new(), false));
+            }
+            Ok((vec![replacement], true))
+        })
+        .await?;
+    Ok(if written {
+        WorkerDeadlineDisposition::Expired
+    } else {
+        WorkerDeadlineDisposition::TerminalOrChanged
+    })
 }
 
 async fn account_process_failure(
@@ -1335,32 +1554,9 @@ pub fn spawn_temporal_reconciliation_worker(
                                     admit_discovered_episode(&store, &row.id, &episode).await
                                 }
                                 Err(error) => {
-                                    let now = crate::graph::common::now_ns();
-                                    write_reconciliation_state(
-                                    &store,
-                                    &Oi5ReconciliationState {
-                                        schema_version: OI5_PENDING_SCHEMA.into(),
-                                        state_id: reconciliation_state_id(&row.id),
-                                        episode_id: row.id.clone(),
-                                        episode_evidence_key: String::new(),
-                                        canonical_subject: String::new(),
-                                        interface_name: String::new(),
-                                        status: "failed_closed".into(),
-                                        created_at_ns: now,
-                                        updated_at_ns: now,
-                                        deadline_at_ns: now,
-                                        before_snapshot_id: None,
-                                        after_snapshot_id: None,
-                                        reconciliation_id: None,
-                                        missing_prerequisites: Vec::new(),
-                                        last_error: Some(format!(
-                                            "persisted OI-4 episode payload is malformed: {error}"
-                                        )),
-                                        retry_count: 0,
-                                        next_retry_at_ns: 0,
-                                    },
-                                )
-                                .await
+                                    account_malformed_discovered_episode(&store, &row.id, &error)
+                                        .await
+                                        .map(|_| ())
                                 }
                             };
                         if let Err(error) = admitted {
@@ -1416,25 +1612,22 @@ pub fn spawn_temporal_reconciliation_worker(
             for state in ordered {
                 if state.episode_evidence_key.is_empty() || !state_is_terminal(&state.status) {
                     // Exact episode payloads remain in the OI-4 detection surface;
-                    // pending state is only scheduling/result metadata.
-                    if now > state.deadline_at_ns {
-                        let mut expired = state.clone();
-                        expired.status = "expired_analysis_window".into();
-                        if !expired
-                            .missing_prerequisites
-                            .iter()
-                            .any(|item| item == "analysis_window_expired_before_resolution")
-                        {
-                            expired
-                                .missing_prerequisites
-                                .push("analysis_window_expired_before_resolution".into());
+                    // pending state is only scheduling/result metadata. The hard
+                    // deadline and in-flight fence are enforced before any worker
+                    // mutation, retry accounting or analysis-permit allocation.
+                    match enforce_worker_deadline_before_admission(&store, &state, now, &in_flight)
+                        .await
+                    {
+                        Ok(WorkerDeadlineDisposition::Admissible) => {}
+                        Ok(WorkerDeadlineDisposition::ActiveAnalysis)
+                        | Ok(WorkerDeadlineDisposition::Expired)
+                        | Ok(WorkerDeadlineDisposition::TerminalOrChanged) => {
+                            continue;
                         }
-                        expired.updated_at_ns = now;
-                        expired.next_retry_at_ns = 0;
-                        if let Err(error) = write_reconciliation_state(&store, &expired).await {
-                            tracing::warn!(%error, episode_id=%expired.episode_id, "OI-5 deadline terminal accounting failed");
+                        Err(error) => {
+                            tracing::warn!(%error, episode_id=%state.episode_id, "OI-5 deadline terminal accounting failed");
+                            continue;
                         }
-                        continue;
                     }
                     let episode_rows = match store
                         .read_detections_filtered(
@@ -2068,7 +2261,7 @@ mod tests {
         let path = graph_path("admission-ceiling");
         let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
         let now = crate::graph::common::now_ns();
-        for i in 0..MAX_OI5_PENDING_ADMITTED_STATES {
+        for i in 0..(MAX_OI5_PENDING_ADMITTED_STATES - 1) {
             write_reconciliation_state(
                 &store,
                 &pending_state(
@@ -2081,6 +2274,42 @@ mod tests {
             .await
             .unwrap();
         }
+
+        // A malformed payload uses the same persistent population ceiling when
+        // capacity exists: it is explicit terminal evidence and consumes the
+        // final admitted-state slot rather than bypassing the ceiling.
+        let malformed_error = serde_json::from_str::<OperationalEpisode>("not-json").unwrap_err();
+        let disposition = account_malformed_discovered_episode(
+            &store,
+            "malformed-with-capacity",
+            &malformed_error,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            disposition,
+            MalformedDiscoveryDisposition::TerminalStateWritten
+        );
+        assert_eq!(
+            store
+                .count_config_items(OI5_PENDING_CONFIG_CLASS)
+                .await
+                .unwrap(),
+            MAX_OI5_PENDING_ADMITTED_STATES
+        );
+        let malformed_state = read_reconciliation_state(&store, "malformed-with-capacity")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(malformed_state.status, "failed_closed");
+        assert!(
+            malformed_state
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("persisted OI-4 episode payload is malformed")
+        );
+
         let episode = emitted_episode(now as u64);
         let error = admit_discovered_episode(&store, "det-overflow", &episode)
             .await
@@ -2093,6 +2322,165 @@ mod tests {
                 .is_none(),
             "rejected discovery must not be durably acknowledged"
         );
+
+        // At the ceiling, another malformed row must not create unbounded
+        // terminal accumulation. It is still safe for discovery to advance
+        // because the payload cannot become valid; the dropped terminal row is
+        // explicitly accounted in one bounded durable record.
+        let disposition = account_malformed_discovered_episode(
+            &store,
+            "malformed-over-capacity",
+            &malformed_error,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            disposition,
+            MalformedDiscoveryDisposition::StateCeilingNotAdmitted
+        );
+        assert_eq!(
+            store
+                .count_config_items(OI5_PENDING_CONFIG_CLASS)
+                .await
+                .unwrap(),
+            MAX_OI5_PENDING_ADMITTED_STATES
+        );
+        assert!(
+            read_reconciliation_state(&store, "malformed-over-capacity")
+                .await
+                .unwrap()
+                .is_none(),
+            "over-ceiling malformed discovery must not add a terminal state"
+        );
+        let accounting_item = store
+            .get_config_item(OI5_MALFORMED_DISCOVERY_ACCOUNTING_ID)
+            .await
+            .unwrap()
+            .expect("durable malformed-admission overload accounting");
+        assert_eq!(
+            accounting_item.config_class,
+            OI5_MALFORMED_DISCOVERY_ACCOUNTING_CLASS
+        );
+        let accounting: Oi5MalformedDiscoveryAccounting =
+            serde_json::from_str(&accounting_item.content_json).unwrap();
+        assert_eq!(accounting.state_ceiling_not_admitted_count, 1);
+        assert_eq!(
+            accounting.first_detection_id.as_deref(),
+            Some("malformed-over-capacity")
+        );
+        assert_eq!(
+            accounting.latest_detection_id.as_deref(),
+            Some("malformed-over-capacity")
+        );
+        assert!(!accounting.latest_error_excerpt.is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn worker_deadline_is_hard_and_in_flight_terminal_completion_is_immutable() {
+        let path = graph_path("worker-deadline-inflight");
+        let store = crate::graph::GraphStore::open(&path, 256 * 1024 * 1024).unwrap();
+        let now = crate::graph::common::now_ns();
+        let state = pending_state(
+            "ep-active-deadline",
+            "inventory:lab:device:frr1",
+            0,
+            now - 1,
+        );
+        write_reconciliation_state(&store, &state).await.unwrap();
+        let mut active = std::collections::BTreeSet::new();
+        active.insert(state.episode_id.clone());
+        let in_flight = tokio::sync::Mutex::new(active);
+
+        // The worker deadline is a hard admission deadline, but an analysis
+        // already admitted before it must not be marked expired underneath
+        // itself by a later sweep.
+        let disposition = enforce_worker_deadline_before_admission(&store, &state, now, &in_flight)
+            .await
+            .unwrap();
+        assert_eq!(disposition, WorkerDeadlineDisposition::ActiveAnalysis);
+        let persisted = read_reconciliation_state(&store, &state.episode_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, state.status);
+        assert_ne!(persisted.status, "expired_analysis_window");
+
+        // Simulate the admitted analysis completing after the deadline. Once
+        // the in-flight fence is released, a stale sweep using the pre-completion
+        // state still cannot overwrite the terminal completion.
+        let mut completed = state.clone();
+        completed.status = "completed".into();
+        completed.reconciliation_id = Some("recon-completed-after-deadline".into());
+        completed.updated_at_ns = now + 1;
+        write_reconciliation_state(&store, &completed)
+            .await
+            .unwrap();
+        in_flight.lock().await.remove(&state.episode_id);
+        let disposition = enforce_worker_deadline_before_admission(&store, &state, now, &in_flight)
+            .await
+            .unwrap();
+        assert_eq!(disposition, WorkerDeadlineDisposition::TerminalOrChanged);
+        let persisted = read_reconciliation_state(&store, &state.episode_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, "completed");
+        assert_eq!(
+            persisted.reconciliation_id.as_deref(),
+            Some("recon-completed-after-deadline")
+        );
+
+        // Without an in-flight or completed analysis, an overdue unadmitted
+        // state is terminally expired and leaves the enabled scheduling queue.
+        let overdue = pending_state(
+            "ep-overdue-unadmitted",
+            "inventory:lab:device:frr1",
+            0,
+            now - 1,
+        );
+        write_reconciliation_state(&store, &overdue).await.unwrap();
+        let disposition =
+            enforce_worker_deadline_before_admission(&store, &overdue, now, &in_flight)
+                .await
+                .unwrap();
+        assert_eq!(disposition, WorkerDeadlineDisposition::Expired);
+        let persisted = read_reconciliation_state(&store, &overdue.episode_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.status, "expired_analysis_window");
+        assert!(
+            persisted
+                .missing_prerequisites
+                .iter()
+                .any(|item| item == "analysis_window_expired_before_resolution")
+        );
+        assert!(
+            store
+                .list_enabled_config_items_bounded(OI5_PENDING_CONFIG_CLASS, 16)
+                .await
+                .unwrap()
+                .iter()
+                .all(|item| item.name != overdue.episode_id),
+            "expired terminal state must leave the enabled scheduling queue"
+        );
+
+        // A state inside the hard admission window remains schedulable.
+        let admissible = pending_state(
+            "ep-admissible",
+            "inventory:lab:device:frr1",
+            0,
+            now + 60 * 1_000_000_000,
+        );
+        write_reconciliation_state(&store, &admissible)
+            .await
+            .unwrap();
+        let disposition =
+            enforce_worker_deadline_before_admission(&store, &admissible, now, &in_flight)
+                .await
+                .unwrap();
+        assert_eq!(disposition, WorkerDeadlineDisposition::Admissible);
         let _ = std::fs::remove_file(path);
     }
 
