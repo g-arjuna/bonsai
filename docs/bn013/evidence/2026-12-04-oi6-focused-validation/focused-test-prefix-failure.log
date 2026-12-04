@@ -1,0 +1,28 @@
+
+running 3 tests
+test deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded ... FAILED
+test unregistered_foreign_episode_and_malformed_destination_fail_closed ... FAILED
+test incomplete_evidence_persists_completed_incomplete_result_without_fabricating_reachability ... ok
+
+failures:
+
+---- deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded stdout ----
+
+thread 'deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded' (2556731) panicked at tests/bn013_oi6_failure_investigation.rs:721:6:
+authorized MCP investigation query: "routing_scope_violation: tool 'query_failure_investigations' is not permitted for restricted API keys"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- unregistered_foreign_episode_and_malformed_destination_fail_closed stdout ----
+
+thread 'unregistered_foreign_episode_and_malformed_destination_fail_closed' (2556733) panicked at tests/bn013_oi6_failure_investigation.rs:821:5:
+assertion `left == right` failed
+  left: String("native_device_not_found")
+ right: "device_not_registered"
+
+
+failures:
+    deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded
+    unregistered_foreign_episode_and_malformed_destination_fail_closed
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.72s
+
