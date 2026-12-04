@@ -1,0 +1,38 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn013_oi6_failure_investigation --offline
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+warning: use of deprecated field `bonsai::proto::gnmi::Path::element`
+   --> tests/bn013_oi6_failure_investigation.rs:309:9
+    |
+309 |         element: Vec::new(),
+    |         ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: `bonsai` (test "bn013_oi6_failure_investigation") generated 1 warning
+    Finished `ci` profile [optimized] target(s) in 14.76s
+     Running tests/bn013_oi6_failure_investigation.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn013_oi6_failure_investigation-1b22fcb995a400bc)
+
+running 5 tests
+test unregistered_foreign_episode_and_malformed_destination_fail_closed ... ok
+test concurrent_creation_is_idempotent_operator_only_and_restart_retrieval_preserves_identity ... FAILED
+test incomplete_evidence_persists_completed_incomplete_result_without_fabricating_reachability ... ok
+test revised_or_mismatched_typed_metric_evidence_cannot_positively_qualify_investigation ... ok
+test deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded ... ok
+
+failures:
+
+---- concurrent_creation_is_idempotent_operator_only_and_restart_retrieval_preserves_identity stdout ----
+
+thread 'concurrent_creation_is_idempotent_operator_only_and_restart_retrieval_preserves_identity' (2753688) panicked at tests/bn013_oi6_failure_investigation.rs:1014:5:
+assertion `left == right` failed
+  left: Null
+ right: "operator_role_required"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    concurrent_creation_is_idempotent_operator_only_and_restart_retrieval_preserves_identity
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.43s

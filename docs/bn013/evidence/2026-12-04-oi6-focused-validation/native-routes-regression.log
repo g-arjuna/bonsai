@@ -1,0 +1,58 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn006_native_routes --offline
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi)
+    Finished `ci` profile [optimized] target(s) in 13.95s
+     Running tests/bn006_native_routes.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn006_native_routes-16f8d8cf81b45b31)
+
+running 24 tests
+test competing_unknown_selection_at_same_prefix_makes_resolution_partial ... ok
+test explicit_blackhole_is_a_discard_terminal_not_interface_or_forwarding_verification ... ok
+test ecmp_branches_resolve_independently_and_partial_failure_is_explicit ... ok
+test inactive_noninstalled_and_unknown_nexthop_states_do_not_become_active_candidates ... ok
+test genuine_frr_route_capture_preserves_selection_installation_and_fib_distinctions ... ok
+test ipv6_link_local_loop_identity_preserves_interface_scope ... ok
+test invalid_and_noncanonical_prefixes_are_not_canonical_resolution_evidence ... ok
+test input_route_and_nexthop_reordering_does_not_change_resolution_outcome ... ok
+test genuine_local_route_is_local_delivery_not_interface_egress ... ok
+test longest_prefix_matching_covers_ipv4_ipv6_more_specific_and_default_fallback ... ok
+test missing_interface_only_and_link_local_scope_evidence_remain_explicit ... ok
+test multiple_selected_observations_of_one_prefix_are_retained_deterministically ... ok
+test recursive_next_hop_resolves_directly_connected_and_multiple_levels_same_vrf ... ok
+test self_recursion_multi_route_cycles_and_depth_bound_terminate_explicitly ... ok
+test total_candidate_budget_is_bounded_deterministic_and_truthfully_reported ... ok
+test unselected_or_unknown_longest_prefix_never_becomes_forwarding_candidate ... ok
+test vrf_is_scoped_and_cross_vrf_recursion_is_not_invented ... ok
+test mcp_integration::delayed_older_acquisition_cannot_overwrite_newer_completed_capture ... ok
+test mcp_integration::arbitrary_inventory_string_and_legacy_route_rows_are_not_currently_eligible ... ok
+test mcp_integration::mcp_route_lookup_preserves_unresolved_branches_explicitly ... ok
+test mcp_integration::mcp_route_lookup_resolves_through_persisted_shadow_evidence ... ok
+test mcp_integration::mcp_route_lookup_enforces_speaker_scope_and_identity ... ok
+test mcp_integration::native_route_persistence_is_monotonic_and_truthful_about_freshness ... ok
+test mcp_integration::management_address_reassignment_cannot_claim_prior_canonical_route_evidence ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.45s
+
+	Command being timed: "scripts/ci/build-lane.sh --dir /home/arjuna/.cache/bonsai-ci/build-lane --lbug-native /home/arjuna/.cache/bonsai-ci/lbug-native -- env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn006_native_routes --offline"
+	User time (seconds): 23.47
+	System time (seconds): 8.08
+	Percent of CPU this job got: 112%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:28.03
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 3217460
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 1011983
+	Voluntary context switches: 29184
+	Involuntary context switches: 8406
+	Swaps: 0
+	File system inputs: 24
+	File system outputs: 4962368
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -22,7 +22,7 @@ pub struct ReconciliationQueryParams {
     pub limit: Option<u32>,
 }
 
-async fn operational_scope_currently_authorized(
+pub(crate) async fn operational_scope_currently_authorized(
     state: &AppState,
     target: &crate::config::TargetConfig,
     subject: &crate::telemetry::CanonicalOperationalSubject,

@@ -123,6 +123,10 @@ pub async fn run_investigation_trigger(
                     debug!(detection_id, "skipping contextual analytical OI-5 reconciliation auto-investigation");
                     continue;
                 }
+                if rule_id == crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID {
+                    debug!(detection_id, "skipping contextual analytical OI-6 deterministic investigation auto-investigation");
+                    continue;
+                }
 
                 // Only auto-investigate critical/high severity.
                 if !AUTO_INVESTIGATE_SEVERITIES.iter().any(|s| s.eq_ignore_ascii_case(severity)) {

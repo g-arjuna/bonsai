@@ -1,0 +1,35 @@
+{
+  "docker_peak_memory_kib": 6242173,
+  "docker_peak_memory_line": "bonsai-ci-gates-3634341 mem=5.953GiB / 24GiB memperc=24.81% cpu=200.64% pids=50",
+  "elapsed_time": "48:41.02",
+  "end_utc": "2026-12-04T13:33:24Z",
+  "gate_source_snapshot_sha": "41da155c7534e8f4f673856e32a2095de349f8c2",
+  "gates": {
+    "l0": "PASS",
+    "l1": "PASS",
+    "l2": "PASS",
+    "l3": "PASS"
+  },
+  "host_memory_samples": 269,
+  "integration_base_sha": "d411470bdba458c0007feb9134ce166a27a41d70",
+  "maximum_resident_set_kib": "42460",
+  "min_mem_available_kib": 25864576,
+  "pytest_summary_lines": [
+    "4 passed in 0.19s",
+    "61 passed, 25 skipped in 3.55s",
+    "316 passed, 3 skipped, 1 deselected, 8 warnings in 20.91s"
+  ],
+  "rc": "0",
+  "rust_failed_result_lines": [],
+  "rust_test_result_lines": 63,
+  "rust_tests": {
+    "failed": 0,
+    "filtered_out": 1177,
+    "ignored": 18,
+    "measured": 0,
+    "passed": 2051
+  },
+  "start_utc": "2026-12-04T12:44:43Z",
+  "validated_implementation_sha": "41da155c7534e8f4f673856e32a2095de349f8c2",
+  "wall_seconds": "2921"
+}

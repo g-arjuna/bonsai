@@ -1,0 +1,57 @@
+
+running 16 tests
+test bounded_request_contract_rejects_zone_suffixes_broad_vrfs_and_family_mismatch ... ok
+test bounded_admission_rejects_excess_distinct_analysis_and_graph_population_write_is_serialized ... FAILED
+test concurrent_creation_is_idempotent_operator_only_and_restart_retrieval_preserves_identity ... ok
+test conflicting_operational_scope_binding_does_not_authorize_investigation ... ok
+test contradictory_episode_references_are_not_promoted_to_supporting_evidence ... ok
+test deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded ... ok
+test evidence_identity_tracks_missing_receipt_availability_and_equal_time_oi5_selection_is_stable ... ok
+test foreign_conflicting_projection_is_sanitized_in_persisted_http_and_mcp_results ... ok
+test incomplete_evidence_persists_completed_incomplete_result_without_fabricating_reachability ... ok
+test legacy_episode_reference_schema_is_incomplete_not_reinterpreted_or_rewritten ... ok
+test native_shadow_temporal_population_and_recursive_negative_controls_remain_explicit ... ok
+test restricted_key_matrix_fail_closed_for_unrelatable_tenant_and_vrf_scopes ... ok
+test revised_or_mismatched_typed_metric_evidence_cannot_positively_qualify_investigation ... ok
+test semantically_inappropriate_opening_receipts_fail_despite_correct_digests ... ok
+test serialized_response_byte_ceiling_omits_oversized_documents_explicitly ... ok
+test unregistered_foreign_episode_and_malformed_destination_fail_closed ... ok
+
+failures:
+
+---- bounded_admission_rejects_excess_distinct_analysis_and_graph_population_write_is_serialized stdout ----
+
+thread 'bounded_admission_rejects_excess_distinct_analysis_and_graph_population_write_is_serialized' (3104407) panicked at tests/bn013_oi6_failure_investigation.rs:2043:13:
+unexpected capacity response status=503 body={"raw":"unparsed"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    bounded_admission_rejects_excess_distinct_analysis_and_graph_population_write_is_serialized
+
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 148.97s
+
+Command exited with non-zero status 101
+	Command being timed: "/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn013_oi6_failure_investigation-1b22fcb995a400bc --test-threads=2"
+	User time (seconds): 83.62
+	System time (seconds): 18.93
+	Percent of CPU this job got: 68%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:29.22
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 1854124
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 6411358
+	Voluntary context switches: 68270
+	Involuntary context switches: 21654
+	Swaps: 0
+	File system inputs: 8
+	File system outputs: 577272
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 101

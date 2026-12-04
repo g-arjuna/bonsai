@@ -63,6 +63,64 @@ fn stable_hash<T: Serialize>(value: &T) -> ReconcileResult<String> {
     Ok(hex::encode(Sha256::digest(encoded)))
 }
 
+/// Exact episode input-evidence revision used by OI-5 identity. The evidence
+/// references are hashed as complete typed references, including exact source
+/// revisions and acquisition-authority axes, so a revised or re-authored piece
+/// of evidence cannot silently reuse a stale reconciliation result.
+pub fn episode_evidence_revision(
+    episode: &OperationalEpisode,
+) -> Result<String, TemporalReconciliationError> {
+    // Schema boundary for the hardened OI-6 revision contract: references
+    // persisted before exact source revisions/authority axes existed must not
+    // be silently reinterpreted as if those axes had been present. They are
+    // explicitly incomplete legacy evidence. Interface receipts require the
+    // positional collector axes; typed metric intervals do not independently
+    // expose collector epoch/sequence but must carry their exact source
+    // revision plus the shared execution authority axes.
+    for evidence in episode
+        .opening_evidence
+        .iter()
+        .chain(episode.supporting_evidence.iter())
+        .chain(episode.contradictory_evidence.iter())
+    {
+        let shared_authority_complete = evidence.authority_epoch > 0
+            && evidence.authority_instance > 0
+            && evidence.collector_session_generation > 0
+            && evidence.execution_generation > 0;
+        let kind_contract_complete = match evidence.kind {
+            crate::event_time_correlation::EvidenceKind::InterfaceTransition => {
+                !evidence.collector_epoch.is_empty() && evidence.collector_sequence > 0
+            }
+            crate::event_time_correlation::EvidenceKind::MetricInterval => {
+                !evidence.evidence_revision.is_empty()
+            }
+            crate::event_time_correlation::EvidenceKind::IndependentSignal => true,
+        };
+        if !shared_authority_complete || !kind_contract_complete {
+            return Err(TemporalReconciliationError {
+                reason_code: "oi4_episode_reference_schema_incomplete".into(),
+                detail: "episode evidence references predate or lack exact source revision/acquisition-authority axes; treating them as current-contract input would silently reinterpret immutable historical evidence".into(),
+            });
+        }
+    }
+    let opening: Vec<_> = episode.opening_evidence.iter().collect();
+    let supporting: Vec<_> = episode.supporting_evidence.iter().collect();
+    let contradictory: Vec<_> = episode.contradictory_evidence.iter().collect();
+    let hash = stable_hash(&(
+        &episode.episode_id,
+        &episode.canonical_subject,
+        &episode.interface_name,
+        episode.opening_event_time_ns,
+        episode.association_end_event_time_ns,
+        opening,
+        supporting,
+        contradictory,
+        &episode.qualification,
+        &episode.finalization,
+    ))?;
+    Ok(format!("oi4-episode-revision-{hash}"))
+}
+
 fn serialized_len<T: Serialize>(value: &T) -> ReconcileResult<usize> {
     serde_json::to_vec(value)
         .map(|v| v.len())
@@ -2541,33 +2599,7 @@ pub fn reconcile_temporal_topology(
     contradictory.sort();
     contradictory.dedup();
 
-    let episode_evidence_revision = format!(
-        "oi4-episode-revision-{}",
-        stable_hash(&(
-            &episode.episode_id,
-            &episode.canonical_subject,
-            &episode.interface_name,
-            episode.opening_event_time_ns,
-            episode.association_end_event_time_ns,
-            episode
-                .opening_evidence
-                .iter()
-                .map(|e| (&e.evidence_id, &e.evidence_ref, e.event_time_ns))
-                .collect::<Vec<_>>(),
-            episode
-                .supporting_evidence
-                .iter()
-                .map(|e| (&e.evidence_id, &e.evidence_ref, e.event_time_ns))
-                .collect::<Vec<_>>(),
-            episode
-                .contradictory_evidence
-                .iter()
-                .map(|e| (&e.evidence_id, &e.evidence_ref, e.event_time_ns))
-                .collect::<Vec<_>>(),
-            &episode.qualification,
-            &episode.finalization,
-        ))?
-    );
+    let episode_evidence_revision = episode_evidence_revision(&episode)?;
     let reconciliation_subject_id = format!(
         "oi5-reconciliation-subject-v1-{}",
         stable_hash(&(
@@ -2992,10 +3024,17 @@ mod tests {
             opening_evidence: vec![EpisodeEvidenceRef {
                 evidence_id: "critical-1".into(),
                 evidence_ref: "critical-evidence-ref-1".into(),
+                evidence_revision: String::new(),
                 kind: EvidenceKind::InterfaceTransition,
                 semantic_type: "interface_oper_state".into(),
                 source_type: "gnmi".into(),
                 authority_class: "verified_core_acquisition_execution".into(),
+                collector_epoch: "epoch-1".into(),
+                collector_sequence: 1,
+                authority_epoch: 1,
+                authority_instance: 1,
+                collector_session_generation: 1,
+                execution_generation: 1,
                 event_time_ns: 2_000_000,
                 lifecycle: EvidenceLifecycle::ObservedTransition,
                 relationship: "opening".into(),

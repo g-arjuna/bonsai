@@ -459,6 +459,16 @@ pub fn tool_schemas() -> JsonValue {
                 }, "required": ["target"]}
             },
             {
+                "name": "query_failure_investigations",
+                "description": "Read persisted bounded deterministic failure-investigation evidence for a registered device. Results are immutable temporal evidence joins only: no root-cause, installed-forwarding, measured-reachability or service-impact claim. Creation is operator-only through POST /api/devices/{address}/failure-investigations.",
+                "inputSchema": {"type":"object", "properties": {
+                    "device_address":{"type":"string","description":"Registered device IP; defaults to caller speaker scope."},
+                    "investigation_id":{"type":"string","description":"Exact deterministic investigation identity."},
+                    "episode_id":{"type":"string","description":"Exact OI-4 episode identity."},
+                    "limit":{"type":"integer","description":"Maximum results, default 20, maximum 100.","default":20}
+                }}
+            },
+            {
                 "name": "query_devices",
                 "description": "Return devices matching an optional hostname or address filter. Returns address, hostname, vendor, health, and current BGP session states.",
                 "inputSchema": {
@@ -1177,6 +1187,123 @@ async fn dispatch_authorized_tool(
     };
 
     match name {
+        "query_failure_investigations" => {
+            let address = args["device_address"]
+                .as_str()
+                .or_else(|| args["_scoped_speaker"].as_str())
+                .ok_or("missing device_address")?;
+            let (target, _stable_registry_identity) =
+                resolve_registered_native_target(context, address)?;
+            // Tenant/VRF ownership scopes are not evidence-compatible with an
+            // OI-6 network-instance name. They cannot filter the immutable
+            // result population safely, including in audit-only compatibility
+            // mode, so only speaker-only or unrestricted MCP principals may
+            // retrieve this evidence.
+            if context
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.tenant_id.is_some() || scope.vrf_rd.is_some())
+            {
+                return Err(
+                    "routing_scope_violation: tenant or route-distinguisher scope cannot be safely related to deterministic investigation VRF evidence"
+                        .into(),
+                );
+            }
+            let canonical = crate::enrichment::native_routing::canonical_device_id(&target);
+            let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as u32;
+            let investigation_id = args["investigation_id"].as_str();
+            let exact_identity_query = investigation_id.is_some();
+            let scan_limit =
+                crate::deterministic_failure_investigation::MAX_PERSISTED_INVESTIGATIONS_PER_DEVICE
+                    + 1;
+            let mut rows = if exact_identity_query {
+                store
+                    .read_detections_filtered(
+                        4,
+                        investigation_id.map(str::to_string),
+                        None,
+                        None,
+                        Some(
+                            crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID
+                                .into(),
+                        ),
+                    )
+                    .await
+            } else {
+                store
+                    .read_detection_rule_for_device_identity(
+                        crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID
+                            .into(),
+                        canonical.clone(),
+                        scan_limit,
+                    )
+                    .await
+            }
+            .map_err(|e| format!("oi6_investigation_query_failed: {e:#}"))?;
+            let scan_exhausted = !exact_identity_query && rows.len() >= scan_limit as usize;
+            if scan_exhausted {
+                rows.truncate(scan_limit as usize - 1);
+            }
+            let sqlite = context
+                .inventory_registry
+                .as_ref()
+                .and_then(|registry| registry.sqlite_store())
+                .ok_or_else(|| {
+                    "authority_store_unavailable: current authority bindings are unavailable"
+                        .to_string()
+                })?;
+            let mut results = Vec::new();
+            for row in rows {
+                let Some((result, subject)) =
+                    crate::deterministic_failure_investigation::decode_investigation_row_for_device(
+                        &row.features_json,
+                        &canonical,
+                        args["episode_id"].as_str(),
+                    )
+                else {
+                    continue;
+                };
+                let bindings = sqlite
+                    .list_exporter_bindings(
+                        Some(&subject.scope),
+                        Some(crate::collector_auth::COLLECTOR_PROTOCOL),
+                        false,
+                    )
+                    .map_err(|e| format!("authority_binding_query_failed: {e:#}"))?;
+                let authorized = bindings.iter().any(|binding| {
+                    binding.device_id == canonical
+                        && target
+                            .collector_id
+                            .as_deref()
+                            .is_some_and(|collector| collector == binding.exporter_id)
+                });
+                if !authorized {
+                    continue;
+                }
+                results.push(json!({
+                    "detection_id": row.id,
+                    "published_at_ns": row.fired_at_ns.to_string(),
+                    "investigation": result
+                }));
+                if results.len() >= limit as usize {
+                    break;
+                }
+            }
+            Ok(enforce_tool_output_bounds(json!({
+                "schema_version": crate::deterministic_failure_investigation::OI6_INVESTIGATION_SCHEMA,
+                "device": canonical,
+                "evidence_boundary": crate::deterministic_failure_investigation::OI6_EVIDENCE_BOUNDARY,
+                "results": results,
+                "scan_complete": !scan_exhausted,
+                "scan_limit": crate::deterministic_failure_investigation::MAX_PERSISTED_INVESTIGATIONS_PER_DEVICE,
+                "empty_result_semantics": if !scan_exhausted {
+                    "no_retained_investigation_exactly_matching_authorized_filters"
+                } else {
+                    "bounded_scan_incomplete_empty_response_does_not_establish_absence"
+                },
+                "creation_surface": "POST /api/devices/{address}/failure-investigations requires operator authorization"
+            })))
+        }
         "get_native_bgp_neighbors" => {
             let address = args["device_address"]
                 .as_str()
@@ -1625,6 +1752,7 @@ pub fn authorize_and_scope_tool_with_mode(
                 "query_devices"
                     | "get_native_bgp_neighbors"
                     | "get_native_route_lookup"
+                    | "query_failure_investigations"
                     | "get_changes"
                     | "get_device_blast_radius"
                     | "list_active_detections"
@@ -1664,6 +1792,7 @@ pub fn authorize_and_scope_tool_with_mode(
                 "query_devices"
                     | "get_native_bgp_neighbors"
                     | "get_native_route_lookup"
+                    | "query_failure_investigations"
                     | "get_changes"
                     | "get_device_blast_radius"
                     | "list_active_detections"
@@ -1813,7 +1942,8 @@ pub fn authorize_and_scope_tool_with_mode(
                 "query_devices"
                 | "get_incident"
                 | "get_native_bgp_neighbors"
-                | "get_native_route_lookup" => {
+                | "get_native_route_lookup"
+                | "query_failure_investigations" => {
                     if let Some(obj) = args.as_object_mut() {
                         obj.insert("_scoped_speaker".to_string(), json!(spk));
                     }
