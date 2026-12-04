@@ -294,13 +294,16 @@ async fn get_json(router: &axum::Router, token: &str, uri: &str) -> (u16, serde_
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
         .unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::json!({"raw": "unparsed"}));
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(
+        |_| serde_json::json!({"raw": "unparsed", "body": String::from_utf8_lossy(&bytes)}),
+    );
     (status, body)
 }
 
-fn structured_oper_state_path() -> bonsai::proto::gnmi::Path {
+#[allow(deprecated)]
+fn structured_oper_state_path_for(interface_name: &str) -> bonsai::proto::gnmi::Path {
     let mut interface_key = std::collections::HashMap::new();
-    interface_key.insert("name".to_string(), "eth1".to_string());
+    interface_key.insert("name".to_string(), interface_name.to_string());
     bonsai::proto::gnmi::Path {
         origin: "openconfig".into(),
         target: String::new(),
@@ -332,6 +335,26 @@ fn receipt(
     state: &str,
     event_time_ns: i64,
 ) -> NewObservationReceipt {
+    receipt_for(
+        observation_id,
+        sequence,
+        state,
+        event_time_ns,
+        "eth1",
+        false,
+        bonsai::observation::CLASS_INTERFACE_OPER_STATE,
+    )
+}
+
+fn receipt_for(
+    observation_id: &str,
+    sequence: u64,
+    state: &str,
+    event_time_ns: i64,
+    interface_name: &str,
+    is_delete: bool,
+    observation_class: &str,
+) -> NewObservationReceipt {
     let update = bonsai::telemetry::TelemetryUpdate {
         target: "192.0.2.11".into(),
         vendor: "frr".into(),
@@ -339,17 +362,17 @@ fn receipt(
         role: String::new(),
         site: "lab".into(),
         timestamp_ns: event_time_ns,
-        path: "/interfaces/interface[name=eth1]/state/oper-status".into(),
+        path: format!("/interfaces/interface[name={interface_name}]/state/oper-status"),
         value: serde_json::json!({"oper-state": state}),
         plan_id: "plan".into(),
         session_id: "session".into(),
         source_protocol: "gnmi".into(),
-        gnmi_path: vec![structured_oper_state_path()],
-        is_delete: false,
+        gnmi_path: vec![structured_oper_state_path_for(interface_name)],
+        is_delete,
         collector_id: "collector-a".into(),
         critical_observation: Some(bonsai::telemetry::CriticalObservationMetadata {
             observation_id: observation_id.into(),
-            observation_class: bonsai::observation::CLASS_INTERFACE_OPER_STATE.into(),
+            observation_class: observation_class.into(),
             collector_id: "collector-a".into(),
             collector_epoch: "epoch-a".into(),
             collector_sequence: sequence,
@@ -392,18 +415,18 @@ fn receipt(
     );
     NewObservationReceipt {
         observation_id: observation_id.into(),
-        observation_class: bonsai::observation::CLASS_INTERFACE_OPER_STATE.into(),
+        observation_class: observation_class.into(),
         collector_id: "collector-a".into(),
         collector_epoch: "epoch-a".into(),
         collector_sequence: sequence,
         target_address: "192.0.2.11".into(),
         device_identity: DEVICE_IDENTITY.into(),
         scope: SCOPE.into(),
-        interface_name: "eth1".into(),
+        interface_name: interface_name.into(),
         plan_id: "plan".into(),
         session_id: "session".into(),
-        oper_state: Some(state.into()),
-        is_delete: false,
+        oper_state: (!is_delete).then(|| state.into()),
+        is_delete,
         lifecycle: if state == "down" {
             "observed_transition"
         } else {
@@ -509,9 +532,20 @@ fn typed_metrics_json(metric_interval: &str) -> String {
     .to_string()
 }
 
-async fn seed_interface_projection(store: &GraphStore, typed_metrics_json: &str) {
+async fn seed_interface_projection_record(
+    store: &GraphStore,
+    device_identity: &str,
+    scope: &str,
+    oper_status: &str,
+    observation_id: &str,
+    typed_metrics_json: &str,
+) {
     let db = store.db();
     let typed_metrics_json = typed_metrics_json.to_string();
+    let device_identity = device_identity.to_string();
+    let scope = scope.to_string();
+    let oper_status = oper_status.to_string();
+    let observation_id = observation_id.to_string();
     tokio::task::spawn_blocking(move || {
         let conn = lbug::Connection::new(&db).unwrap();
         let mut stmt = conn.prepare(
@@ -523,14 +557,26 @@ async fn seed_interface_projection(store: &GraphStore, typed_metrics_json: &str)
                 ("id", lbug::Value::String("192.0.2.11:eth1".into())),
                 ("address", lbug::Value::String("192.0.2.11".into())),
                 ("name", lbug::Value::String("eth1".into())),
-                ("device_identity", lbug::Value::String(DEVICE_IDENTITY.into())),
-                ("scope", lbug::Value::String(SCOPE.into())),
-                ("oper_status", lbug::Value::String("down".into())),
-                ("observation_id", lbug::Value::String("co:00000000000000000000000000000002:0000000000000002".into())),
+                ("device_identity", lbug::Value::String(device_identity)),
+                ("scope", lbug::Value::String(scope)),
+                ("oper_status", lbug::Value::String(oper_status)),
+                ("observation_id", lbug::Value::String(observation_id)),
                 ("typed", lbug::Value::String(typed_metrics_json)),
             ],
         ).unwrap();
     }).await.unwrap();
+}
+
+async fn seed_interface_projection(store: &GraphStore, typed_metrics_json: &str) {
+    seed_interface_projection_record(
+        store,
+        DEVICE_IDENTITY,
+        SCOPE,
+        "down",
+        "co:00000000000000000000000000000002:0000000000000002",
+        typed_metrics_json,
+    )
+    .await;
 }
 
 fn episode(episode_id: &str, opening_id: &str, metric_interval: &str) -> OperationalEpisode {
@@ -555,7 +601,7 @@ fn episode(episode_id: &str, opening_id: &str, metric_interval: &str) -> Operati
             semantic_type: if metric {
                 "metric_interval:interface.receive_errors.v1".into()
             } else {
-                "interface_operational_state".into()
+                "interface_down".into()
             },
             source_type: if metric {
                 "gnmi_metrics".into()
@@ -592,7 +638,7 @@ fn episode(episode_id: &str, opening_id: &str, metric_interval: &str) -> Operati
         receipt_time_range_ns: (101, 142),
         core_received_time_range_ns: (102, 143),
         durable_admission_time_range_ns: (103, 144),
-        time_quality: "mixed_source_and_receive_time".into(),
+        time_quality: "synthetic_control_shared_logical_clock".into(),
         qualification: "complete_episode_exact_opening_and_closing_transitions".into(),
         finalization: "closed".into(),
         coverage: "complete".into(),
@@ -601,7 +647,7 @@ fn episode(episode_id: &str, opening_id: &str, metric_interval: &str) -> Operati
         opening_evidence: vec![reference(
             opening_id,
             EvidenceKind::InterfaceTransition,
-            "opening",
+            "opening_witnessed_transition",
             EvidenceLifecycle::ObservedTransition,
             100,
         )],
@@ -726,7 +772,9 @@ async fn post_json(
     let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
         .unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::json!({"raw": "unparsed"}));
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(
+        |_| serde_json::json!({"raw": "unparsed", "body": String::from_utf8_lossy(&bytes)}),
+    );
     (status, body)
 }
 
@@ -810,21 +858,18 @@ async fn deterministic_investigation_joins_all_evidence_is_persistent_idempotent
         1
     );
     assert_eq!(inv["temporal_topology_reconciliation"]["present"], true);
+    assert_eq!(inv["native_route_shadow_evidence"]["available"], true);
     assert_eq!(
-        inv["forwarding_or_reachability_evidence"]["available"],
+        inv["native_route_shadow_evidence"]["canonical_identity_validated"],
         true
     );
     assert_eq!(
-        inv["forwarding_or_reachability_evidence"]["identity_verified"],
+        inv["native_route_shadow_evidence"]["failed_interface_in_terminal_interfaces"],
         true
     );
     assert_eq!(
-        inv["forwarding_or_reachability_evidence"]["failed_interface_in_terminal_interfaces"],
-        true
-    );
-    assert_eq!(
-        inv["forwarding_or_reachability_evidence"]["forwarding_verification"],
-        "not_established_by_native_route_evidence"
+        inv["native_route_shadow_evidence"]["forwarding_verification"],
+        "not_established_by_native_route_shadow_evidence"
     );
     assert_eq!(
         inv["logical_path_boundary"],
@@ -970,10 +1015,7 @@ async fn incomplete_evidence_persists_completed_incomplete_result_without_fabric
     let inv = &response["investigation"];
     assert_eq!(inv["outcome"], "completed_incomplete_evidence_chain");
     assert_eq!(inv["temporal_topology_reconciliation"]["present"], false);
-    assert_eq!(
-        inv["forwarding_or_reachability_evidence"]["available"],
-        false
-    );
+    assert_eq!(inv["native_route_shadow_evidence"]["available"], false);
     assert!(
         inv["explicit_uncertainty"]["missing_prerequisites"]
             .as_array()
@@ -993,8 +1035,7 @@ async fn incomplete_evidence_persists_completed_incomplete_result_without_fabric
             .as_array()
             .unwrap()
             .iter()
-            .any(|v| v
-                == "no_positively_time_aligned_independent_forwarding_or_reachability_evidence")
+            .any(|v| v == "native_route_shadow_evidence_unavailable")
     );
     assert!(
         inv["explicit_uncertainty"]["absence_of_evidence_is_not_evidence_of_absence"]
@@ -1189,4 +1230,1133 @@ async fn revised_or_mismatched_typed_metric_evidence_cannot_positively_qualify_i
             }),
         "revision mismatch must be explicit counterevidence: {inv}"
     );
+}
+
+#[tokio::test]
+async fn semantically_inappropriate_opening_receipts_fail_despite_correct_digests() {
+    let _oi6_serial = serialize_oi6_test().await;
+    for case in [
+        "interface_up",
+        "unrelated_interface",
+        "delete",
+        "wrong_class",
+        "ineligible_lifecycle",
+        "wrong_relationship",
+    ] {
+        let (_dir, store, registry, router) = http_harness().await;
+        let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+            .await
+            .unwrap();
+        let sqlite = registry.sqlite_store().expect("sqlite store");
+        authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+        let opening = "co:00000000000000000000000000000002:0000000000000002".to_string();
+        match case {
+            "interface_up" => {
+                for record in [
+                    receipt(
+                        "co:00000000000000000000000000000001:0000000000000001",
+                        1,
+                        "down",
+                        90,
+                    ),
+                    receipt(&opening, 2, "up", 100),
+                ] {
+                    sqlite
+                        .admit_observation_receipt(&record, 100, 1_000_000)
+                        .unwrap();
+                }
+            }
+            "unrelated_interface" => {
+                for record in [
+                    receipt_for(
+                        "co:00000000000000000000000000000001:0000000000000001",
+                        1,
+                        "up",
+                        90,
+                        "eth9",
+                        false,
+                        bonsai::observation::CLASS_INTERFACE_OPER_STATE,
+                    ),
+                    receipt_for(
+                        &opening,
+                        2,
+                        "down",
+                        100,
+                        "eth9",
+                        false,
+                        bonsai::observation::CLASS_INTERFACE_OPER_STATE,
+                    ),
+                ] {
+                    sqlite
+                        .admit_observation_receipt(&record, 100, 1_000_000)
+                        .unwrap();
+                }
+            }
+            "delete" => {
+                for record in [
+                    receipt(
+                        "co:00000000000000000000000000000001:0000000000000001",
+                        1,
+                        "up",
+                        90,
+                    ),
+                    receipt_for(
+                        &opening,
+                        2,
+                        "down",
+                        100,
+                        "eth1",
+                        true,
+                        bonsai::observation::CLASS_INTERFACE_OPER_STATE,
+                    ),
+                ] {
+                    sqlite
+                        .admit_observation_receipt(&record, 100, 1_000_000)
+                        .unwrap();
+                }
+            }
+            "wrong_class" => {
+                for record in [
+                    receipt_for(
+                        "co:00000000000000000000000000000001:0000000000000001",
+                        1,
+                        "up",
+                        90,
+                        "eth1",
+                        false,
+                        "interface.unrelated_statistics",
+                    ),
+                    receipt_for(
+                        &opening,
+                        2,
+                        "down",
+                        100,
+                        "eth1",
+                        false,
+                        "interface.unrelated_statistics",
+                    ),
+                ] {
+                    sqlite
+                        .admit_observation_receipt(&record, 100, 1_000_000)
+                        .unwrap();
+                }
+            }
+            "ineligible_lifecycle" => {
+                sqlite
+                    .admit_observation_receipt(&receipt(&opening, 2, "down", 100), 100, 1_000_000)
+                    .unwrap();
+            }
+            "wrong_relationship" => {
+                seed_receipts(&sqlite);
+            }
+            _ => unreachable!(),
+        }
+        let episode_id = format!("episode-semantic-negative-{case}");
+        let mut ep = episode(&episode_id, &opening, "typed-interval-missing");
+        if case == "wrong_relationship" {
+            ep.opening_evidence[0].relationship = "supporting_but_not_opening".into();
+        }
+        write_episode_detection(&store, &ep).await;
+        let (status, response) = post_json(
+            &router,
+            &token,
+            "/api/devices/192.0.2.11/failure-investigations",
+            serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{case}: {response}");
+        let inv = &response["investigation"];
+        assert_eq!(
+            inv["outcome"], "completed_incomplete_evidence_chain",
+            "{case}"
+        );
+        assert_eq!(
+            inv["interface_observations"]["durable_opening_receipt_validated"], false,
+            "{case}"
+        );
+        assert_ne!(
+            inv["failure_witness_qualification"],
+            "interface_down_transition_witnessed_by_exact_durable_receipt",
+            "{case}"
+        );
+        if case == "ineligible_lifecycle" {
+            assert_eq!(
+                inv["failure_witness_qualification"],
+                "interface_down_state_observed_without_witnessed_up_to_down_transition"
+            );
+        }
+        let expected = match case {
+            "interface_up" => "opening_operational_state_is_not_down",
+            "unrelated_interface" => "canonical_identity_mismatch",
+            "delete" => "opening_observation_is_delete",
+            "wrong_class" => "inappropriate_observation_class",
+            "ineligible_lifecycle" => "opening_lifecycle_is_not_witnessed_transition",
+            "wrong_relationship" => "wrong_opening_evidence_relationship",
+            _ => unreachable!(),
+        };
+        assert!(
+            inv["counterevidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| { item["validation_failure"].as_str() == Some(expected) }),
+            "{case}: expected {expected}, counterevidence={}",
+            inv["counterevidence"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn foreign_conflicting_projection_is_sanitized_in_persisted_http_and_mcp_results() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let (_, down) = seed_receipts(&sqlite);
+    let metric_interval = "typed-interval-foreign-projection";
+    seed_interface_projection_record(
+        &store,
+        FOREIGN_IDENTITY,
+        "foreign-scope",
+        "foreign-oper-value",
+        "foreign-observation-id",
+        &typed_metrics_json(metric_interval),
+    )
+    .await;
+    let episode_id = "episode-foreign-projection";
+    let ep = episode(episode_id, &down, metric_interval);
+    write_episode_detection(&store, &ep).await;
+    let revision =
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep).unwrap();
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        episode_id,
+        "recon-foreign-projection",
+        &revision,
+        150,
+    )
+    .await;
+    bonsai::enrichment::native_routes::persist_observation(&store, &native_observation())
+        .await
+        .unwrap();
+    let uri = "/api/devices/192.0.2.11/failure-investigations";
+    let (status, response) = post_json(
+        &router,
+        &token,
+        uri,
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+    )
+    .await;
+    assert_eq!(status, 200, "response={response}");
+    let inv = &response["investigation"];
+    assert_eq!(inv["outcome"], "completed_incomplete_evidence_chain");
+    assert_eq!(
+        inv["interface_observations"]["projection"]["canonical_identity_exact"],
+        false
+    );
+    assert_eq!(
+        inv["typed_metric_evidence"]["exactly_linked_retained_interval_count"],
+        0
+    );
+    for forbidden in [
+        FOREIGN_IDENTITY,
+        "foreign-scope",
+        "foreign-oper-value",
+        "foreign-observation-id",
+    ] {
+        assert!(
+            !response.to_string().contains(forbidden),
+            "creation response leaks {forbidden}: {response}"
+        );
+    }
+    let (status, list) = get_json(&router, &token, uri).await;
+    assert_eq!(status, 200);
+    for forbidden in [
+        FOREIGN_IDENTITY,
+        "foreign-scope",
+        "foreign-oper-value",
+        "foreign-observation-id",
+    ] {
+        assert!(
+            !list.to_string().contains(forbidden),
+            "HTTP retrieval leaks {forbidden}"
+        );
+    }
+    let mcp = bonsai::mcp_server::call_tool_with_store_and_routing(
+        &store,
+        None,
+        "query_failure_investigations",
+        &serde_json::json!({"device_address": "192.0.2.11", "episode_id": episode_id}),
+        &bonsai::mcp_server::ToolExecutionContext {
+            role: bonsai::http_server::auth::Role::ApiReadonly,
+            scope: Some(bonsai::http_server::auth::RoutingAccessScope {
+                speaker: Some("192.0.2.11".into()),
+                ..Default::default()
+            }),
+            inventory_registry: Some(registry.clone()),
+        },
+    )
+    .await
+    .expect("authorized MCP query");
+    assert_eq!(mcp["results"].as_array().unwrap().len(), 1);
+    for forbidden in [
+        FOREIGN_IDENTITY,
+        "foreign-scope",
+        "foreign-oper-value",
+        "foreign-observation-id",
+    ] {
+        assert!(
+            !mcp.to_string().contains(forbidden),
+            "MCP retrieval leaks {forbidden}"
+        );
+    }
+}
+
+async fn seed_native_negative_scenario(
+    store: &GraphStore,
+    registry: &bonsai::registry::ApiRegistry,
+    episode_id: &str,
+    episode_time_quality: &str,
+    capture_started_at_ns: i64,
+    capture_completed_at_ns: i64,
+    malformed_population: bool,
+    unresolved_recursive: bool,
+) {
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let (_, down) = seed_receipts(&sqlite);
+    let metric_interval = "typed-interval-native-negative";
+    seed_interface_projection(store, &typed_metrics_json(metric_interval)).await;
+    let mut ep = episode(episode_id, &down, metric_interval);
+    ep.time_quality = episode_time_quality.into();
+    write_episode_detection(store, &ep).await;
+    let revision =
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep).unwrap();
+    write_result_detection(
+        store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        episode_id,
+        &format!("recon-{episode_id}"),
+        &revision,
+        150,
+    )
+    .await;
+    let mut native = native_observation();
+    native.capture_started_at_ns = capture_started_at_ns;
+    native.captured_at_ns = capture_completed_at_ns;
+    if malformed_population {
+        native.capture.routes[0]
+            .missing_or_invalid_fields
+            .push("routes/10.0.0.0/24/nexthops/0/flags".into());
+    }
+    if unresolved_recursive {
+        native.capture.routes[0].next_hops[0].address = Some("10.0.1.1".into());
+        native.capture.routes[0].next_hops[0].interface_name = None;
+        native.capture.routes[0].next_hops[0].directly_connected = Some(false);
+    }
+    bonsai::enrichment::native_routes::persist_observation(store, &native)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn native_shadow_temporal_population_and_recursive_negative_controls_remain_explicit() {
+    let _oi6_serial = serialize_oi6_test().await;
+    for (case, time_quality, start, end, malformed, recursive) in [
+        (
+            "incompatible_clock",
+            "mixed_source_and_receive_time",
+            110,
+            110,
+            false,
+            false,
+        ),
+        (
+            "stale_capture",
+            "synthetic_control_shared_logical_clock",
+            80,
+            90,
+            false,
+            false,
+        ),
+        (
+            "boundary_straddle",
+            "synthetic_control_shared_logical_clock",
+            99,
+            101,
+            false,
+            false,
+        ),
+        (
+            "incomplete_population",
+            "synthetic_control_shared_logical_clock",
+            110,
+            110,
+            true,
+            false,
+        ),
+        (
+            "unresolved_recursive",
+            "synthetic_control_shared_logical_clock",
+            110,
+            110,
+            false,
+            true,
+        ),
+    ] {
+        let (_dir, store, registry, router) = http_harness().await;
+        let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+            .await
+            .unwrap();
+        let episode_id = format!("episode-native-{case}");
+        seed_native_negative_scenario(
+            &store,
+            &registry,
+            &episode_id,
+            time_quality,
+            start,
+            end,
+            malformed,
+            recursive,
+        )
+        .await;
+        let (status, response) = post_json(
+            &router,
+            &token,
+            "/api/devices/192.0.2.11/failure-investigations",
+            serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{case}: {response}");
+        let native = &response["investigation"]["native_route_shadow_evidence"];
+        assert_eq!(native["canonical_identity_validated"], true, "{case}");
+        match case {
+            "incompatible_clock" => assert_eq!(
+                native["capture_time_qualification"],
+                "unproven_capture_local_acquisition_clock_and_episode_source_event_clock_not_aligned"
+            ),
+            "stale_capture" => assert_eq!(
+                native["capture_time_qualification"],
+                "before_episode_opening_in_shared_synthetic_time_model_not_failure_time_evidence"
+            ),
+            "boundary_straddle" => assert_eq!(
+                native["capture_time_qualification"],
+                "temporally_unqualified_capture_straddles_uncertain_transition_boundary"
+            ),
+            "incomplete_population" => assert_eq!(
+                response["investigation"]["evidence_class_outcomes"]["native_route_shadow_capture"],
+                "malformed"
+            ),
+            "unresolved_recursive" => assert_ne!(
+                native["resolution"]["resolution_state"]
+                    .as_str()
+                    .unwrap_or("missing"),
+                "resolved"
+            ),
+            _ => unreachable!(),
+        }
+        assert_eq!(native["installed_forwarding_established"], false, "{case}");
+        assert_eq!(native["measured_reachability_established"], false, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn legacy_episode_reference_schema_is_incomplete_not_reinterpreted_or_rewritten() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let (_, down) = seed_receipts(&sqlite);
+    let episode_id = "episode-legacy-reference-schema";
+    let mut ep = episode(episode_id, &down, "typed-interval-legacy");
+    for evidence in ep
+        .opening_evidence
+        .iter_mut()
+        .chain(ep.supporting_evidence.iter_mut())
+    {
+        evidence.collector_epoch.clear();
+        evidence.collector_sequence = 0;
+        evidence.authority_epoch = 0;
+        evidence.authority_instance = 0;
+        evidence.collector_session_generation = 0;
+        evidence.execution_generation = 0;
+        evidence.evidence_revision.clear();
+    }
+    let original_episode_json = serde_json::to_string(&ep).unwrap();
+    write_episode_detection(&store, &ep).await;
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        episode_id,
+        "recon-legacy-reference-schema",
+        "legacy-pre-hardening-revision",
+        150,
+    )
+    .await;
+    assert!(
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep)
+            .expect_err("legacy reference schema must fail closed")
+            .reason_code
+            == "oi4_episode_reference_schema_incomplete"
+    );
+    let (status, response) = post_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/failure-investigations",
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+    )
+    .await;
+    assert_eq!(status, 200, "response={response}");
+    let inv = &response["investigation"];
+    assert_eq!(inv["outcome"], "completed_incomplete_evidence_chain");
+    assert_eq!(
+        inv["evidence_class_outcomes"]["oi5_temporal_reconciliation"],
+        "unavailable_historical_qualification_incomplete"
+    );
+    assert!(
+        inv["explicit_uncertainty"]["missing_prerequisites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v
+                == "oi4_episode_references_are_legacy_or_incomplete_for_current_revision_contract")
+    );
+    let rows = store
+        .read_detections_filtered(
+            4,
+            Some(episode_id.into()),
+            None,
+            None,
+            Some("interface_operational_episode".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows[0].features_json, original_episode_json,
+        "immutable legacy episode must not be rewritten"
+    );
+    let (status, list) = get_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/failure-investigations?episode_id=episode-legacy-reference-schema",
+    )
+    .await;
+    assert_eq!(status, 200, "list={list}");
+    assert_eq!(list["results"].as_array().unwrap().len(), 1);
+    assert_eq!(list["scan_complete"], true);
+}
+
+#[tokio::test]
+async fn restricted_key_matrix_fail_closed_for_unrelatable_tenant_and_vrf_scopes() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let episode_id = "episode-oi6-restricted-matrix";
+    seed_complete_evidence(&store, &registry, episode_id).await;
+    let uri = "/api/devices/192.0.2.11/failure-investigations";
+    let body =
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"});
+
+    let mut write_keys = std::collections::HashMap::new();
+    let mut read_keys = std::collections::HashMap::new();
+    for (case, suffix) in [
+        ("speaker_only", format!("speaker={DEVICE_IDENTITY}")),
+        ("tenant_only", "tenant_id=acme".to_string()),
+        ("vrf_only", "vrf_rd=65000:100".to_string()),
+        (
+            "speaker_tenant",
+            format!("speaker={DEVICE_IDENTITY},tenant_id=acme"),
+        ),
+        (
+            "speaker_vrf",
+            format!("speaker={DEVICE_IDENTITY},vrf_rd=65000:100"),
+        ),
+        ("foreign_speaker", format!("speaker={FOREIGN_IDENTITY}")),
+    ] {
+        let (_, write_key) = store
+            .auth_store
+            .create_api_key(
+                &format!("oi6-write-{case}"),
+                &format!("routing:write:{suffix}"),
+                0,
+            )
+            .unwrap();
+        let (_, read_key) = store
+            .auth_store
+            .create_api_key(
+                &format!("oi6-read-{case}"),
+                &format!("routing:read:{suffix}"),
+                0,
+            )
+            .unwrap();
+        write_keys.insert(case, write_key);
+        read_keys.insert(case, read_key);
+    }
+
+    for (case, expected_post, expected_get) in [
+        ("speaker_only", 200, 200),
+        ("tenant_only", 403, 403),
+        ("vrf_only", 403, 403),
+        ("speaker_tenant", 403, 403),
+        ("speaker_vrf", 403, 403),
+        ("foreign_speaker", 403, 403),
+    ] {
+        let (status, response) = post_json(&router, &write_keys[case], uri, body.clone()).await;
+        assert_eq!(status, expected_post, "POST {case}: {response}");
+        let (status, response) = get_json(&router, &read_keys[case], uri).await;
+        assert_eq!(status, expected_get, "GET {case}: {response}");
+    }
+
+    // A scoped speaker key must not become broad device authority: the same
+    // correct-speaker key is denied at the foreign device endpoint.
+    let (status, response) = post_json(
+        &router,
+        &write_keys["speaker_only"],
+        "/api/devices/192.0.2.19/failure-investigations",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "foreign device POST with scoped key: {response}"
+    );
+
+    for (case, scope, expect_success) in [
+        (
+            "speaker_only",
+            bonsai::http_server::auth::RoutingAccessScope {
+                speaker: Some("192.0.2.11".into()),
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            "tenant_only",
+            bonsai::http_server::auth::RoutingAccessScope {
+                tenant_id: Some("acme".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "vrf_only",
+            bonsai::http_server::auth::RoutingAccessScope {
+                vrf_rd: Some("65000:100".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "speaker_tenant",
+            bonsai::http_server::auth::RoutingAccessScope {
+                speaker: Some("192.0.2.11".into()),
+                tenant_id: Some("acme".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "speaker_vrf",
+            bonsai::http_server::auth::RoutingAccessScope {
+                speaker: Some("192.0.2.11".into()),
+                vrf_rd: Some("65000:100".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "foreign_speaker",
+            bonsai::http_server::auth::RoutingAccessScope {
+                speaker: Some("192.0.2.19".into()),
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        let result = bonsai::mcp_server::call_tool_with_store_and_routing(
+            &store,
+            None,
+            "query_failure_investigations",
+            &serde_json::json!({"device_address": "192.0.2.11", "episode_id": episode_id}),
+            &bonsai::mcp_server::ToolExecutionContext {
+                role: bonsai::http_server::auth::Role::ApiReadonly,
+                scope: Some(scope),
+                inventory_registry: Some(registry.clone()),
+            },
+        )
+        .await;
+        assert_eq!(result.is_ok(), expect_success, "MCP {case}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn conflicting_operational_scope_binding_does_not_authorize_investigation() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    // Same operational scope and canonical inventory device, but a different
+    // collector identity than the registered target. This is not current
+    // acquisition authority for the target and must fail closed.
+    authorize_scope(&sqlite, SCOPE, "collector-z", DEVICE_IDENTITY);
+    let (_, down) = seed_receipts(&sqlite);
+    let ep = episode(
+        "episode-oi6-conflicting-scope",
+        &down,
+        "typed-interval-missing",
+    );
+    write_episode_detection(&store, &ep).await;
+    let (status, response) = post_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/failure-investigations",
+        serde_json::json!({"episode_id": ep.episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+    )
+    .await;
+    assert_eq!(status, 403, "response={response}");
+    assert_eq!(response["error"], "operational_scope_not_authorized");
+}
+
+#[tokio::test]
+async fn evidence_identity_tracks_missing_receipt_availability_and_equal_time_oi5_selection_is_stable()
+ {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let episode_id = "episode-oi6-identity-evolution";
+    let metric_interval = "typed-interval-identity-evolution";
+    seed_interface_projection(&store, &typed_metrics_json(metric_interval)).await;
+    let opening = "co:00000000000000000000000000000002:0000000000000002".to_string();
+    let ep = episode(episode_id, &opening, metric_interval);
+    write_episode_detection(&store, &ep).await;
+    let revision =
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep).unwrap();
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        episode_id,
+        "recon-zz-fixture",
+        &revision,
+        150,
+    )
+    .await;
+    bonsai::enrichment::native_routes::persist_observation(&store, &native_observation())
+        .await
+        .unwrap();
+    let uri = "/api/devices/192.0.2.11/failure-investigations";
+    let body =
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"});
+    let (status, missing_response) = post_json(&router, &token, uri, body.clone()).await;
+    assert_eq!(status, 200, "missing_response={missing_response}");
+    assert_eq!(
+        missing_response["investigation"]["evidence_class_outcomes"]["opening_interface_receipt"],
+        "missing"
+    );
+
+    seed_receipts(&sqlite);
+    let (status, available_response) = post_json(&router, &token, uri, body.clone()).await;
+    assert_eq!(status, 200, "available_response={available_response}");
+    assert_eq!(
+        available_response["investigation"]["evidence_class_outcomes"]["opening_interface_receipt"],
+        "present_and_validated"
+    );
+    assert_ne!(
+        missing_response["investigation"]["investigation_id"],
+        available_response["investigation"]["investigation_id"],
+        "missing-to-available evidence transition must produce distinct immutable identity"
+    );
+
+    // Equal-time valid OI-5 candidates use stable reconciliation identity,
+    // never storage ordering, for deterministic selection.
+    for reconciliation in ["recon-zz-equal-time", "recon-aa-equal-time"] {
+        write_result_detection(
+            &store,
+            SCOPE,
+            DEVICE_IDENTITY,
+            episode_id,
+            reconciliation,
+            &revision,
+            150,
+        )
+        .await;
+    }
+    let (status, equal_response) = post_json(&router, &token, uri, body.clone()).await;
+    assert_eq!(status, 200, "equal_response={equal_response}");
+    assert_eq!(
+        equal_response["investigation"]["temporal_topology_reconciliation"]["reconciliation_id"],
+        "recon-aa-equal-time"
+    );
+    let (status, repeat_response) = post_json(&router, &token, uri, body).await;
+    assert_eq!(status, 200, "repeat_response={repeat_response}");
+    assert_eq!(
+        repeat_response["investigation"]["investigation_id"],
+        equal_response["investigation"]["investigation_id"]
+    );
+}
+
+#[tokio::test]
+async fn bounded_admission_rejects_excess_distinct_analysis_and_graph_population_write_is_serialized()
+ {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let episode_id = "episode-oi6-capacity";
+    seed_complete_evidence(&store, &registry, episode_id).await;
+    let uri = "/api/devices/192.0.2.11/failure-investigations";
+    // Complete one-time auth-store migration before the concurrency probe;
+    // otherwise simultaneous first-use migration failures would be framework
+    // 503s rather than the OI-6 admission-control disposition under test.
+    let (warm_status, warm_body) = get_json(&router, &token, &format!("{uri}?limit=1")).await;
+    assert_eq!(warm_status, 200, "warmup query failed: {warm_body}");
+    let mut tasks = Vec::new();
+    for destination in ["10.0.0.9", "10.0.0.10", "10.0.0.11"] {
+        let task_router = router.clone();
+        let task_token = token.clone();
+        tasks.push(tokio::spawn(async move {
+            post_json(
+                &task_router,
+                &task_token,
+                uri,
+                serde_json::json!({"episode_id": episode_id, "destination": destination, "vrf": "default"}),
+            )
+            .await
+        }));
+    }
+    let mut ok = 0usize;
+    let mut capacity = 0usize;
+    for task in tasks {
+        let (status, response) = task.await.unwrap();
+        if status == 200 {
+            ok += 1;
+        } else if status == 503 && response["error"] == "oi6_analysis_capacity_exhausted" {
+            capacity += 1;
+        } else {
+            panic!("unexpected capacity response status={status} body={response}");
+        }
+    }
+    assert_eq!(
+        (ok, capacity),
+        (2, 1),
+        "two in-flight analyses, third rejected"
+    );
+
+    // Exercise the durable population admission primitive directly at a small
+    // test ceiling. Use an independent synthetic identity so the two capacity
+    // publications above do not consume this deliberately tiny test ceiling.
+    let population_device = "inventory:lab:device:population-test";
+    let device_address = CanonicalOperationalSubject::new(SCOPE, population_device)
+        .unwrap()
+        .encode();
+    let mut writes = Vec::new();
+    for index in 0..4usize {
+        let write_store = store.clone();
+        let write_address = device_address.clone();
+        writes.push(tokio::spawn(async move {
+            write_store
+                .write_detection_with_identity_population_limit(
+                    write_address,
+                    bonsai::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID.into(),
+                    "info".into(),
+                    serde_json::json!({"test_population": index}).to_string(),
+                    "[]".into(),
+                    0,
+                    1,
+                    String::new(),
+                    Vec::new(),
+                    Some(format!("population-test-{index}")),
+                    population_device.into(),
+                    2,
+                )
+                .await
+        }));
+    }
+    let mut successes = 0usize;
+    let mut ceiling_errors = 0usize;
+    let mut first_success = None;
+    for write in writes {
+        match write.await.unwrap() {
+            Ok(id) => {
+                successes += 1;
+                first_success.get_or_insert(id);
+            }
+            Err(err) if format!("{err:#}").contains("population bound exceeded") => {
+                ceiling_errors += 1;
+            }
+            Err(err) => panic!("unexpected population write error: {err:#}"),
+        }
+    }
+    assert_eq!((successes, ceiling_errors), (2, 2));
+    let winner = first_success.expect("one successful stable id");
+    let winner_index = winner
+        .strip_prefix("population-test-")
+        .and_then(|index| index.parse::<usize>().ok())
+        .expect("population test id index");
+    let retry = store
+        .write_detection_with_identity_population_limit(
+            device_address.clone(),
+            bonsai::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID.into(),
+            "info".into(),
+            serde_json::json!({"test_population": winner_index}).to_string(),
+            "[]".into(),
+            0,
+            1,
+            String::new(),
+            Vec::new(),
+            Some(winner.clone()),
+            population_device.into(),
+            2,
+        )
+        .await;
+    assert!(
+        retry.is_ok(),
+        "exact same-id retry must remain permitted: {retry:?}"
+    );
+    let contradiction = store
+        .write_detection_with_identity_population_limit(
+            device_address,
+            bonsai::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID.into(),
+            "info".into(),
+            serde_json::json!({"test_population": "changed"}).to_string(),
+            "[]".into(),
+            0,
+            1,
+            String::new(),
+            Vec::new(),
+            Some(winner),
+            population_device.into(),
+            2,
+        )
+        .await;
+    let contradiction = contradiction.expect_err("contradictory same-id content must fail");
+    assert!(
+        format!("{contradiction:#}").contains("contradictory detection content"),
+        "unexpected contradiction error: {contradiction:#}"
+    );
+
+    // Cancellation of the awaiting caller must not roll back or orphan the
+    // already-dispatched serialized blocking write. Poll once so the write is
+    // dispatched, drop the future before completion, then observe the exact
+    // stable row becoming durable independently of the cancelled caller.
+    let cancellation_device = "inventory:lab:device:cancellation-test";
+    let cancellation_id = "population-test-cancelled-caller".to_string();
+    let mut cancelled_write = Box::pin(
+        store.write_detection_with_identity_population_limit(
+            CanonicalOperationalSubject::new(SCOPE, cancellation_device)
+                .unwrap()
+                .encode(),
+            bonsai::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID.into(),
+            "info".into(),
+            serde_json::json!({"test_population": "cancelled"}).to_string(),
+            "[]".into(),
+            0,
+            1,
+            String::new(),
+            Vec::new(),
+            Some(cancellation_id.clone()),
+            cancellation_device.into(),
+            3,
+        ),
+    );
+    let waker = futures::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert!(matches!(
+        std::future::Future::poll(cancelled_write.as_mut(), &mut cx),
+        std::task::Poll::Pending
+    ));
+    drop(cancelled_write);
+    let mut persisted = false;
+    for _ in 0..40 {
+        let rows = store
+            .read_detections_filtered(
+                4,
+                Some(cancellation_id.clone()),
+                None,
+                None,
+                Some(bonsai::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID.into()),
+            )
+            .await
+            .unwrap();
+        if !rows.is_empty() {
+            persisted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        persisted,
+        "cancelled caller must not prevent dispatched durable write"
+    );
+}
+
+#[tokio::test]
+async fn contradictory_episode_references_are_not_promoted_to_supporting_evidence() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let (baseline, down) = seed_receipts(&sqlite);
+    let metric_interval = "typed-interval-contradictory-preservation";
+    seed_interface_projection(&store, &typed_metrics_json(metric_interval)).await;
+    let episode_id = "episode-oi6-contradictory-preservation";
+    let mut ep = episode(episode_id, &down, metric_interval);
+    ep.contradictory_evidence.push(EpisodeEvidenceRef {
+        evidence_id: baseline.clone(),
+        evidence_ref: baseline.clone(),
+        evidence_revision: String::new(),
+        kind: EvidenceKind::InterfaceTransition,
+        semantic_type: "interface_up".into(),
+        source_type: "synthetic_fixture".into(),
+        authority_class: "verified_core_acquisition_execution".into(),
+        collector_epoch: "epoch-a".into(),
+        collector_sequence: 1,
+        authority_epoch: 1,
+        authority_instance: 1,
+        collector_session_generation: 1,
+        execution_generation: 1,
+        event_time_ns: 90,
+        lifecycle: EvidenceLifecycle::InitialBaseline,
+        relationship: "contradictory_observation".into(),
+    });
+    write_episode_detection(&store, &ep).await;
+    let revision =
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep).unwrap();
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        episode_id,
+        "recon-contradictory-preservation",
+        &revision,
+        150,
+    )
+    .await;
+    bonsai::enrichment::native_routes::persist_observation(&store, &native_observation())
+        .await
+        .unwrap();
+    let (status, response) = post_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/failure-investigations",
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+    )
+    .await;
+    assert_eq!(status, 200, "response={response}");
+    let inv = &response["investigation"];
+    assert!(
+        inv["counterevidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["class"] == "durable_interface_observation_receipt_contradictory_evidence"
+                    && item["evidence_id"] == baseline
+            }),
+        "contradictory receipt must retain counterevidence interpretation: {inv}"
+    );
+    assert!(
+        !inv["supporting_evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["evidence_id"] == baseline),
+        "contradictory receipt must not be promoted into supporting evidence: {inv}"
+    );
+    assert_eq!(
+        inv["evidence_class_outcomes"]["interface_receipt_references"],
+        "present_but_contradictory"
+    );
+    assert_eq!(inv["outcome"], "completed_incomplete_evidence_chain");
+}
+
+#[test]
+fn bounded_request_contract_rejects_zone_suffixes_broad_vrfs_and_family_mismatch() {
+    let base = bonsai::deterministic_failure_investigation::FailureInvestigationRequest {
+        episode_id: "episode".into(),
+        destination: "10.0.0.9".into(),
+        vrf: "default".into(),
+        afi_safi: None,
+    };
+    let mut zone = base.clone();
+    zone.destination = "fe80::1%eth0".into();
+    assert!(bonsai::deterministic_failure_investigation::validate_request(&zone).is_err());
+    let mut broad_vrf = base.clone();
+    broad_vrf.vrf = "tenant acme/*".into();
+    assert!(bonsai::deterministic_failure_investigation::validate_request(&broad_vrf).is_err());
+    let mut family = base.clone();
+    family.afi_safi = Some("ipv6-unicast".into());
+    assert!(bonsai::deterministic_failure_investigation::validate_request(&family).is_err());
+    let mut long_destination = base;
+    long_destination.destination = "1".repeat(129);
+    assert!(
+        bonsai::deterministic_failure_investigation::validate_request(&long_destination).is_err()
+    );
+}
+
+#[tokio::test]
+async fn serialized_response_byte_ceiling_omits_oversized_documents_explicitly() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let oversized_evidence_id = "x".repeat(5 * 1024 * 1024);
+    let episode_id = "episode-oi6-response-ceiling";
+    let ep = episode(episode_id, &oversized_evidence_id, "typed-interval-missing");
+    write_episode_detection(&store, &ep).await;
+    let uri = "/api/devices/192.0.2.11/failure-investigations";
+    let (status, response) = post_json(
+        &router,
+        &token,
+        uri,
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"}),
+    )
+    .await;
+    assert_eq!(status, 200, "response={response}");
+    assert_eq!(response["response_truncated"], true);
+    assert!(
+        response.get("investigation").is_none(),
+        "oversized investigation document must be omitted from POST response"
+    );
+    let investigation_id = response["investigation_id"]
+        .as_str()
+        .expect("stable id retained in truncated POST response")
+        .to_string();
+    assert!(investigation_id.starts_with("oi6-investigation-v1-"));
+
+    let (status, list) = get_json(
+        &router,
+        &token,
+        &format!("{uri}?investigation_id={investigation_id}"),
+    )
+    .await;
+    assert_eq!(status, 200, "list metadata must remain bounded");
+    assert_eq!(list["response_truncated"], true);
+    assert!(
+        list["results"].as_array().unwrap().is_empty(),
+        "oversized row must be omitted rather than exceeding serialized GET budget"
+    );
+    assert_eq!(list["scan_complete"], true);
 }

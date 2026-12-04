@@ -3465,6 +3465,76 @@ impl GraphStore {
         source_event_ids: Vec<String>,
         detection_id: Option<String>,
     ) -> Result<String> {
+        self.write_detection_with_identity_inner(
+            device_address,
+            rule_id,
+            severity,
+            features_json,
+            source_types_json,
+            latency_ns,
+            fired_at_ns,
+            state_change_event_id,
+            source_event_ids,
+            detection_id,
+            None,
+        )
+        .await
+    }
+
+    /// Write a stable-id detection while enforcing a per-canonical-device
+    /// population ceiling inside the same serialized graph write transaction.
+    /// Exact idempotent replay of the same identity is checked first and does
+    /// not consume population. This is cancellation-safe at the persistence
+    /// boundary because admission and insertion are performed by the single
+    /// blocking write owner under the store write lock, not by an async mutex
+    /// whose guard can be dropped when a request future is cancelled.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_detection_with_identity_population_limit(
+        &self,
+        device_address: String,
+        rule_id: String,
+        severity: String,
+        features_json: String,
+        source_types_json: String,
+        latency_ns: i64,
+        fired_at_ns: i64,
+        state_change_event_id: String,
+        source_event_ids: Vec<String>,
+        detection_id: Option<String>,
+        population_device_identity: String,
+        population_limit: u32,
+    ) -> Result<String> {
+        self.write_detection_with_identity_inner(
+            device_address,
+            rule_id,
+            severity,
+            features_json,
+            source_types_json,
+            latency_ns,
+            fired_at_ns,
+            state_change_event_id,
+            source_event_ids,
+            detection_id,
+            Some((population_device_identity, population_limit)),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn write_detection_with_identity_inner(
+        &self,
+        device_address: String,
+        rule_id: String,
+        severity: String,
+        features_json: String,
+        source_types_json: String,
+        latency_ns: i64,
+        fired_at_ns: i64,
+        state_change_event_id: String,
+        source_event_ids: Vec<String>,
+        detection_id: Option<String>,
+        population_limit: Option<(String, u32)>,
+    ) -> Result<String> {
         metrics::counter!("bonsai_graph_detection_write_total", "severity" => severity.clone())
             .increment(1);
 
@@ -3517,6 +3587,39 @@ impl GraphStore {
                 anyhow::bail!(
                     "contradictory detection content for stable identity {id}; refusing overwrite"
                 );
+            }
+
+            if let Some((population_device_identity, population_limit)) =
+                population_limit.as_ref()
+            {
+                let suffix = format!(
+                    "{}{}",
+                    crate::telemetry::CanonicalOperationalSubject::SEPARATOR,
+                    population_device_identity
+                );
+                let mut count_stmt = conn
+                    .prepare(
+                        "MATCH (e:DetectionEvent)                          WHERE e.rule_id = $rule AND e.device_address ENDS WITH $device_suffix                          RETURN count(e)",
+                    )
+                    .context("prepare detection population count")?;
+                let population = conn
+                    .execute(
+                        &mut count_stmt,
+                        vec![
+                            ("rule", Value::String(rule_id.clone())),
+                            ("device_suffix", Value::String(suffix)),
+                        ],
+                    )
+                    .context("execute detection population count")?
+                    .next()
+                    .map(|row| read_i64(&row[0]))
+                    .unwrap_or(0);
+                if population >= i64::from(*population_limit) {
+                    let _ = conn.query("ROLLBACK");
+                    anyhow::bail!(
+                        "detection population bound exceeded for canonical device: {population}>={population_limit}"
+                    );
+                }
             }
 
             let mut stmt = conn

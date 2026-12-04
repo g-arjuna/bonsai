@@ -70,6 +70,39 @@ fn stable_hash<T: Serialize>(value: &T) -> ReconcileResult<String> {
 pub fn episode_evidence_revision(
     episode: &OperationalEpisode,
 ) -> Result<String, TemporalReconciliationError> {
+    // Schema boundary for the hardened OI-6 revision contract: references
+    // persisted before exact source revisions/authority axes existed must not
+    // be silently reinterpreted as if those axes had been present. They are
+    // explicitly incomplete legacy evidence. Interface receipts require the
+    // positional collector axes; typed metric intervals do not independently
+    // expose collector epoch/sequence but must carry their exact source
+    // revision plus the shared execution authority axes.
+    for evidence in episode
+        .opening_evidence
+        .iter()
+        .chain(episode.supporting_evidence.iter())
+        .chain(episode.contradictory_evidence.iter())
+    {
+        let shared_authority_complete = evidence.authority_epoch > 0
+            && evidence.authority_instance > 0
+            && evidence.collector_session_generation > 0
+            && evidence.execution_generation > 0;
+        let kind_contract_complete = match evidence.kind {
+            crate::event_time_correlation::EvidenceKind::InterfaceTransition => {
+                !evidence.collector_epoch.is_empty() && evidence.collector_sequence > 0
+            }
+            crate::event_time_correlation::EvidenceKind::MetricInterval => {
+                !evidence.evidence_revision.is_empty()
+            }
+            crate::event_time_correlation::EvidenceKind::IndependentSignal => true,
+        };
+        if !shared_authority_complete || !kind_contract_complete {
+            return Err(TemporalReconciliationError {
+                reason_code: "oi4_episode_reference_schema_incomplete".into(),
+                detail: "episode evidence references predate or lack exact source revision/acquisition-authority axes; treating them as current-contract input would silently reinterpret immutable historical evidence".into(),
+            });
+        }
+    }
     let opening: Vec<_> = episode.opening_evidence.iter().collect();
     let supporting: Vec<_> = episode.supporting_evidence.iter().collect();
     let contradictory: Vec<_> = episode.contradictory_evidence.iter().collect();

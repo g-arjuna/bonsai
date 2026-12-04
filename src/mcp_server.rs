@@ -1194,13 +1194,32 @@ async fn dispatch_authorized_tool(
                 .ok_or("missing device_address")?;
             let (target, _stable_registry_identity) =
                 resolve_registered_native_target(context, address)?;
+            // Tenant/VRF ownership scopes are not evidence-compatible with an
+            // OI-6 network-instance name. They cannot filter the immutable
+            // result population safely, including in audit-only compatibility
+            // mode, so only speaker-only or unrestricted MCP principals may
+            // retrieve this evidence.
+            if context
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scope.tenant_id.is_some() || scope.vrf_rd.is_some())
+            {
+                return Err(
+                    "routing_scope_violation: tenant or route-distinguisher scope cannot be safely related to deterministic investigation VRF evidence"
+                        .into(),
+                );
+            }
             let canonical = crate::enrichment::native_routing::canonical_device_id(&target);
             let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as u32;
             let investigation_id = args["investigation_id"].as_str();
-            let rows = if investigation_id.is_some() {
+            let exact_identity_query = investigation_id.is_some();
+            let scan_limit =
+                crate::deterministic_failure_investigation::MAX_PERSISTED_INVESTIGATIONS_PER_DEVICE
+                    + 1;
+            let mut rows = if exact_identity_query {
                 store
                     .read_detections_filtered(
-                        limit.saturating_mul(4).min(400),
+                        4,
                         investigation_id.map(str::to_string),
                         None,
                         None,
@@ -1216,11 +1235,15 @@ async fn dispatch_authorized_tool(
                         crate::deterministic_failure_investigation::OI6_INVESTIGATION_RULE_ID
                             .into(),
                         canonical.clone(),
-                        limit.saturating_mul(4).min(400),
+                        scan_limit,
                     )
                     .await
             }
             .map_err(|e| format!("oi6_investigation_query_failed: {e:#}"))?;
+            let scan_exhausted = !exact_identity_query && rows.len() >= scan_limit as usize;
+            if scan_exhausted {
+                rows.truncate(scan_limit as usize - 1);
+            }
             let sqlite = context
                 .inventory_registry
                 .as_ref()
@@ -1231,31 +1254,15 @@ async fn dispatch_authorized_tool(
                 })?;
             let mut results = Vec::new();
             for row in rows {
-                let Ok(result) = serde_json::from_str::<JsonValue>(&row.features_json) else {
-                    continue;
-                };
-                if result.get("device_identity").and_then(|v| v.as_str())
-                    != Some(canonical.as_str())
-                {
-                    continue;
-                }
-                if args["episode_id"].as_str().is_some_and(|episode| {
-                    Some(episode) != result.get("episode_id").and_then(|v| v.as_str())
-                }) {
-                    continue;
-                }
-                let Some(subject_text) = result.get("canonical_subject").and_then(|v| v.as_str())
+                let Some((result, subject)) =
+                    crate::deterministic_failure_investigation::decode_investigation_row_for_device(
+                        &row.features_json,
+                        &canonical,
+                        args["episode_id"].as_str(),
+                    )
                 else {
                     continue;
                 };
-                let Ok(subject) =
-                    crate::telemetry::CanonicalOperationalSubject::parse(subject_text)
-                else {
-                    continue;
-                };
-                if subject.device_identity != canonical {
-                    continue;
-                }
                 let bindings = sqlite
                     .list_exporter_bindings(
                         Some(&subject.scope),
@@ -1287,6 +1294,13 @@ async fn dispatch_authorized_tool(
                 "device": canonical,
                 "evidence_boundary": crate::deterministic_failure_investigation::OI6_EVIDENCE_BOUNDARY,
                 "results": results,
+                "scan_complete": !scan_exhausted,
+                "scan_limit": crate::deterministic_failure_investigation::MAX_PERSISTED_INVESTIGATIONS_PER_DEVICE,
+                "empty_result_semantics": if !scan_exhausted {
+                    "no_retained_investigation_exactly_matching_authorized_filters"
+                } else {
+                    "bounded_scan_incomplete_empty_response_does_not_establish_absence"
+                },
                 "creation_surface": "POST /api/devices/{address}/failure-investigations requires operator authorization"
             })))
         }
