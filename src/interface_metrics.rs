@@ -4451,7 +4451,7 @@ mod tests {
 
     fn authority(exec: u64) -> MetricAuthorityMetadata {
         MetricAuthorityMetadata {
-            device_identity: "device-a".to_string(),
+            device_identity: "inventory:test:device:device-a".to_string(),
             scope: "scope-a".to_string(),
             collector_id: "collector-a".to_string(),
             authority_epoch: 7,
@@ -5359,9 +5359,9 @@ mod tests {
             metric_id: InterfaceMetric::ReceiveOctets.id().to_string(),
             interface_name: "eth0".to_string(),
             target: "192.0.2.10:57400".to_string(),
-            canonical_subject: format!("{}\0device-a", scope),
+            canonical_subject: format!("{}\0inventory:test:device:device-a", scope),
             scope: scope.to_string(),
-            device_identity: "device-a".to_string(),
+            device_identity: "inventory:test:device:device-a".to_string(),
             continuity_domain: continuity.to_string(),
             authority: Some(MetricAuthorityMetadata {
                 scope: scope.to_string(),

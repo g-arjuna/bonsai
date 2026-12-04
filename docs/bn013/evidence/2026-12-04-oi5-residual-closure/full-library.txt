@@ -1,0 +1,10 @@
+Command: scripts/ci/build-lane.sh --dir ~/.cache/bonsai-ci/build-lane --lbug-native ~/.cache/bonsai-ci/lbug-native -- cargo test -p bonsai --lib --profile ci
+Profile: ci, trusted shared lane, prebuilt lbug
+
+Result: 1195 passed / 0 failed / 12 ignored / 0 measured in 106.55s;
+wall 506.16s including compile of the final corrected implementation;
+peak RSS 7,393,920 KiB. Exit code 0.
+
+This is one final full-library regression over the corrected implementation,
+per the engagement verification strategy. It is not canonical L0-L3 (not
+executed per instructions) and not L4.

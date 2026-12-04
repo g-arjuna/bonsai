@@ -1151,7 +1151,10 @@ pub(super) fn group_into_incidents(
     // detections API but are excluded from this legacy temporal incident reducer,
     // preventing legacy interface_down + OI-4 double-counting and association-only
     // severity/root escalation.
-    detections.retain(|d| d.rule_id != "interface_operational_episode");
+    detections.retain(|d| {
+        d.rule_id != "interface_operational_episode"
+            && d.rule_id != crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID
+    });
     detections.sort_by_key(|d| d.fired_at_ns);
     let window_ns = (window_secs as i64).saturating_mul(1_000_000_000);
 
@@ -2736,6 +2739,33 @@ mod observability_tests {
             &HashMap::new(),
             &HashMap::new(),
         )
+    }
+
+    #[test]
+    fn oi5_reconciliation_evidence_does_not_create_or_escalate_legacy_incident() {
+        let oi5 = detection(
+            "oi5",
+            "dev1",
+            crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID,
+            101,
+        );
+        assert!(group(vec![oi5]).is_empty());
+
+        let incidents = group(vec![
+            detection("legacy", "dev1", "interface_down", 100),
+            detection("oi4", "dev1", "interface_operational_episode", 101),
+            detection(
+                "oi5a",
+                "dev1",
+                crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID,
+                102,
+            ),
+        ]);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].event_count, 1);
+        assert!(!incidents[0].rule_ids.contains(
+            &crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.to_string()
+        ));
     }
 
     #[test]

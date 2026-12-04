@@ -394,6 +394,8 @@ pub fn ingest_update_to_telemetry(update: ProtoTelemetryIngestUpdate) -> Result<
             collector_epoch: update.collector_epoch.clone(),
             collector_sequence: update.collector_sequence,
             collector_received_at_ns: update.collector_received_at_ns,
+            core_received_at_ns: 0,
+            durable_accepted_at_ns: 0,
             event_time_quality: update.event_time_quality.clone(),
             // Canonical scope is a core-admission decision, not collector
             // payload evidence. The trusted ingest/replay boundary fills these

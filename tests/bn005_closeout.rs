@@ -31,6 +31,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
+static EXPLORER_RUNNER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct ServiceProcess {
     child: Child,
     log: PathBuf,
@@ -378,6 +380,7 @@ async fn actual_binary_kill_restart_preserves_history_and_accepts_new_ingest() {
 
 #[tokio::test]
 async fn query_deadline_and_request_cancellation_stop_engine_workers() {
+    let _explorer_runner_lock = EXPLORER_RUNNER_TEST_LOCK.lock().await;
     use bonsai::graph::{
         GraphStore,
         explorer::{active_diagnostic_queries, execute_query_with_deadline},
@@ -896,6 +899,7 @@ async fn concurrent_ingestion_never_publishes_a_cursor_past_unpersisted_events()
 
 #[tokio::test]
 async fn shared_explorer_runner_bounds_serialized_unicode_rows() {
+    let _explorer_runner_lock = EXPLORER_RUNNER_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let store = bonsai::graph::GraphStore::open(
         dir.path().join("graph").to_str().unwrap(),

@@ -1,0 +1,24 @@
+Command: scripts/ci/build-lane.sh --dir ~/.cache/bonsai-ci/build-lane --lbug-native ~/.cache/bonsai-ci/lbug-native -- cargo test -p bonsai --test bn013_oi5_api --profile ci -- --nocapture
+Profile: ci, trusted shared lane, prebuilt lbug
+
+Run 1 (fixture incomplete): 1 passed / 2 failed — fixture result JSON was missing
+`calculation_references`, silently failing closed in deserialization (which is
+itself the correct fail-closed behavior). Fixture corrected.
+
+Run 2: 3 passed / 0 failed / 0 ignored in 8.20s; wall 461.40s including
+7m25s compile; peak RSS 2,633,096 KiB.
+
+Run 3 (final, exact corrected implementation tree): 3 passed / 0 failed / 0
+ignored in 10.04s; wall 456.40s including 7m19s compile; peak RSS 2,732,452 KiB.
+Exit code 0.
+
+Tests:
+- authorized_device_discovers_completed_result_and_pending_state ... ok
+- foreign_device_crowding_cannot_hide_authorized_device_evidence ... ok
+  (120 foreign-device detections exceeding the original global scan ceiling;
+  authorized device result still discoverable through exact device-identity
+  pre-filtering; foreign device query does not expose authorized evidence)
+- unregistered_device_and_missing_authority_fail_closed ... ok
+  (no collector binding => result not presented; unregistered device => 404)
+
+All fixtures synthetic; no live devices, no credential material.

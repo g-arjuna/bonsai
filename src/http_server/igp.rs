@@ -30,7 +30,10 @@ fn scope_allows(extensions: &Extensions, target: &crate::config::TargetConfig) -
         .is_none_or(|speaker| speaker == &canonical)
 }
 
-fn native_cli_scope_allows(extensions: &Extensions, target: &crate::config::TargetConfig) -> bool {
+pub(crate) fn native_cli_scope_allows(
+    extensions: &Extensions,
+    target: &crate::config::TargetConfig,
+) -> bool {
     if !scope_allows(extensions, target) {
         return false;
     }
@@ -43,7 +46,7 @@ fn native_cli_scope_allows(extensions: &Extensions, target: &crate::config::Targ
 type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
 
-fn api_error(status: StatusCode, reason_code: &str, description: &str) -> ApiError {
+pub(crate) fn api_error(status: StatusCode, reason_code: &str, description: &str) -> ApiError {
     (
         status,
         Json(json!({
@@ -71,7 +74,10 @@ async fn known_hosts_path(state: &AppState) -> Option<std::path::PathBuf> {
         .map(|i| std::path::PathBuf::from(i.content_json.trim().trim_matches('"')))
 }
 
-fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::TargetConfig, ApiError> {
+pub(crate) fn lookup_target(
+    state: &AppState,
+    address: &str,
+) -> Result<crate::config::TargetConfig, ApiError> {
     let targets = state.registry.list_all_targets().map_err(|_| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1218,6 +1224,48 @@ pub(super) async fn collect(
 #[cfg(test)]
 mod igp_analysis_admission_tests {
     use super::*;
+
+    fn scoped_target() -> crate::config::TargetConfig {
+        crate::config::TargetConfig {
+            address: "192.0.2.11".into(),
+            external_id: Some("inventory:lab:device:frr1".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn scoped_native_cli_access_requires_exact_canonical_device_and_ownership_compatibility() {
+        let target = scoped_target();
+        let canonical = crate::enrichment::native_routing::canonical_device_id(&target);
+        let mut extensions = Extensions::new();
+        extensions.insert(RoutingAccessScope {
+            speaker: Some(canonical),
+            vrf_rd: None,
+            tenant_id: None,
+        });
+        extensions.insert(crate::graph::ownership::OwnershipAccessMode::Strict);
+        assert!(native_cli_scope_allows(&extensions, &target));
+
+        let mut foreign = Extensions::new();
+        foreign.insert(RoutingAccessScope {
+            speaker: Some("inventory:lab:device:frr2".into()),
+            vrf_rd: None,
+            tenant_id: None,
+        });
+        foreign.insert(crate::graph::ownership::OwnershipAccessMode::Strict);
+        assert!(!native_cli_scope_allows(&foreign, &target));
+
+        let mut tenant_scoped = Extensions::new();
+        tenant_scoped.insert(RoutingAccessScope {
+            speaker: Some(crate::enrichment::native_routing::canonical_device_id(
+                &target,
+            )),
+            vrf_rd: None,
+            tenant_id: Some("tenant-a".into()),
+        });
+        tenant_scoped.insert(crate::graph::ownership::OwnershipAccessMode::Strict);
+        assert!(!native_cli_scope_allows(&tenant_scoped, &target));
+    }
 
     #[test]
     fn regression_igp_analysis_admission_rejects_after_bounded_slots_are_held() {

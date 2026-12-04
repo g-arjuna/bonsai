@@ -1407,6 +1407,7 @@ fn required_role(method: &str, path: &str) -> Role {
         if path.starts_with("/api/routing/")
             || (path.starts_with("/api/devices/") && path.contains("/native-interfaces/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
+            || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
             || path == "/api/detections"
         {
             // /api/detections is explicitly scope-aware for canonical-subject
@@ -1899,12 +1900,15 @@ pub async fn auth_middleware(
             path.starts_with("/api/devices/") && path.contains("/native-interfaces/frr");
         let igp_evidence_route =
             path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");
+        let oi5_reconciliation_route =
+            path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation");
         let is_scope_aware_route = path.starts_with("/api/routing/")
             || path == "/api/detections"
             || path == "/api/investigations"
             || path.starts_with("/api/investigations/")
             || native_interface_route
             || igp_evidence_route
+            || oi5_reconciliation_route
             || path == "/mcp"
             || path.starts_with("/mcp/");
 
@@ -2693,6 +2697,22 @@ mod tests {
             t.map.insert(name.clone(), fresh_entry());
             t.order.push_back(name);
         }
+    }
+
+    #[test]
+    fn oi5_reconciliation_read_is_api_readonly_but_not_a_write_route() {
+        assert_eq!(
+            required_role("GET", "/api/devices/192.0.2.11/oi5-reconciliation"),
+            Role::ApiReadonly
+        );
+        assert_eq!(
+            required_role("HEAD", "/api/devices/192.0.2.11/oi5-reconciliation"),
+            Role::ApiReadonly
+        );
+        assert_eq!(
+            required_role("POST", "/api/devices/192.0.2.11/oi5-reconciliation"),
+            Role::Operator
+        );
     }
 
     #[test]
