@@ -1,0 +1,54 @@
+=== repetition 1 ===
+
+running 11 tests
+test advertised_tools_have_an_explicit_role_and_scope_support_matrix ... ok
+test compose_requires_token_and_persists_both_journals_on_the_runtime_volume ... ok
+test conflicting_journals_rejected_before_open ... ok
+test encoded_output_bound_includes_unicode_and_json_escaping ... ok
+test actual_binary_kill_restart_preserves_history_and_accepts_new_ingest ... ok
+test actual_binary_fail_closed_startup_matrix ... ok
+test query_deadline_and_request_cancellation_stop_engine_workers ... ok
+test investigator_inherits_principal_for_prefetch_and_model_tools ... ok
+test sparse_late_scoped_history_is_bounded_pageable_and_restart_stable ... ok
+test shared_explorer_runner_bounds_serialized_unicode_rows ... ok
+test concurrent_ingestion_never_publishes_a_cursor_past_unpersisted_events ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.11s
+
+repetition_1_exit=0
+=== repetition 2 ===
+
+running 11 tests
+test advertised_tools_have_an_explicit_role_and_scope_support_matrix ... ok
+test compose_requires_token_and_persists_both_journals_on_the_runtime_volume ... ok
+test conflicting_journals_rejected_before_open ... ok
+test encoded_output_bound_includes_unicode_and_json_escaping ... ok
+test actual_binary_kill_restart_preserves_history_and_accepts_new_ingest ... ok
+test actual_binary_fail_closed_startup_matrix ... ok
+test query_deadline_and_request_cancellation_stop_engine_workers ... ok
+test investigator_inherits_principal_for_prefetch_and_model_tools ... ok
+test sparse_late_scoped_history_is_bounded_pageable_and_restart_stable ... ok
+test shared_explorer_runner_bounds_serialized_unicode_rows ... ok
+test concurrent_ingestion_never_publishes_a_cursor_past_unpersisted_events ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.09s
+
+repetition_2_exit=0
+=== repetition 3 ===
+
+running 11 tests
+test compose_requires_token_and_persists_both_journals_on_the_runtime_volume ... ok
+test advertised_tools_have_an_explicit_role_and_scope_support_matrix ... ok
+test conflicting_journals_rejected_before_open ... ok
+test encoded_output_bound_includes_unicode_and_json_escaping ... ok
+test actual_binary_kill_restart_preserves_history_and_accepts_new_ingest ... ok
+test actual_binary_fail_closed_startup_matrix ... ok
+test query_deadline_and_request_cancellation_stop_engine_workers ... ok
+test investigator_inherits_principal_for_prefetch_and_model_tools ... ok
+test sparse_late_scoped_history_is_bounded_pageable_and_restart_stable ... ok
+test shared_explorer_runner_bounds_serialized_unicode_rows ... ok
+test concurrent_ingestion_never_publishes_a_cursor_past_unpersisted_events ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.13s
+
+repetition_3_exit=0
