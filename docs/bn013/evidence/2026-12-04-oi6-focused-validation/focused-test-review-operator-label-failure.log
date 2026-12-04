@@ -36,4 +36,3 @@ failures:
     concurrent_creation_is_idempotent_operator_only_and_restart_retrieval_preserves_identity
 
 test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.43s
-

@@ -1,0 +1,531 @@
+sample_utc=2026-12-04T12:44:43Z
+sample_utc=2026-12-04T12:44:53Z
+sample_utc=2026-12-04T12:45:03Z
+bonsai-ci-provision-3634341 mem=70.41MiB / 24GiB memperc=0.29% cpu=79.50% pids=27
+sample_utc=2026-12-04T12:45:14Z
+bonsai-ci-provision-3634341 mem=593.8MiB / 24GiB memperc=2.42% cpu=230.22% pids=60
+sample_utc=2026-12-04T12:45:26Z
+bonsai-ci-gates-3634341 mem=157.7MiB / 24GiB memperc=0.64% cpu=101.91% pids=5
+sample_utc=2026-12-04T12:45:37Z
+bonsai-ci-gates-3634341 mem=377.6MiB / 24GiB memperc=1.54% cpu=361.69% pids=84
+sample_utc=2026-12-04T12:45:48Z
+bonsai-ci-gates-3634341 mem=497.8MiB / 24GiB memperc=2.03% cpu=400.68% pids=62
+sample_utc=2026-12-04T12:45:59Z
+bonsai-ci-gates-3634341 mem=459.5MiB / 24GiB memperc=1.87% cpu=379.15% pids=62
+sample_utc=2026-12-04T12:46:10Z
+bonsai-ci-gates-3634341 mem=371.2MiB / 24GiB memperc=1.51% cpu=400.55% pids=95
+sample_utc=2026-12-04T12:46:21Z
+bonsai-ci-gates-3634341 mem=441.8MiB / 24GiB memperc=1.80% cpu=401.24% pids=94
+sample_utc=2026-12-04T12:46:32Z
+bonsai-ci-gates-3634341 mem=416.5MiB / 24GiB memperc=1.69% cpu=391.08% pids=68
+sample_utc=2026-12-04T12:46:43Z
+bonsai-ci-gates-3634341 mem=400.6MiB / 24GiB memperc=1.63% cpu=385.30% pids=66
+sample_utc=2026-12-04T12:46:55Z
+bonsai-ci-gates-3634341 mem=416.7MiB / 24GiB memperc=1.70% cpu=402.36% pids=61
+sample_utc=2026-12-04T12:47:06Z
+bonsai-ci-gates-3634341 mem=229MiB / 24GiB memperc=0.93% cpu=269.02% pids=64
+sample_utc=2026-12-04T12:47:17Z
+bonsai-ci-gates-3634341 mem=437.6MiB / 24GiB memperc=1.78% cpu=401.54% pids=86
+sample_utc=2026-12-04T12:47:28Z
+bonsai-ci-gates-3634341 mem=288.7MiB / 24GiB memperc=1.17% cpu=249.15% pids=69
+sample_utc=2026-12-04T12:47:39Z
+bonsai-ci-gates-3634341 mem=361.7MiB / 24GiB memperc=1.47% cpu=397.97% pids=84
+sample_utc=2026-12-04T12:47:50Z
+bonsai-ci-gates-3634341 mem=374.9MiB / 24GiB memperc=1.53% cpu=300.69% pids=84
+sample_utc=2026-12-04T12:48:01Z
+bonsai-ci-gates-3634341 mem=260.1MiB / 24GiB memperc=1.06% cpu=236.07% pids=75
+sample_utc=2026-12-04T12:48:13Z
+bonsai-ci-gates-3634341 mem=277.4MiB / 24GiB memperc=1.13% cpu=125.70% pids=78
+sample_utc=2026-12-04T12:48:24Z
+bonsai-ci-gates-3634341 mem=517MiB / 24GiB memperc=2.10% cpu=390.17% pids=107
+sample_utc=2026-12-04T12:48:35Z
+bonsai-ci-gates-3634341 mem=454.4MiB / 24GiB memperc=1.85% cpu=245.26% pids=104
+sample_utc=2026-12-04T12:48:46Z
+bonsai-ci-gates-3634341 mem=329.6MiB / 24GiB memperc=1.34% cpu=333.74% pids=105
+sample_utc=2026-12-04T12:48:57Z
+bonsai-ci-gates-3634341 mem=331.1MiB / 24GiB memperc=1.35% cpu=225.28% pids=96
+sample_utc=2026-12-04T12:49:08Z
+bonsai-ci-gates-3634341 mem=618.7MiB / 24GiB memperc=2.52% cpu=394.61% pids=68
+sample_utc=2026-12-04T12:49:19Z
+bonsai-ci-gates-3634341 mem=509MiB / 24GiB memperc=2.07% cpu=405.38% pids=52
+sample_utc=2026-12-04T12:49:30Z
+bonsai-ci-gates-3634341 mem=420.6MiB / 24GiB memperc=1.71% cpu=379.50% pids=64
+sample_utc=2026-12-04T12:49:41Z
+bonsai-ci-gates-3634341 mem=543.8MiB / 24GiB memperc=2.21% cpu=209.29% pids=71
+sample_utc=2026-12-04T12:49:52Z
+bonsai-ci-gates-3634341 mem=621MiB / 24GiB memperc=2.53% cpu=396.10% pids=51
+sample_utc=2026-12-04T12:50:04Z
+bonsai-ci-gates-3634341 mem=666.8MiB / 24GiB memperc=2.71% cpu=337.50% pids=51
+sample_utc=2026-12-04T12:50:15Z
+bonsai-ci-gates-3634341 mem=600.7MiB / 24GiB memperc=2.44% cpu=404.91% pids=51
+sample_utc=2026-12-04T12:50:26Z
+bonsai-ci-gates-3634341 mem=394.6MiB / 24GiB memperc=1.61% cpu=206.89% pids=77
+sample_utc=2026-12-04T12:50:37Z
+bonsai-ci-gates-3634341 mem=360.7MiB / 24GiB memperc=1.47% cpu=208.82% pids=72
+sample_utc=2026-12-04T12:50:48Z
+bonsai-ci-gates-3634341 mem=384.9MiB / 24GiB memperc=1.57% cpu=208.99% pids=37
+sample_utc=2026-12-04T12:50:59Z
+bonsai-ci-gates-3634341 mem=493.7MiB / 24GiB memperc=2.01% cpu=204.43% pids=37
+sample_utc=2026-12-04T12:51:10Z
+bonsai-ci-gates-3634341 mem=418.6MiB / 24GiB memperc=1.70% cpu=177.55% pids=37
+sample_utc=2026-12-04T12:51:21Z
+bonsai-ci-gates-3634341 mem=868.9MiB / 24GiB memperc=3.54% cpu=202.70% pids=62
+sample_utc=2026-12-04T12:51:32Z
+bonsai-ci-gates-3634341 mem=2.01GiB / 24GiB memperc=8.38% cpu=202.55% pids=76
+sample_utc=2026-12-04T12:51:43Z
+bonsai-ci-gates-3634341 mem=2.694GiB / 24GiB memperc=11.22% cpu=202.26% pids=50
+sample_utc=2026-12-04T12:51:55Z
+bonsai-ci-gates-3634341 mem=3.149GiB / 24GiB memperc=13.12% cpu=203.24% pids=50
+sample_utc=2026-12-04T12:52:06Z
+bonsai-ci-gates-3634341 mem=3.616GiB / 24GiB memperc=15.07% cpu=198.81% pids=50
+sample_utc=2026-12-04T12:52:17Z
+bonsai-ci-gates-3634341 mem=3.944GiB / 24GiB memperc=16.43% cpu=200.82% pids=50
+sample_utc=2026-12-04T12:52:28Z
+bonsai-ci-gates-3634341 mem=4.459GiB / 24GiB memperc=18.58% cpu=201.11% pids=50
+sample_utc=2026-12-04T12:52:39Z
+bonsai-ci-gates-3634341 mem=5.24GiB / 24GiB memperc=21.83% cpu=203.53% pids=50
+sample_utc=2026-12-04T12:52:50Z
+bonsai-ci-gates-3634341 mem=5.953GiB / 24GiB memperc=24.81% cpu=200.64% pids=50
+sample_utc=2026-12-04T12:53:01Z
+bonsai-ci-gates-3634341 mem=3.271GiB / 24GiB memperc=13.63% cpu=100.90% pids=39
+sample_utc=2026-12-04T12:53:12Z
+bonsai-ci-gates-3634341 mem=567.1MiB / 24GiB memperc=2.31% cpu=188.14% pids=51
+sample_utc=2026-12-04T12:53:23Z
+bonsai-ci-gates-3634341 mem=531.8MiB / 24GiB memperc=2.16% cpu=200.72% pids=50
+sample_utc=2026-12-04T12:53:34Z
+bonsai-ci-gates-3634341 mem=359.1MiB / 24GiB memperc=1.46% cpu=206.27% pids=91
+sample_utc=2026-12-04T12:53:45Z
+bonsai-ci-gates-3634341 mem=347.4MiB / 24GiB memperc=1.41% cpu=207.66% pids=98
+sample_utc=2026-12-04T12:53:56Z
+bonsai-ci-gates-3634341 mem=395.7MiB / 24GiB memperc=1.61% cpu=101.34% pids=93
+sample_utc=2026-12-04T12:54:07Z
+bonsai-ci-gates-3634341 mem=1.496GiB / 24GiB memperc=6.24% cpu=100.81% pids=40
+sample_utc=2026-12-04T12:54:19Z
+bonsai-ci-gates-3634341 mem=1.696GiB / 24GiB memperc=7.07% cpu=101.16% pids=39
+sample_utc=2026-12-04T12:54:30Z
+bonsai-ci-gates-3634341 mem=2.053GiB / 24GiB memperc=8.56% cpu=101.43% pids=39
+sample_utc=2026-12-04T12:54:41Z
+bonsai-ci-gates-3634341 mem=2.271GiB / 24GiB memperc=9.46% cpu=101.86% pids=39
+sample_utc=2026-12-04T12:54:52Z
+bonsai-ci-gates-3634341 mem=2.547GiB / 24GiB memperc=10.61% cpu=101.05% pids=39
+sample_utc=2026-12-04T12:55:03Z
+bonsai-ci-gates-3634341 mem=2.892GiB / 24GiB memperc=12.05% cpu=99.69% pids=39
+sample_utc=2026-12-04T12:55:14Z
+bonsai-ci-gates-3634341 mem=3.239GiB / 24GiB memperc=13.50% cpu=100.39% pids=39
+sample_utc=2026-12-04T12:55:25Z
+bonsai-ci-gates-3634341 mem=3.523GiB / 24GiB memperc=14.68% cpu=100.88% pids=39
+sample_utc=2026-12-04T12:55:36Z
+bonsai-ci-gates-3634341 mem=3.837GiB / 24GiB memperc=15.99% cpu=101.02% pids=39
+sample_utc=2026-12-04T12:55:47Z
+bonsai-ci-gates-3634341 mem=4.107GiB / 24GiB memperc=17.11% cpu=99.81% pids=39
+sample_utc=2026-12-04T12:55:58Z
+bonsai-ci-gates-3634341 mem=4.316GiB / 24GiB memperc=17.98% cpu=101.07% pids=39
+sample_utc=2026-12-04T12:56:09Z
+bonsai-ci-gates-3634341 mem=5.268GiB / 24GiB memperc=21.95% cpu=398.89% pids=44
+sample_utc=2026-12-04T12:56:20Z
+bonsai-ci-gates-3634341 mem=5.446GiB / 24GiB memperc=22.69% cpu=391.15% pids=45
+sample_utc=2026-12-04T12:56:31Z
+bonsai-ci-gates-3634341 mem=5.617GiB / 24GiB memperc=23.40% cpu=399.41% pids=45
+sample_utc=2026-12-04T12:56:43Z
+bonsai-ci-gates-3634341 mem=5.252GiB / 24GiB memperc=21.88% cpu=400.72% pids=44
+sample_utc=2026-12-04T12:56:54Z
+bonsai-ci-gates-3634341 mem=5.38GiB / 24GiB memperc=22.42% cpu=376.15% pids=45
+sample_utc=2026-12-04T12:57:05Z
+bonsai-ci-gates-3634341 mem=5.573GiB / 24GiB memperc=23.22% cpu=384.95% pids=45
+sample_utc=2026-12-04T12:57:16Z
+bonsai-ci-gates-3634341 mem=5.187GiB / 24GiB memperc=21.61% cpu=397.03% pids=44
+sample_utc=2026-12-04T12:57:27Z
+bonsai-ci-gates-3634341 mem=5.345GiB / 24GiB memperc=22.27% cpu=375.59% pids=45
+sample_utc=2026-12-04T12:57:38Z
+bonsai-ci-gates-3634341 mem=5.552GiB / 24GiB memperc=23.13% cpu=389.97% pids=45
+sample_utc=2026-12-04T12:57:49Z
+bonsai-ci-gates-3634341 mem=5.483GiB / 24GiB memperc=22.85% cpu=334.87% pids=45
+sample_utc=2026-12-04T12:58:00Z
+bonsai-ci-gates-3634341 mem=5.496GiB / 24GiB memperc=22.90% cpu=385.91% pids=44
+sample_utc=2026-12-04T12:58:12Z
+bonsai-ci-gates-3634341 mem=1.68GiB / 24GiB memperc=7.00% cpu=304.61% pids=44
+sample_utc=2026-12-04T12:58:23Z
+bonsai-ci-gates-3634341 mem=1.374GiB / 24GiB memperc=5.73% cpu=101.58% pids=42
+sample_utc=2026-12-04T12:58:34Z
+bonsai-ci-gates-3634341 mem=2.023GiB / 24GiB memperc=8.43% cpu=369.33% pids=45
+sample_utc=2026-12-04T12:58:45Z
+bonsai-ci-gates-3634341 mem=2.014GiB / 24GiB memperc=8.39% cpu=395.72% pids=45
+sample_utc=2026-12-04T12:58:56Z
+bonsai-ci-gates-3634341 mem=2.031GiB / 24GiB memperc=8.46% cpu=385.72% pids=45
+sample_utc=2026-12-04T12:59:07Z
+bonsai-ci-gates-3634341 mem=2.088GiB / 24GiB memperc=8.70% cpu=391.85% pids=45
+sample_utc=2026-12-04T12:59:18Z
+bonsai-ci-gates-3634341 mem=2.074GiB / 24GiB memperc=8.64% cpu=386.26% pids=45
+sample_utc=2026-12-04T12:59:29Z
+bonsai-ci-gates-3634341 mem=2.132GiB / 24GiB memperc=8.88% cpu=334.72% pids=45
+sample_utc=2026-12-04T12:59:41Z
+bonsai-ci-gates-3634341 mem=2.066GiB / 24GiB memperc=8.61% cpu=384.55% pids=45
+sample_utc=2026-12-04T12:59:52Z
+bonsai-ci-gates-3634341 mem=2.074GiB / 24GiB memperc=8.64% cpu=376.36% pids=45
+sample_utc=2026-12-04T13:00:03Z
+bonsai-ci-gates-3634341 mem=2.072GiB / 24GiB memperc=8.63% cpu=335.36% pids=45
+sample_utc=2026-12-04T13:00:14Z
+bonsai-ci-gates-3634341 mem=2.085GiB / 24GiB memperc=8.69% cpu=397.43% pids=45
+sample_utc=2026-12-04T13:00:25Z
+bonsai-ci-gates-3634341 mem=2.389GiB / 24GiB memperc=9.95% cpu=401.62% pids=45
+sample_utc=2026-12-04T13:00:36Z
+bonsai-ci-gates-3634341 mem=2.223GiB / 24GiB memperc=9.26% cpu=376.84% pids=45
+sample_utc=2026-12-04T13:00:47Z
+bonsai-ci-gates-3634341 mem=2.295GiB / 24GiB memperc=9.56% cpu=401.57% pids=45
+sample_utc=2026-12-04T13:00:58Z
+bonsai-ci-gates-3634341 mem=2.087GiB / 24GiB memperc=8.70% cpu=398.33% pids=45
+sample_utc=2026-12-04T13:01:10Z
+bonsai-ci-gates-3634341 mem=1.815GiB / 24GiB memperc=7.56% cpu=395.47% pids=45
+sample_utc=2026-12-04T13:01:21Z
+bonsai-ci-gates-3634341 mem=1.623GiB / 24GiB memperc=6.76% cpu=388.91% pids=45
+sample_utc=2026-12-04T13:01:32Z
+bonsai-ci-gates-3634341 mem=1.665GiB / 24GiB memperc=6.94% cpu=299.97% pids=44
+sample_utc=2026-12-04T13:01:43Z
+bonsai-ci-gates-3634341 mem=1.027GiB / 24GiB memperc=4.28% cpu=299.78% pids=50
+sample_utc=2026-12-04T13:01:54Z
+bonsai-ci-gates-3634341 mem=447.5MiB / 24GiB memperc=1.82% cpu=98.50% pids=32
+sample_utc=2026-12-04T13:02:05Z
+bonsai-ci-gates-3634341 mem=592.6MiB / 24GiB memperc=2.41% cpu=219.56% pids=36
+sample_utc=2026-12-04T13:02:16Z
+bonsai-ci-gates-3634341 mem=2.158GiB / 24GiB memperc=8.99% cpu=90.90% pids=42
+sample_utc=2026-12-04T13:02:27Z
+bonsai-ci-gates-3634341 mem=2.861GiB / 24GiB memperc=11.92% cpu=71.10% pids=42
+sample_utc=2026-12-04T13:02:38Z
+bonsai-ci-gates-3634341 mem=3.543GiB / 24GiB memperc=14.76% cpu=153.36% pids=43
+sample_utc=2026-12-04T13:02:49Z
+bonsai-ci-gates-3634341 mem=3.953GiB / 24GiB memperc=16.47% cpu=95.66% pids=43
+sample_utc=2026-12-04T13:03:00Z
+bonsai-ci-gates-3634341 mem=4.382GiB / 24GiB memperc=18.26% cpu=127.39% pids=43
+sample_utc=2026-12-04T13:03:12Z
+bonsai-ci-gates-3634341 mem=4.567GiB / 24GiB memperc=19.03% cpu=65.14% pids=44
+sample_utc=2026-12-04T13:03:23Z
+bonsai-ci-gates-3634341 mem=3.997GiB / 24GiB memperc=16.65% cpu=28.67% pids=40
+sample_utc=2026-12-04T13:03:34Z
+bonsai-ci-gates-3634341 mem=4.418GiB / 24GiB memperc=18.41% cpu=15.78% pids=40
+sample_utc=2026-12-04T13:03:45Z
+bonsai-ci-gates-3634341 mem=4.414GiB / 24GiB memperc=18.39% cpu=88.06% pids=44
+sample_utc=2026-12-04T13:03:56Z
+bonsai-ci-gates-3634341 mem=4.428GiB / 24GiB memperc=18.45% cpu=15.69% pids=42
+sample_utc=2026-12-04T13:04:07Z
+bonsai-ci-gates-3634341 mem=3.946GiB / 24GiB memperc=16.44% cpu=11.19% pids=14
+sample_utc=2026-12-04T13:04:18Z
+bonsai-ci-gates-3634341 mem=3.945GiB / 24GiB memperc=16.44% cpu=107.13% pids=12
+sample_utc=2026-12-04T13:04:29Z
+bonsai-ci-gates-3634341 mem=3.945GiB / 24GiB memperc=16.44% cpu=6.74% pids=12
+sample_utc=2026-12-04T13:04:40Z
+bonsai-ci-gates-3634341 mem=4.064GiB / 24GiB memperc=16.94% cpu=22.46% pids=16
+sample_utc=2026-12-04T13:04:51Z
+bonsai-ci-gates-3634341 mem=4.608GiB / 24GiB memperc=19.20% cpu=78.12% pids=22
+sample_utc=2026-12-04T13:05:02Z
+bonsai-ci-gates-3634341 mem=4.768GiB / 24GiB memperc=19.86% cpu=50.66% pids=23
+sample_utc=2026-12-04T13:05:13Z
+bonsai-ci-gates-3634341 mem=4.811GiB / 24GiB memperc=20.05% cpu=41.18% pids=22
+sample_utc=2026-12-04T13:05:24Z
+bonsai-ci-gates-3634341 mem=604.5MiB / 24GiB memperc=2.46% cpu=397.53% pids=79
+sample_utc=2026-12-04T13:05:35Z
+bonsai-ci-gates-3634341 mem=710.1MiB / 24GiB memperc=2.89% cpu=403.19% pids=62
+sample_utc=2026-12-04T13:05:46Z
+bonsai-ci-gates-3634341 mem=591.4MiB / 24GiB memperc=2.41% cpu=400.96% pids=86
+sample_utc=2026-12-04T13:05:57Z
+bonsai-ci-gates-3634341 mem=579.8MiB / 24GiB memperc=2.36% cpu=406.60% pids=86
+sample_utc=2026-12-04T13:06:09Z
+bonsai-ci-gates-3634341 mem=646.6MiB / 24GiB memperc=2.63% cpu=406.56% pids=62
+sample_utc=2026-12-04T13:06:20Z
+bonsai-ci-gates-3634341 mem=622.5MiB / 24GiB memperc=2.53% cpu=406.77% pids=103
+sample_utc=2026-12-04T13:06:31Z
+bonsai-ci-gates-3634341 mem=689.1MiB / 24GiB memperc=2.80% cpu=347.89% pids=50
+sample_utc=2026-12-04T13:06:42Z
+bonsai-ci-gates-3634341 mem=755.6MiB / 24GiB memperc=3.07% cpu=203.13% pids=56
+sample_utc=2026-12-04T13:06:53Z
+bonsai-ci-gates-3634341 mem=717.9MiB / 24GiB memperc=2.92% cpu=400.56% pids=59
+sample_utc=2026-12-04T13:07:04Z
+bonsai-ci-gates-3634341 mem=741.4MiB / 24GiB memperc=3.02% cpu=101.68% pids=75
+sample_utc=2026-12-04T13:07:15Z
+bonsai-ci-gates-3634341 mem=1.133GiB / 24GiB memperc=4.72% cpu=99.78% pids=82
+sample_utc=2026-12-04T13:07:26Z
+bonsai-ci-gates-3634341 mem=1.617GiB / 24GiB memperc=6.74% cpu=100.99% pids=39
+sample_utc=2026-12-04T13:07:37Z
+bonsai-ci-gates-3634341 mem=1.893GiB / 24GiB memperc=7.89% cpu=101.26% pids=39
+sample_utc=2026-12-04T13:07:48Z
+bonsai-ci-gates-3634341 mem=2.105GiB / 24GiB memperc=8.77% cpu=101.20% pids=39
+sample_utc=2026-12-04T13:08:00Z
+bonsai-ci-gates-3634341 mem=2.304GiB / 24GiB memperc=9.60% cpu=100.00% pids=39
+sample_utc=2026-12-04T13:08:11Z
+bonsai-ci-gates-3634341 mem=2.704GiB / 24GiB memperc=11.27% cpu=101.15% pids=39
+sample_utc=2026-12-04T13:08:22Z
+bonsai-ci-gates-3634341 mem=3.005GiB / 24GiB memperc=12.52% cpu=99.18% pids=39
+sample_utc=2026-12-04T13:08:33Z
+bonsai-ci-gates-3634341 mem=3.256GiB / 24GiB memperc=13.57% cpu=101.64% pids=39
+sample_utc=2026-12-04T13:08:44Z
+bonsai-ci-gates-3634341 mem=3.573GiB / 24GiB memperc=14.89% cpu=99.91% pids=39
+sample_utc=2026-12-04T13:08:55Z
+bonsai-ci-gates-3634341 mem=3.874GiB / 24GiB memperc=16.14% cpu=101.27% pids=39
+sample_utc=2026-12-04T13:09:06Z
+bonsai-ci-gates-3634341 mem=4.107GiB / 24GiB memperc=17.11% cpu=101.53% pids=41
+sample_utc=2026-12-04T13:09:17Z
+bonsai-ci-gates-3634341 mem=5.027GiB / 24GiB memperc=20.95% cpu=402.52% pids=45
+sample_utc=2026-12-04T13:09:28Z
+bonsai-ci-gates-3634341 mem=5.22GiB / 24GiB memperc=21.75% cpu=399.24% pids=45
+sample_utc=2026-12-04T13:09:39Z
+bonsai-ci-gates-3634341 mem=4.634GiB / 24GiB memperc=19.31% cpu=327.94% pids=43
+sample_utc=2026-12-04T13:09:50Z
+bonsai-ci-gates-3634341 mem=4.88GiB / 24GiB memperc=20.33% cpu=361.97% pids=45
+sample_utc=2026-12-04T13:10:01Z
+bonsai-ci-gates-3634341 mem=5.036GiB / 24GiB memperc=20.98% cpu=398.94% pids=45
+sample_utc=2026-12-04T13:10:13Z
+bonsai-ci-gates-3634341 mem=5.045GiB / 24GiB memperc=21.02% cpu=400.27% pids=45
+sample_utc=2026-12-04T13:10:24Z
+bonsai-ci-gates-3634341 mem=5.142GiB / 24GiB memperc=21.43% cpu=392.81% pids=45
+sample_utc=2026-12-04T13:10:35Z
+bonsai-ci-gates-3634341 mem=5.044GiB / 24GiB memperc=21.02% cpu=325.59% pids=45
+sample_utc=2026-12-04T13:10:46Z
+bonsai-ci-gates-3634341 mem=5.216GiB / 24GiB memperc=21.73% cpu=366.41% pids=45
+sample_utc=2026-12-04T13:10:57Z
+bonsai-ci-gates-3634341 mem=3.049GiB / 24GiB memperc=12.70% cpu=298.68% pids=44
+sample_utc=2026-12-04T13:11:08Z
+bonsai-ci-gates-3634341 mem=2.228GiB / 24GiB memperc=9.28% cpu=398.09% pids=45
+sample_utc=2026-12-04T13:11:19Z
+bonsai-ci-gates-3634341 mem=2.406GiB / 24GiB memperc=10.03% cpu=397.84% pids=45
+sample_utc=2026-12-04T13:11:30Z
+bonsai-ci-gates-3634341 mem=2.242GiB / 24GiB memperc=9.34% cpu=396.09% pids=45
+sample_utc=2026-12-04T13:11:42Z
+bonsai-ci-gates-3634341 mem=2.702GiB / 24GiB memperc=11.26% cpu=378.10% pids=45
+sample_utc=2026-12-04T13:11:53Z
+bonsai-ci-gates-3634341 mem=2.445GiB / 24GiB memperc=10.19% cpu=388.13% pids=45
+sample_utc=2026-12-04T13:12:04Z
+bonsai-ci-gates-3634341 mem=2.502GiB / 24GiB memperc=10.43% cpu=355.36% pids=45
+sample_utc=2026-12-04T13:12:15Z
+bonsai-ci-gates-3634341 mem=2.182GiB / 24GiB memperc=9.09% cpu=398.66% pids=45
+sample_utc=2026-12-04T13:12:26Z
+bonsai-ci-gates-3634341 mem=2.302GiB / 24GiB memperc=9.59% cpu=400.07% pids=45
+sample_utc=2026-12-04T13:12:37Z
+bonsai-ci-gates-3634341 mem=2.2GiB / 24GiB memperc=9.17% cpu=333.31% pids=45
+sample_utc=2026-12-04T13:12:48Z
+bonsai-ci-gates-3634341 mem=2.221GiB / 24GiB memperc=9.25% cpu=311.02% pids=45
+sample_utc=2026-12-04T13:13:00Z
+bonsai-ci-gates-3634341 mem=2.223GiB / 24GiB memperc=9.26% cpu=360.55% pids=45
+sample_utc=2026-12-04T13:13:11Z
+bonsai-ci-gates-3634341 mem=2.184GiB / 24GiB memperc=9.10% cpu=379.41% pids=45
+sample_utc=2026-12-04T13:13:22Z
+bonsai-ci-gates-3634341 mem=2.135GiB / 24GiB memperc=8.89% cpu=400.60% pids=45
+sample_utc=2026-12-04T13:13:33Z
+bonsai-ci-gates-3634341 mem=2.289GiB / 24GiB memperc=9.54% cpu=400.16% pids=45
+sample_utc=2026-12-04T13:13:44Z
+bonsai-ci-gates-3634341 mem=2.32GiB / 24GiB memperc=9.66% cpu=394.53% pids=45
+sample_utc=2026-12-04T13:13:55Z
+bonsai-ci-gates-3634341 mem=2.28GiB / 24GiB memperc=9.50% cpu=401.03% pids=45
+sample_utc=2026-12-04T13:14:06Z
+bonsai-ci-gates-3634341 mem=2.255GiB / 24GiB memperc=9.40% cpu=401.40% pids=45
+sample_utc=2026-12-04T13:14:18Z
+bonsai-ci-gates-3634341 mem=1.827GiB / 24GiB memperc=7.61% cpu=342.21% pids=44
+sample_utc=2026-12-04T13:14:29Z
+bonsai-ci-gates-3634341 mem=1.416GiB / 24GiB memperc=5.90% cpu=202.82% pids=43
+sample_utc=2026-12-04T13:14:40Z
+bonsai-ci-gates-3634341 mem=1.362GiB / 24GiB memperc=5.68% cpu=99.69% pids=42
+sample_utc=2026-12-04T13:14:51Z
+bonsai-ci-gates-3634341 mem=802.1MiB / 24GiB memperc=3.26% cpu=194.38% pids=54
+sample_utc=2026-12-04T13:15:02Z
+bonsai-ci-gates-3634341 mem=816MiB / 24GiB memperc=3.32% cpu=414.78% pids=60
+sample_utc=2026-12-04T13:15:13Z
+bonsai-ci-gates-3634341 mem=728.6MiB / 24GiB memperc=2.96% cpu=198.68% pids=50
+sample_utc=2026-12-04T13:15:24Z
+bonsai-ci-gates-3634341 mem=841.5MiB / 24GiB memperc=3.42% cpu=406.42% pids=56
+sample_utc=2026-12-04T13:15:35Z
+bonsai-ci-gates-3634341 mem=900.2MiB / 24GiB memperc=3.66% cpu=406.98% pids=59
+sample_utc=2026-12-04T13:15:46Z
+bonsai-ci-gates-3634341 mem=1.011GiB / 24GiB memperc=4.21% cpu=410.34% pids=67
+sample_utc=2026-12-04T13:15:57Z
+bonsai-ci-gates-3634341 mem=1019MiB / 24GiB memperc=4.15% cpu=262.39% pids=59
+sample_utc=2026-12-04T13:16:09Z
+bonsai-ci-gates-3634341 mem=958.5MiB / 24GiB memperc=3.90% cpu=397.13% pids=59
+sample_utc=2026-12-04T13:16:20Z
+bonsai-ci-gates-3634341 mem=813.7MiB / 24GiB memperc=3.31% cpu=231.76% pids=56
+sample_utc=2026-12-04T13:16:31Z
+bonsai-ci-gates-3634341 mem=835.1MiB / 24GiB memperc=3.40% cpu=309.74% pids=56
+sample_utc=2026-12-04T13:16:42Z
+bonsai-ci-gates-3634341 mem=758.8MiB / 24GiB memperc=3.09% cpu=202.45% pids=52
+sample_utc=2026-12-04T13:16:53Z
+bonsai-ci-gates-3634341 mem=872.5MiB / 24GiB memperc=3.55% cpu=195.90% pids=53
+sample_utc=2026-12-04T13:17:04Z
+bonsai-ci-gates-3634341 mem=850.3MiB / 24GiB memperc=3.46% cpu=393.35% pids=60
+sample_utc=2026-12-04T13:17:15Z
+bonsai-ci-gates-3634341 mem=821MiB / 24GiB memperc=3.34% cpu=239.84% pids=58
+sample_utc=2026-12-04T13:17:26Z
+bonsai-ci-gates-3634341 mem=1012MiB / 24GiB memperc=4.12% cpu=406.10% pids=56
+sample_utc=2026-12-04T13:17:37Z
+bonsai-ci-gates-3634341 mem=1.144GiB / 24GiB memperc=4.77% cpu=408.48% pids=67
+sample_utc=2026-12-04T13:17:49Z
+bonsai-ci-gates-3634341 mem=1.032GiB / 24GiB memperc=4.30% cpu=370.17% pids=56
+sample_utc=2026-12-04T13:18:00Z
+bonsai-ci-gates-3634341 mem=749.1MiB / 24GiB memperc=3.05% cpu=275.61% pids=50
+sample_utc=2026-12-04T13:18:11Z
+bonsai-ci-gates-3634341 mem=1.049GiB / 24GiB memperc=4.37% cpu=403.65% pids=59
+sample_utc=2026-12-04T13:18:22Z
+bonsai-ci-gates-3634341 mem=1.082GiB / 24GiB memperc=4.51% cpu=405.99% pids=59
+sample_utc=2026-12-04T13:18:33Z
+bonsai-ci-gates-3634341 mem=981.1MiB / 24GiB memperc=3.99% cpu=327.26% pids=72
+sample_utc=2026-12-04T13:18:44Z
+bonsai-ci-gates-3634341 mem=1014MiB / 24GiB memperc=4.13% cpu=240.09% pids=56
+sample_utc=2026-12-04T13:18:55Z
+bonsai-ci-gates-3634341 mem=1.464GiB / 24GiB memperc=6.10% cpu=405.41% pids=56
+sample_utc=2026-12-04T13:19:06Z
+bonsai-ci-gates-3634341 mem=1.629GiB / 24GiB memperc=6.79% cpu=402.22% pids=59
+sample_utc=2026-12-04T13:19:17Z
+bonsai-ci-gates-3634341 mem=1.432GiB / 24GiB memperc=5.97% cpu=400.34% pids=61
+sample_utc=2026-12-04T13:19:28Z
+bonsai-ci-gates-3634341 mem=1.439GiB / 24GiB memperc=5.99% cpu=402.24% pids=62
+sample_utc=2026-12-04T13:19:40Z
+bonsai-ci-gates-3634341 mem=1.461GiB / 24GiB memperc=6.09% cpu=401.51% pids=60
+sample_utc=2026-12-04T13:19:51Z
+bonsai-ci-gates-3634341 mem=1.172GiB / 24GiB memperc=4.88% cpu=407.02% pids=55
+sample_utc=2026-12-04T13:20:02Z
+bonsai-ci-gates-3634341 mem=1.378GiB / 24GiB memperc=5.74% cpu=382.47% pids=64
+sample_utc=2026-12-04T13:20:13Z
+bonsai-ci-gates-3634341 mem=1.051GiB / 24GiB memperc=4.38% cpu=355.07% pids=61
+sample_utc=2026-12-04T13:20:24Z
+bonsai-ci-gates-3634341 mem=1.005GiB / 24GiB memperc=4.19% cpu=67.32% pids=28
+sample_utc=2026-12-04T13:20:35Z
+bonsai-ci-gates-3634341 mem=1.58GiB / 24GiB memperc=6.58% cpu=143.96% pids=32
+sample_utc=2026-12-04T13:20:46Z
+bonsai-ci-gates-3634341 mem=673.3MiB / 24GiB memperc=2.74% cpu=17.53% pids=32
+sample_utc=2026-12-04T13:20:57Z
+bonsai-ci-gates-3634341 mem=1.144GiB / 24GiB memperc=4.77% cpu=47.14% pids=40
+sample_utc=2026-12-04T13:21:08Z
+bonsai-ci-gates-3634341 mem=686.7MiB / 24GiB memperc=2.79% cpu=80.60% pids=37
+sample_utc=2026-12-04T13:21:19Z
+bonsai-ci-gates-3634341 mem=673.6MiB / 24GiB memperc=2.74% cpu=7.52% pids=32
+sample_utc=2026-12-04T13:21:30Z
+bonsai-ci-gates-3634341 mem=695.9MiB / 24GiB memperc=2.83% cpu=10.78% pids=35
+sample_utc=2026-12-04T13:21:42Z
+bonsai-ci-gates-3634341 mem=2.391GiB / 24GiB memperc=9.96% cpu=75.63% pids=39
+sample_utc=2026-12-04T13:21:53Z
+bonsai-ci-gates-3634341 mem=2.466GiB / 24GiB memperc=10.27% cpu=29.47% pids=42
+sample_utc=2026-12-04T13:22:04Z
+bonsai-ci-gates-3634341 mem=2.644GiB / 24GiB memperc=11.02% cpu=25.12% pids=40
+sample_utc=2026-12-04T13:22:15Z
+bonsai-ci-gates-3634341 mem=2.506GiB / 24GiB memperc=10.44% cpu=25.46% pids=40
+sample_utc=2026-12-04T13:22:26Z
+bonsai-ci-gates-3634341 mem=2.836GiB / 24GiB memperc=11.82% cpu=28.32% pids=41
+sample_utc=2026-12-04T13:22:37Z
+bonsai-ci-gates-3634341 mem=2.71GiB / 24GiB memperc=11.29% cpu=17.95% pids=39
+sample_utc=2026-12-04T13:22:48Z
+bonsai-ci-gates-3634341 mem=1.906GiB / 24GiB memperc=7.94% cpu=289.38% pids=34
+sample_utc=2026-12-04T13:22:59Z
+bonsai-ci-gates-3634341 mem=2.497GiB / 24GiB memperc=10.41% cpu=373.91% pids=40
+sample_utc=2026-12-04T13:23:10Z
+bonsai-ci-gates-3634341 mem=3.096GiB / 24GiB memperc=12.90% cpu=366.93% pids=43
+sample_utc=2026-12-04T13:23:21Z
+bonsai-ci-gates-3634341 mem=2.741GiB / 24GiB memperc=11.42% cpu=283.13% pids=43
+sample_utc=2026-12-04T13:23:32Z
+bonsai-ci-gates-3634341 mem=2.33GiB / 24GiB memperc=9.71% cpu=222.89% pids=40
+sample_utc=2026-12-04T13:23:43Z
+bonsai-ci-gates-3634341 mem=2.114GiB / 24GiB memperc=8.81% cpu=324.15% pids=39
+sample_utc=2026-12-04T13:23:54Z
+bonsai-ci-gates-3634341 mem=3.156GiB / 24GiB memperc=13.15% cpu=336.22% pids=41
+sample_utc=2026-12-04T13:24:06Z
+bonsai-ci-gates-3634341 mem=2.925GiB / 24GiB memperc=12.19% cpu=336.98% pids=42
+sample_utc=2026-12-04T13:24:17Z
+bonsai-ci-gates-3634341 mem=1.968GiB / 24GiB memperc=8.20% cpu=296.44% pids=31
+sample_utc=2026-12-04T13:24:28Z
+bonsai-ci-gates-3634341 mem=1.678GiB / 24GiB memperc=6.99% cpu=98.91% pids=29
+sample_utc=2026-12-04T13:24:39Z
+bonsai-ci-gates-3634341 mem=1.343GiB / 24GiB memperc=5.60% cpu=84.68% pids=29
+sample_utc=2026-12-04T13:24:50Z
+bonsai-ci-gates-3634341 mem=1.586GiB / 24GiB memperc=6.61% cpu=99.88% pids=29
+sample_utc=2026-12-04T13:25:01Z
+bonsai-ci-gates-3634341 mem=1.706GiB / 24GiB memperc=7.11% cpu=101.45% pids=29
+sample_utc=2026-12-04T13:25:12Z
+bonsai-ci-gates-3634341 mem=1.706GiB / 24GiB memperc=7.11% cpu=99.36% pids=29
+sample_utc=2026-12-04T13:25:23Z
+bonsai-ci-gates-3634341 mem=813.1MiB / 24GiB memperc=3.31% cpu=104.19% pids=40
+sample_utc=2026-12-04T13:25:34Z
+bonsai-ci-gates-3634341 mem=3.782GiB / 24GiB memperc=15.76% cpu=339.05% pids=43
+sample_utc=2026-12-04T13:25:45Z
+bonsai-ci-gates-3634341 mem=2.773GiB / 24GiB memperc=11.56% cpu=101.95% pids=32
+sample_utc=2026-12-04T13:25:56Z
+bonsai-ci-gates-3634341 mem=3.661GiB / 24GiB memperc=15.25% cpu=240.65% pids=38
+sample_utc=2026-12-04T13:26:07Z
+bonsai-ci-gates-3634341 mem=3.826GiB / 24GiB memperc=15.94% cpu=387.65% pids=47
+sample_utc=2026-12-04T13:26:19Z
+bonsai-ci-gates-3634341 mem=5.17GiB / 24GiB memperc=21.54% cpu=336.56% pids=48
+sample_utc=2026-12-04T13:26:30Z
+bonsai-ci-gates-3634341 mem=5.275GiB / 24GiB memperc=21.98% cpu=395.97% pids=47
+sample_utc=2026-12-04T13:26:41Z
+bonsai-ci-gates-3634341 mem=5.425GiB / 24GiB memperc=22.60% cpu=274.30% pids=45
+sample_utc=2026-12-04T13:26:52Z
+bonsai-ci-gates-3634341 mem=2.824GiB / 24GiB memperc=11.76% cpu=197.72% pids=38
+sample_utc=2026-12-04T13:27:03Z
+bonsai-ci-gates-3634341 mem=3.114GiB / 24GiB memperc=12.98% cpu=101.68% pids=32
+sample_utc=2026-12-04T13:27:14Z
+bonsai-ci-gates-3634341 mem=2.771GiB / 24GiB memperc=11.55% cpu=107.05% pids=44
+sample_utc=2026-12-04T13:27:25Z
+bonsai-ci-gates-3634341 mem=3.435GiB / 24GiB memperc=14.31% cpu=101.42% pids=42
+sample_utc=2026-12-04T13:27:36Z
+bonsai-ci-gates-3634341 mem=2.506GiB / 24GiB memperc=10.44% cpu=87.95% pids=31
+sample_utc=2026-12-04T13:27:47Z
+bonsai-ci-gates-3634341 mem=813.3MiB / 24GiB memperc=3.31% cpu=87.10% pids=56
+sample_utc=2026-12-04T13:27:58Z
+bonsai-ci-gates-3634341 mem=3.495GiB / 24GiB memperc=14.56% cpu=159.19% pids=59
+sample_utc=2026-12-04T13:28:09Z
+bonsai-ci-gates-3634341 mem=4.103GiB / 24GiB memperc=17.10% cpu=211.41% pids=59
+sample_utc=2026-12-04T13:28:20Z
+bonsai-ci-gates-3634341 mem=2.852GiB / 24GiB memperc=11.88% cpu=117.27% pids=37
+sample_utc=2026-12-04T13:28:31Z
+bonsai-ci-gates-3634341 mem=1.527GiB / 24GiB memperc=6.36% cpu=67.36% pids=39
+sample_utc=2026-12-04T13:28:42Z
+bonsai-ci-gates-3634341 mem=1.692GiB / 24GiB memperc=7.05% cpu=95.83% pids=36
+sample_utc=2026-12-04T13:28:53Z
+bonsai-ci-gates-3634341 mem=1.579GiB / 24GiB memperc=6.58% cpu=98.90% pids=33
+sample_utc=2026-12-04T13:29:05Z
+bonsai-ci-gates-3634341 mem=2.828GiB / 24GiB memperc=11.78% cpu=68.10% pids=40
+sample_utc=2026-12-04T13:29:16Z
+bonsai-ci-gates-3634341 mem=744.3MiB / 24GiB memperc=3.03% cpu=106.41% pids=29
+sample_utc=2026-12-04T13:29:27Z
+bonsai-ci-gates-3634341 mem=3.271GiB / 24GiB memperc=13.63% cpu=52.31% pids=48
+sample_utc=2026-12-04T13:29:38Z
+bonsai-ci-gates-3634341 mem=3.362GiB / 24GiB memperc=14.01% cpu=97.21% pids=48
+sample_utc=2026-12-04T13:29:49Z
+bonsai-ci-gates-3634341 mem=1.008GiB / 24GiB memperc=4.20% cpu=83.38% pids=56
+sample_utc=2026-12-04T13:30:00Z
+bonsai-ci-gates-3634341 mem=909.1MiB / 24GiB memperc=3.70% cpu=214.05% pids=60
+sample_utc=2026-12-04T13:30:11Z
+bonsai-ci-gates-3634341 mem=962.1MiB / 24GiB memperc=3.91% cpu=202.78% pids=53
+sample_utc=2026-12-04T13:30:22Z
+bonsai-ci-gates-3634341 mem=935.6MiB / 24GiB memperc=3.81% cpu=229.44% pids=56
+sample_utc=2026-12-04T13:30:33Z
+bonsai-ci-gates-3634341 mem=902.7MiB / 24GiB memperc=3.67% cpu=203.69% pids=53
+sample_utc=2026-12-04T13:30:44Z
+bonsai-ci-gates-3634341 mem=942.9MiB / 24GiB memperc=3.84% cpu=203.05% pids=53
+sample_utc=2026-12-04T13:30:55Z
+bonsai-ci-gates-3634341 mem=945.8MiB / 24GiB memperc=3.85% cpu=344.28% pids=59
+sample_utc=2026-12-04T13:31:06Z
+bonsai-ci-gates-3634341 mem=947.3MiB / 24GiB memperc=3.85% cpu=188.85% pids=53
+sample_utc=2026-12-04T13:31:17Z
+bonsai-ci-gates-3634341 mem=1.1GiB / 24GiB memperc=4.58% cpu=311.21% pids=64
+sample_utc=2026-12-04T13:31:29Z
+bonsai-ci-gates-3634341 mem=3.017GiB / 24GiB memperc=12.57% cpu=209.26% pids=36
+sample_utc=2026-12-04T13:31:40Z
+bonsai-ci-gates-3634341 mem=2.338GiB / 24GiB memperc=9.74% cpu=109.24% pids=32
+sample_utc=2026-12-04T13:31:51Z
+bonsai-ci-gates-3634341 mem=709.4MiB / 24GiB memperc=2.89% cpu=7.66% pids=30
+sample_utc=2026-12-04T13:32:02Z
+bonsai-ci-gates-3634341 mem=3.527GiB / 24GiB memperc=14.70% cpu=297.77% pids=45
+sample_utc=2026-12-04T13:32:13Z
+bonsai-ci-gates-3634341 mem=2.122GiB / 24GiB memperc=8.84% cpu=97.84% pids=33
+sample_utc=2026-12-04T13:32:24Z
+bonsai-ci-gates-3634341 mem=1.127GiB / 24GiB memperc=4.70% cpu=47.53% pids=32
+sample_utc=2026-12-04T13:32:35Z
+bonsai-ci-gates-3634341 mem=1.31GiB / 24GiB memperc=5.46% cpu=173.96% pids=36
+sample_utc=2026-12-04T13:32:46Z
+bonsai-ci-gates-3634341 mem=1.957GiB / 24GiB memperc=8.15% cpu=101.24% pids=33
+sample_utc=2026-12-04T13:32:57Z
+bonsai-ci-gates-3634341 mem=785.1MiB / 24GiB memperc=3.19% cpu=126.27% pids=34
+sample_utc=2026-12-04T13:33:08Z
+bonsai-ci-gates-3634341 mem=1003MiB / 24GiB memperc=4.08% cpu=97.59% pids=42
+sample_utc=2026-12-04T13:33:19Z
+bonsai-ci-gates-3634341 mem=1017MiB / 24GiB memperc=4.14% cpu=69.58% pids=43
+sample_utc=2026-12-04T13:33:30Z
+sample_utc=2026-12-04T13:33:40Z
+sample_utc=2026-12-04T13:33:50Z
+sample_utc=2026-12-04T13:34:00Z
+sample_utc=2026-12-04T13:34:10Z

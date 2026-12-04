@@ -20,3 +20,13 @@ Checkpoint evidence head at inspection start: `e37d4e5f58af558fefe04477a9f8ee20b
 | Downstream analytical containment | PRESENT. OI-4/OI-5/OI-6 analytical rows are excluded from legacy incident grouping, auto-investigation triggering and playbook/remediation proposal routing. | `src/http_server/observability.rs:1148-1160`; `src/investigation_trigger.rs:116-129`; `src/write_coordinator.rs:464-512` | `deterministic_investigation_joins_all_evidence_is_persistent_idempotent_and_explicitly_bounded`; focused `observability_tests` regression |
 
 No additional correctness defect was identified in this bounded checklist. Proceeding to canonical validation against frozen implementation `b288c1b04d248ef0b5cf51f3ae9c4ac23204a2c5` is therefore authorized under the existing engagement boundary.
+
+## Final SHA addendum
+
+The first canonical cycle against evidence snapshot `e37d4e5` exposed a
+test-side BN-005 policy classification omission. The final frozen implementation
+is `41da155c7534e8f4f673856e32a2095de349f8c2`: the production control surface
+verified above is unchanged from `b288c1b`, and the only non-evidence source
+change is the one-line BN-005 test policy classification for the already
+device-bound `query_failure_investigations` MCP tool. Canonical L0-L3 PASS for
+that exact SHA is recorded in `README.md` and `canonical-gate-l0-l3.raw.txt`.

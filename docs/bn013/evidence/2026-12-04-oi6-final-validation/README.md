@@ -47,8 +47,7 @@ response omission and request validation negatives.
 
 ## Canonical validation
 
-Canonical trusted-local L0-L3 was launched only after all focused rows above
-passed. The exact invocation is:
+Canonical trusted-local L0-L3 uses the required invocation:
 
 ```bash
 CARGO_BUILD_JOBS=2 scripts/ci/run-local.sh --trusted \
@@ -57,8 +56,62 @@ CARGO_BUILD_JOBS=2 scripts/ci/run-local.sh --trusted \
   l0 l1 l2 l3
 ```
 
-At the time this bookkeeping update was written the canonical run was still in
-progress; it is not evidence of a pass. Final disposition must be taken from
-`canonical-gate-l0-l3.raw.txt` and `canonical-gate-l0-l3.exitcode` after process
-exit. Docker container resource samples are preserved in
-`canonical-docker-stats.log`. L4 remains NOT_EXECUTED.
+### Attempt 1 — failed, preserved
+
+Source snapshot `e37d4e5f58af558fefe04477a9f8ee20b09a7939` (validated
+implementation content `b288c1b04d248ef0b5cf51f3ae9c4ac23204a2c5`) completed
+L0 PASS and L1 PASS. The full Bonsai library suite passed 1204/1204 with 12
+established ignores, but L2 failed in
+`tests/bn005_closeout.rs::advertised_tools_have_an_explicit_role_and_scope_support_matrix`
+because the newly advertised MCP tool `query_failure_investigations` lacked an
+explicit test-side policy classification. L3 was NOT_EXECUTED. Exit 1 after
+1985 s. Raw evidence is preserved as
+`canonical-gate-l0-l3.attempt1-failed.raw.txt`,
+`canonical-gate-l0-l3.attempt1-failed.exitcode`,
+`canonical-docker-stats.attempt1-failed.log` and
+`canonical-host-memory.attempt1-failed.log`; it is not represented as a pass.
+Independent reproduction is in `bn005-policy-reproduction.log` and
+`bn005-policy-reproduction.exitcode` (exit 101).
+
+### Correction and final attempt — PASS
+
+`bn005-policy-failure-classification.md` classifies the attempt-1 failure as a
+test-side classification omission, not flaky behavior and not a production
+authorization bypass. The smallest correction was committed as frozen
+implementation `41da155c7534e8f4f673856e32a2095de349f8c2`: one test-only line
+classifying `query_failure_investigations` with the other device-bound MCP
+tools. Risk-linked regressions passed before relaunch: exact matrix test 1/1
+and complete BN-005 closeout 11/11 (`bn005-policy-correction-focused.*`,
+`bn005-policy-correction-full.*`). No production, fixture or runtime
+configuration content changed.
+
+Canonical L0-L3 then passed against exact source snapshot/implementation
+`41da155c7534e8f4f673856e32a2095de349f8c2`:
+
+- Gate outcomes: **L0 PASS, L1 PASS, L2 PASS, L3 PASS**, exit 0.
+- Wall time: **2921 s** (`48:41.02`); start `2026-12-04T12:44:43Z`, end
+  `2026-12-04T13:33:24Z`.
+- Rust target executions: **2051 passed / 0 failed / 18 ignored** across 63
+  result lines. The focused IGP filter accounts for the 1177 filtered-out
+  library tests in that one filtered execution; they subsequently run in the
+  complete library suite.
+- Python suites: **4 passed**, **61 passed / 25 skipped**, and
+  **316 passed / 3 skipped / 1 deselected / 8 warnings** (381 passes total,
+  28 skips, 1 deselection). Skips are established environment-sensitive skips,
+  not counted as passes.
+- BN-005 closeout inside canonical L2: **11/11 PASS**, including
+  `advertised_tools_have_an_explicit_role_and_scope_support_matrix`.
+- Docker container peak sampled memory: **5.953 GiB** (6,242,173 KiB), below
+  the 24 GiB container limit. Minimum sampled host MemAvailable was
+  25,864,576 KiB. The `/usr/bin/time` maximum RSS of 42,460 KiB is only the
+  outer wrapper process and is not represented as the compiler/container peak.
+- Machine-readable summary: `canonical-summary.json`; complete raw output:
+  `canonical-gate-l0-l3.raw.txt`; exit file:
+  `canonical-gate-l0-l3.exitcode`; resource samples:
+  `canonical-docker-stats.log`, `canonical-host-memory.log`.
+- `canonical-runner-epilogue-note.md` discloses the runner bookkeeping defect
+  that required manual transcription of the already-completed raw `rc=0` into
+  the exitcode sidecar. It did not affect the completed gate.
+
+L4 remains **NOT_EXECUTED**. Live operational qualification remains
+**NOT_ESTABLISHED**.

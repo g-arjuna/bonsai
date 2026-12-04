@@ -25,4 +25,3 @@ failures:
     unregistered_foreign_episode_and_malformed_destination_fail_closed
 
 test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.72s
-

@@ -28,3 +28,16 @@ Preserved intermediate failure evidence is intentionally retained in
 `../2026-12-04-oi6-focused-validation/` and in this directory
 (`oi6-focused-final.log`, `oi6-focused-final2.log`, `oi6-capacity-diagnostic.log`).
 No failure log is represented as final passing evidence.
+
+## Final frozen-candidate addendum
+
+The independent-review production corrections above remain exactly those of
+`b288c1b`. Final canonical validation was executed against
+`41da155c7534e8f4f673856e32a2095de349f8c2`, which adds no production change;
+its only non-evidence source difference is one test-only line in
+`tests/bn005_closeout.rs` explicitly classifying `query_failure_investigations`
+as device-bound in the BN-005 policy/scope matrix. That classification matches
+the production authorization behavior already present in `src/mcp_server.rs`
+and closes the canonical audit omission. Named regression:
+`advertised_tools_have_an_explicit_role_and_scope_support_matrix` (focused
+1/1, complete BN-005 11/11, canonical BN-005 11/11).
