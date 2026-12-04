@@ -1,6 +1,9 @@
 <script>
   import { onMount } from 'svelte';
   import { navigate } from '$lib/router.svelte.js';
+  import EvidenceInvestigationWorkbench from '$lib/components/EvidenceInvestigationWorkbench.svelte';
+
+  let { initialDevice = null } = $props();
 
   let investigations = $state([]);
   let selected = $state(null);
@@ -14,6 +17,7 @@
   let feedbackSending = $state(false);
   let feedbackSent = $state('');
   let accuracy = $state(null);
+  let workspaceMode = $state('evidence');
 
   onMount(async () => {
     await loadInvestigations();
@@ -115,6 +119,14 @@
   }
 </script>
 
+<div class="workspace-switch" role="tablist" aria-label="Investigation type">
+  <button role="tab" aria-selected={workspaceMode === 'evidence'} class:active={workspaceMode === 'evidence'} onclick={() => workspaceMode = 'evidence'}>Evidence investigations</button>
+  <button role="tab" aria-selected={workspaceMode === 'ai'} class:active={workspaceMode === 'ai'} onclick={() => workspaceMode = 'ai'}>AI investigations</button>
+</div>
+
+{#if workspaceMode === 'evidence'}
+  <EvidenceInvestigationWorkbench initialDevice={initialDevice} />
+{:else}
 <div class="investigations-root">
   <div class="inv-sidebar">
     <div class="inv-header">
@@ -275,8 +287,30 @@
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
+  .workspace-switch {
+    display: flex;
+    gap: 6px;
+    padding: 8px 18px 0;
+    background: var(--bg-base);
+  }
+  .workspace-switch button {
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 5px 12px;
+    cursor: pointer;
+    font-size: var(--text-small);
+  }
+  .workspace-switch button.active {
+    color: var(--accent-primary);
+    border-color: var(--accent-primary);
+    background: var(--accent-subtle);
+  }
+
   .investigations-root { display: flex; height: 100%; gap: 0; }
 
   .inv-sidebar {

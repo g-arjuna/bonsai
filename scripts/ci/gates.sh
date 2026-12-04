@@ -214,6 +214,8 @@ L2_INTEGRATION_TESTS="
   bn022_sec19_sec20
   bn02404_native_interface_api
   m3_syslog_tcp_availability
+  event_time_correlation_resource
+  bn013_oi5_api
   gnmi_selective_acquisition
   gnmi_security_connectivity
   bn006_native_routes
@@ -269,8 +271,11 @@ L3_INTEGRATION_TESTS="
   bn006_collection_wiring
   bn006_native_nos_adapter
   bn006_reconnect_projection
+  bn013_oi6_failure_investigation
+  gnmi_subscription_e2e
   bn015_u1_inventory_browser
   bn016_u1_topology_browser
+  bn030_oi7_investigation_workbench_browser
   r01_r04_routing_history_recovery
   r05_r06_runtime_wiring_and_scope
 "

@@ -52,7 +52,10 @@ fn operator_allowed(extensions: &Extensions) -> bool {
 /// are speaker-only. The original grant is inspected as well as the effective
 /// grant because audit-only mode deliberately strips unsupported tenant/VRF
 /// axes rather than making them authoritative.
-fn oi6_routing_scope_allows(extensions: &Extensions, target: &crate::config::TargetConfig) -> bool {
+pub(crate) fn oi6_routing_scope_allows(
+    extensions: &Extensions,
+    target: &crate::config::TargetConfig,
+) -> bool {
     if !native_cli_scope_allows(extensions, target) {
         return false;
     }

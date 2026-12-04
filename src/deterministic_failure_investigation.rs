@@ -1140,11 +1140,21 @@ pub async fn build_and_persist_investigation(
         "unavailable_acquisition_or_storage_failed"
     };
 
-    // OI-5 temporal reconciliation for the same episode, when present.
+    // OI-5 temporal reconciliation for the same episode, when present. The
+    // exact serialized episode key is a storage prefilter only: every returned
+    // row is still decoded and semantically validated below. Applying it before
+    // ORDER BY/LIMIT prevents unrelated reconciliation rows from changing this
+    // episode's bounded-scan completeness or identity.
+    let episode_id_needle = format!(
+        "\"episode_id\":{}",
+        serde_json::to_string(&episode.episode_id)
+            .context("encode exact OI-5 episode scan prefilter")?
+    );
     let mut oi5_rows = store
-        .read_detection_rule_for_device_identity(
+        .read_detection_rule_for_device_identity_containing(
             crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into(),
             canonical_device.clone(),
+            episode_id_needle,
             MAX_OI5_ROWS_SCANNED + 1,
         )
         .await
@@ -1185,7 +1195,11 @@ pub async fn build_and_persist_investigation(
             crate::temporal_topology_reconciliation::TemporalReconciliationResult,
         >(&row.features_json) else {
             invalid_oi5_candidates += 1;
-            matching_oi5_digests.push(format!("{}:malformed", row.id));
+            // Malformed rows may only affect identity as a sanitized candidate
+            // class. Their storage identifiers and unparsed content are not
+            // positively bound to this subject and must not become evidence
+            // material in diagnostics or identity input.
+            matching_oi5_digests.push("malformed_candidate".into());
             continue;
         };
         if result.episode_id != episode.episode_id {
@@ -1216,11 +1230,11 @@ pub async fn build_and_persist_investigation(
             valid_candidates.push((row.id, result));
         } else {
             invalid_oi5_candidates += 1;
-            matching_oi5_digests.push(format!("{}:invalid_identity_or_revision", row.id));
+            matching_oi5_digests.push("invalid_identity_or_revision_candidate".into());
             counterevidence.push(json!({
                 "class": "oi5_reconciliation_identity_or_episode_revision_mismatch",
-                "detection_id": row.id,
-                "reconciliation_id": result.reconciliation_id,
+                "detection_id": "withheld_not_positively_bound",
+                "reconciliation_id": "withheld_not_positively_bound",
                 "join_qualification": if expected_episode_revision.is_none() {
                     "episode_reference_schema_incomplete_current_revision_not_computable"
                 } else {
@@ -1242,6 +1256,11 @@ pub async fn build_and_persist_investigation(
     });
     selected_oi5 = valid_candidates.into_iter().next();
     matching_oi5_digests.sort();
+    input_digests.push(if oi5_rows_scanned_truncated {
+        format!("oi5_scan:truncated_at_bound:{MAX_OI5_ROWS_SCANNED}")
+    } else {
+        "oi5_scan:complete_within_bound".into()
+    });
     if matching_oi5_digests.is_empty() {
         input_digests.push(if expected_episode_revision.is_none() {
             "oi5_result:not_evaluated_episode_revision_schema_incomplete".into()

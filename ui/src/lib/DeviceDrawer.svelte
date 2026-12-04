@@ -668,6 +668,11 @@
     {:else if error}
       <div class="drawer-title muted">Error loading device</div>
     {/if}
+    {#if device}
+      <button class="ghost investigate-entry" data-testid="device-evidence-investigation" onclick={() => navigate(`/investigations/device/${encodeURIComponent(device.address)}`)}>
+        Evidence investigation
+      </button>
+    {/if}
     <button class="drawer-close ghost" onclick={onclose} aria-label="Close drawer">✕</button>
   </div>
 
@@ -1482,6 +1487,12 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  .investigate-entry {
+    margin-left: auto;
+    margin-right: 6px;
+    white-space: nowrap;
   }
 
   .drawer-header {

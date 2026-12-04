@@ -1409,6 +1409,7 @@ fn required_role(method: &str, path: &str) -> Role {
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
             || (path.starts_with("/api/devices/") && path.contains("/failure-investigations"))
+            || (path.starts_with("/api/devices/") && path.contains("/operational-episodes"))
             || path == "/api/detections"
         {
             // /api/detections is explicitly scope-aware for canonical-subject
@@ -2715,6 +2716,18 @@ mod tests {
         );
         assert_eq!(
             required_role("POST", "/api/devices/192.0.2.11/oi5-reconciliation"),
+            Role::Operator
+        );
+    }
+
+    #[test]
+    fn operational_episode_read_is_api_readonly_but_not_a_write_route() {
+        assert_eq!(
+            required_role("GET", "/api/devices/192.0.2.11/operational-episodes"),
+            Role::ApiReadonly
+        );
+        assert_eq!(
+            required_role("POST", "/api/devices/192.0.2.11/operational-episodes"),
             Role::Operator
         );
     }

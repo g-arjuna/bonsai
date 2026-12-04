@@ -6,7 +6,7 @@
   const dispatch = createEventDispatcher();
 
   // activeSite is driven by the parent (SiteRail) — Topology no longer owns site state.
-  let { activeSite = '', onIncidentMapChange, onTopoLoad } = $props();
+  let { activeSite = '', onIncidentMapChange, onTopoLoad, highlightDevice = null, highlightInterface = null } = $props();
 
   let loading = $state(true);
   let error   = $state(null);
@@ -209,6 +209,12 @@
 
   function clearTrace() { traceSrc = null; traceDst = null; tracePath = null; }
 
+  function isExactContextLink(l) {
+    if (!highlightDevice || !highlightInterface) return false;
+    return (l.src_device === highlightDevice && l.src_iface === highlightInterface)
+        || (l.dst_device === highlightDevice && l.dst_iface === highlightInterface);
+  }
+
   // ── D3 drawing ────────────────────────────────────────────────────────────
   function draw(devices, links, hostEndpoints = []) {
     if (!svgEl || !devices.length) return;
@@ -341,6 +347,7 @@
     const link = g.append('g').selectAll('line').data(simLinks).join('line')
       .attr('stroke', l => {
         const key = [l.source.id ?? l.source, l.target.id ?? l.target].sort().join('|');
+        if (isExactContextLink(l)) return C.accentPrimary;
         if (tracePath && pathLinkSet.has(key)) return C.accentPrimary;
         if (l.is_mgmt) return C.textTertiary;
         if (l.isBgp)   return l.state === 'established' ? C.stateHealthy : C.stateFailed;
@@ -350,6 +357,7 @@
       })
       .attr('stroke-width', l => {
         const key = [l.source.id ?? l.source, l.target.id ?? l.target].sort().join('|');
+        if (isExactContextLink(l)) return 3;
         return tracePath && pathLinkSet.has(key) ? 2.5 : 1.5;
       })
       .attr('stroke-dasharray', l => l.is_mgmt ? '4,4' : l.isBgp ? '5,3' : l.isBfd ? '6,2' : l.isIsis ? '3,3' : null)
@@ -393,7 +401,7 @@
       const el   = d3.select(this);
       const role = (d.role || '').toLowerCase().replace(/[-_\s]/g, '');
 
-      const isSelected = selectedDevice === d.address;
+      const isSelected = selectedDevice === d.address || highlightDevice === d.address;
       const isOnPath   = !!(tracePath && pathHopSet.has(d.address));
       const isTraceSrc = traceSrc === d.address;
       const isTraceDst = traceDst === d.address;

@@ -877,6 +877,31 @@ async fn deterministic_investigation_joins_all_evidence_is_persistent_idempotent
     );
     assert!(inv["explicit_uncertainty"]["passive_or_control_plane_evidence_is_not_packet_forwarding_proof"].as_bool().unwrap());
 
+    let (episodes_status, episodes) = get_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/operational-episodes?limit=10",
+    )
+    .await;
+    assert_eq!(episodes_status, 200, "episodes={episodes}");
+    let episode_rows = episodes["episodes"].as_array().unwrap();
+    assert_eq!(episode_rows.len(), 1, "episodes={episodes}");
+    assert_eq!(episode_rows[0]["episode_id"], episode_id);
+    assert_eq!(episode_rows[0]["interface_name"], "eth1");
+    assert_eq!(
+        episode_rows[0]["episode_evidence_revision_status"],
+        "current_contract_computable"
+    );
+    assert_eq!(episodes["scan_complete"], true);
+    let (exact_episode_status, exact_episode) = get_json(
+        &router,
+        &token,
+        &format!("/api/devices/192.0.2.11/operational-episodes?episode_id={episode_id}&limit=1"),
+    )
+    .await;
+    assert_eq!(exact_episode_status, 200, "exact_episode={exact_episode}");
+    assert_eq!(exact_episode["episodes"].as_array().unwrap().len(), 1);
+
     let (repeat_status, repeat) = post_json(&router, &token, uri, body).await;
     assert_eq!(repeat_status, 200, "repeat={repeat}");
     assert_eq!(
@@ -2007,6 +2032,58 @@ async fn evidence_identity_tracks_missing_receipt_availability_and_equal_time_oi
     assert_eq!(
         repeat_response["investigation"]["investigation_id"],
         equal_response["investigation"]["investigation_id"]
+    );
+}
+
+#[tokio::test]
+async fn unrelated_oi5_rows_do_not_change_episode_scan_disposition_or_identity() {
+    let _oi6_serial = serialize_oi6_test().await;
+    let (_dir, store, registry, router) = http_harness().await;
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+    let (_, down) = seed_receipts(&sqlite);
+    let metric_interval = "typed-interval-unrelated-scan";
+    seed_interface_projection(&store, &typed_metrics_json(metric_interval)).await;
+    let episode_id = "episode-oi6-unrelated-scan";
+    let ep = episode(episode_id, &down, metric_interval);
+    write_episode_detection(&store, &ep).await;
+    bonsai::enrichment::native_routes::persist_observation(&store, &native_observation())
+        .await
+        .unwrap();
+    let uri = "/api/devices/192.0.2.11/failure-investigations";
+    let body =
+        serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"});
+    let (status, before) = post_json(&router, &token, uri, body.clone()).await;
+    assert_eq!(status, 200, "before={before}");
+    assert_eq!(
+        before["investigation"]["evidence_class_outcomes"]["oi5_temporal_reconciliation"],
+        "missing"
+    );
+
+    for index in 0..=bonsai::deterministic_failure_investigation::MAX_OI5_ROWS_SCANNED {
+        write_result_detection(
+            &store,
+            SCOPE,
+            DEVICE_IDENTITY,
+            &format!("unrelated-episode-{index}"),
+            &format!("recon-unrelated-{index:03}"),
+            "unrelated-revision",
+            150 + i64::from(index),
+        )
+        .await;
+    }
+    let (status, after) = post_json(&router, &token, uri, body).await;
+    assert_eq!(status, 200, "after={after}");
+    assert_eq!(
+        after["investigation"]["evidence_class_outcomes"]["oi5_temporal_reconciliation"], "missing",
+        "unrelated rows must not turn another episode's bounded scan into truncation: {after}"
+    );
+    assert_eq!(
+        before["investigation"]["investigation_id"], after["investigation"]["investigation_id"],
+        "unrelated rows must not change immutable investigation identity"
     );
 }
 

@@ -4088,6 +4088,106 @@ impl GraphStore {
         .context("spawn_blocking panicked")?
     }
 
+    /// Bounded exact-candidate scan for analytical detections keyed by
+    /// canonical device identity. The additional content needle is applied in
+    /// storage before ORDER BY/LIMIT so unrelated rows cannot consume the
+    /// caller's completeness bound. Tie ordering is explicit at the storage
+    /// boundary; callers still perform exact semantic validation after
+    /// deserialization.
+    pub async fn read_detection_rule_for_device_identity_containing(
+        &self,
+        rule: String,
+        device_identity: String,
+        content_needle: String,
+        limit: u32,
+    ) -> Result<Vec<DetectionRow>> {
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::new(&db).context("read_detection_rule_exact_candidate connection")?;
+            conn.set_query_timeout(5000);
+            let cypher = format!(
+                "MATCH (e:DetectionEvent)                  WHERE e.rule_id = $rule AND e.device_address ENDS WITH $device_suffix                  AND e.features_json CONTAINS $content_needle                  RETURN e.id, e.device_address, e.rule_id, e.severity,                         e.features_json, e.source_types, e.latency_ns, e.fired_at                  ORDER BY e.fired_at DESC, e.id ASC LIMIT {limit}"
+            );
+            let mut stmt = conn
+                .prepare(&cypher)
+                .context("read_detection_rule_exact_candidate prepare")?;
+            let suffix = format!(
+                "{}{}",
+                crate::telemetry::CanonicalOperationalSubject::SEPARATOR,
+                device_identity
+            );
+            let rows = conn
+                .execute(
+                    &mut stmt,
+                    vec![
+                        ("rule", Value::String(rule)),
+                        ("device_suffix", Value::String(suffix)),
+                        ("content_needle", Value::String(content_needle)),
+                    ],
+                )
+                .context("read_detection_rule_exact_candidate query")?;
+            let mut out = Vec::new();
+            for row in rows {
+                let src_json = read_str(&row[5]);
+                let source_types: Vec<String> = serde_json::from_str(&src_json).unwrap_or_default();
+                out.push(DetectionRow {
+                    id: read_str(&row[0]),
+                    device_address: read_str(&row[1]),
+                    rule_id: read_str(&row[2]),
+                    severity: read_str(&row[3]),
+                    features_json: read_str(&row[4]),
+                    source_types,
+                    latency_ns: read_i64(&row[6]),
+                    fired_at_ns: read_ts_ns(&row[7]),
+                    remediation_id: String::new(),
+                    remediation_action: String::new(),
+                    remediation_status: String::new(),
+                });
+            }
+            Ok::<_, anyhow::Error>(out)
+        })
+        .await
+        .context("spawn_blocking panicked")?
+    }
+
+    /// Count exact retained adjacency edges incident to one device/interface
+    /// identity. This is only topology-edge presence; it is not forwarding,
+    /// reachability, or proof that the edge was observed by a particular
+    /// protocol. Callers must preserve that narrower evidence boundary.
+    pub async fn exact_interface_adjacency_edge_count(
+        &self,
+        device_address: String,
+        interface_name: String,
+    ) -> Result<u64> {
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::new(&db).context("exact interface adjacency connection")?;
+            conn.set_query_timeout(5000);
+            let mut stmt = conn
+                .prepare(
+                    "MATCH (a:Interface)-[r:CONNECTED_TO]-(b:Interface)                      WHERE a.device_address = $device_address AND a.name = $interface_name                      RETURN count(r)",
+                )
+                .context("exact interface adjacency prepare")?;
+            let rows = conn
+                .execute(
+                    &mut stmt,
+                    vec![
+                        ("device_address", Value::String(device_address)),
+                        ("interface_name", Value::String(interface_name)),
+                    ],
+                )
+                .context("exact interface adjacency query")?;
+            let count = rows
+                .into_iter()
+                .next()
+                .map(|row| read_i64(&row[0]).max(0) as u64)
+                .unwrap_or(0);
+            Ok::<_, anyhow::Error>(count)
+        })
+        .await
+        .context("spawn_blocking panicked")?
+    }
+
     /// Deterministic ascending page of detections for one rule. The cursor is
     /// the last returned `(fired_at,id)` pair; callers persist it only after
     /// the page's durable work admission has succeeded. This is a recovery

@@ -60,6 +60,7 @@ pub mod ml_jobs;
 mod native_bgp;
 pub(crate) mod nl_query;
 mod observability;
+mod operational_episodes;
 mod outputs;
 mod ownership;
 pub mod playbooks;
@@ -1895,6 +1896,10 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/failure-investigations",
             get(failure_investigation::query).post(failure_investigation::create),
+        )
+        .route(
+            "/api/devices/{address}/operational-episodes",
+            get(operational_episodes::query),
         )
         .route(
             "/api/devices/{address}/igp-evidence/frr/collect",

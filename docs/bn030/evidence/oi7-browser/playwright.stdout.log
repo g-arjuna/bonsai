@@ -1,0 +1,6 @@
+
+Running 2 tests using 1 worker
+
+[1/2] oi7-investigation-workbench.spec.js:33:1 › operator completes positive and incomplete deterministic evidence journeys
+[2/2] oi7-investigation-workbench.spec.js:122:1 › viewer sees retained evidence but cannot create an investigation
+  2 passed (5.2s)
