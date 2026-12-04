@@ -89,18 +89,44 @@ fn seed_browser_users(store: &GraphStore) {
         .expect("seed viewer");
 }
 
-async fn seed_base_episode_evidence(sqlite: &SqliteStore, store: &GraphStore) -> String {
+async fn seed_base_episode_evidence(sqlite: &SqliteStore, store: &GraphStore) -> (String, String) {
     let _binding_id = authorize_scope(sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
     let (_baseline, down) = seed_receipts(sqlite);
     let metric_interval = "typed-interval-eth1-1";
     seed_interface_projection(store, &typed_metrics_json(metric_interval)).await;
     let ep = episode("ep-oi7-1", &down, metric_interval);
     write_episode_detection(store, &ep).await;
+
+    // A second retained episode on the same interface with a distinct logical
+    // fixture window. It exists specifically to prove that opening an immutable
+    // investigation never substitutes the currently selected episode context.
+    let mut ep2 = episode("ep-oi7-2", &down, metric_interval);
+    ep2.episode_id = "ep-oi7-2".into();
+    ep2.opening_event_time_ns = 200;
+    ep2.closing_event_time_ns = Some(240);
+    ep2.association_end_event_time_ns = 240;
+    ep2.event_time_progress_ns = 245;
+    ep2.observation_time_range_ns = (190, 240);
+    ep2.receipt_time_range_ns = (201, 242);
+    ep2.core_received_time_range_ns = (202, 243);
+    ep2.durable_admission_time_range_ns = (203, 244);
+    for reference in ep2
+        .opening_evidence
+        .iter_mut()
+        .chain(ep2.supporting_evidence.iter_mut())
+    {
+        reference.event_time_ns = 200;
+    }
+    write_episode_detection(store, &ep2).await;
     bonsai::enrichment::native_routes::persist_observation(store, &native_observation())
         .await
         .unwrap();
-    bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep)
-        .expect("compute exact browser fixture episode revision")
+    (
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep)
+            .expect("compute exact browser fixture episode revision"),
+        bonsai::temporal_topology_reconciliation::episode_evidence_revision(&ep2)
+            .expect("compute exact second browser fixture episode revision"),
+    )
 }
 
 async fn seed_exact_topology_link(store: &GraphStore) {
@@ -111,14 +137,27 @@ async fn seed_exact_topology_link(store: &GraphStore) {
             .expect("create local device");
         conn.query("CREATE (d:Device {address: '192.0.2.12', hostname: 'frr2', vendor: 'frr'})")
             .expect("create remote device");
+        for iface in ["eth1", "eth2"] {
+            conn.query(&format!(
+                "CREATE (i:Interface {{id: '192.0.2.12:{iface}', device_address: '192.0.2.12', name: '{iface}', oper_status: 'up', in_pkts: 0, out_pkts: 0, in_octets: 0, out_octets: 0, in_errors: 0, out_errors: 0, carrier_transitions: 0}})"
+            ))
+            .expect("create remote parallel interface");
+        }
+        // eth1 is created by the interface projection. Add a second local
+        // parallel interface so pair-level deduplication cannot hide the exact
+        // requested adjacency behind an arbitrary parallel edge.
         conn.query(
-            "CREATE (i:Interface {id: '192.0.2.12:eth1', device_address: '192.0.2.12', name: 'eth1', oper_status: 'up', in_pkts: 0, out_pkts: 0, in_octets: 0, out_octets: 0, in_errors: 0, out_errors: 0, carrier_transitions: 0})",
+            "CREATE (i:Interface {id: '192.0.2.11:eth2', device_address: '192.0.2.11', name: 'eth2', oper_status: 'up', in_pkts: 0, out_pkts: 0, in_octets: 0, out_octets: 0, in_errors: 0, out_errors: 0, carrier_transitions: 0, typed_interface_metrics_json: ''})",
         )
-        .expect("create remote interface");
+        .expect("create local parallel interface");
         conn.query(
             "MATCH (a:Interface {id: '192.0.2.11:eth1'}), (b:Interface {id: '192.0.2.12:eth1'}) CREATE (a)-[:CONNECTED_TO]->(b)",
         )
-        .expect("create exact topology edge");
+        .expect("create exact eth1 topology edge");
+        conn.query(
+            "MATCH (a:Interface {id: '192.0.2.11:eth2'}), (b:Interface {id: '192.0.2.12:eth2'}) CREATE (a)-[:CONNECTED_TO]->(b)",
+        )
+        .expect("create parallel eth2 topology edge");
     })
     .await
     .expect("topology seed task");
@@ -129,7 +168,7 @@ async fn browser_harness() -> (
     Arc<GraphStore>,
     Arc<bonsai::registry::ApiRegistry>,
     axum::Router,
-    String,
+    (String, String),
 ) {
     let td = tempfile::tempdir().unwrap();
     // SAFETY: this integration target contains one serial test and applies its isolated
@@ -145,6 +184,15 @@ async fn browser_harness() -> (
             .expect("open graph store"),
     );
     seed_browser_users(store.as_ref());
+    let (_admin_key_id, admin_key) = store
+        .auth_store
+        .create_api_key("oi7-browser-admin", "admin", 0)
+        .expect("create browser admin api key");
+    // SAFETY: this serial browser harness uses a per-test process env only to
+    // pass its own ephemeral credential to the child Playwright process.
+    unsafe {
+        std::env::set_var("OI7_BROWSER_ADMIN_API_KEY", admin_key);
+    }
     let state =
         AppState::new_minimal_with_runtime_dir(Arc::clone(&store), td.path().to_str().unwrap());
     let registry = Arc::clone(&state.registry);
@@ -154,6 +202,19 @@ async fn browser_harness() -> (
     registry
         .add_device_with_audit(foreign_target(), "oi7-browser-test", "test_add")
         .expect("register second inventory target");
+    registry
+        .add_device_with_audit(
+            bonsai::config::TargetConfig {
+                address: "192.0.2.12".into(),
+                enabled: true,
+                vendor: Some("frr".into()),
+                hostname: Some("frr2".into()),
+                ..Default::default()
+            },
+            "oi7-browser-test",
+            "test_add",
+        )
+        .expect("register parallel topology peer");
     let sqlite = registry.sqlite_store().expect("registry sqlite store");
     let episode_revision = seed_base_episode_evidence(&sqlite, store.as_ref()).await;
     seed_exact_topology_link(store.as_ref()).await;
@@ -182,14 +243,24 @@ async fn spawn_server(router: axum::Router) -> (String, tokio::task::JoinHandle<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oi7_workbench_positive_incomplete_authorization_and_viewport_browser_acceptance() {
-    if std::env::var("CI").is_err()
-        && (!playwright_runner_available() || !chromium_browser_available())
+    if (!playwright_runner_available() || !chromium_browser_available())
+        && std::env::var("OI7_BROWSER_ALLOW_UNPROVISIONED_SKIP").is_err()
     {
-        eprintln!("skipping OI-7 browser acceptance: playwright/chromium unavailable");
+        panic!(
+            "OI-7 browser acceptance requires Playwright and Chromium; canonical validation must never report this target as passed without executing the browser. Set OI7_BROWSER_ALLOW_UNPROVISIONED_SKIP=1 only for explicit non-canonical local inspection."
+        );
+    }
+    if (!playwright_runner_available() || !chromium_browser_available())
+        && std::env::var("OI7_BROWSER_ALLOW_UNPROVISIONED_SKIP").is_ok()
+    {
+        eprintln!(
+            "explicitly skipping OI-7 browser acceptance: playwright/chromium unavailable (non-canonical opt-in)"
+        );
         return;
     }
 
-    let (_td, store, _registry, router, episode_revision) = browser_harness().await;
+    let (_td, store, _registry, router, (episode_revision, episode2_revision)) =
+        browser_harness().await;
     let (base, server) = spawn_server(router).await;
 
     // First persist the same episode with the reconciliation prerequisite
@@ -232,10 +303,65 @@ async fn oi7_workbench_positive_incomplete_authorization_and_viewport_browser_ac
         150,
     )
     .await;
+    write_result_detection(
+        store.as_ref(),
+        SCOPE,
+        DEVICE_IDENTITY,
+        "ep-oi7-2",
+        "recon-oi7-positive-2",
+        &episode2_revision,
+        151,
+    )
+    .await;
 
-    let evidence =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/bn030/evidence/oi7-browser");
+    // Pre-create a second positive investigation through the genuine production
+    // API. Browser journeys reopen it after selecting episode 1 to prove exact
+    // immutable investigation-context isolation without requiring a second slow
+    // analysis interaction in the browser.
+    let create_second = reqwest::Client::new()
+        .post(format!(
+            "{base}/api/devices/192.0.2.11/failure-investigations"
+        ))
+        .bearer_auth(&operator_token)
+        .json(&serde_json::json!({
+            "episode_id": "ep-oi7-2",
+            "destination": "10.0.0.9",
+            "network_instance": "default",
+            "address_family": "ipv4-unicast"
+        }))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .expect("second positive create response");
+    assert_eq!(create_second.status(), reqwest::StatusCode::OK);
+    let second: serde_json::Value = create_second.json().await.unwrap();
+    let second_investigation_id = second["investigation"]["investigation_id"]
+        .as_str()
+        .expect("second positive investigation identity")
+        .to_string();
+
+    let evidence = std::env::var_os("OI7_EVIDENCE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            // Canonical runs execute from a committed-source snapshot. Writing
+            // beneath target/ uses the explicitly mounted trusted build lane in
+            // trusted-local validation instead of overwriting committed docs
+            // evidence or disappearing inside the container temporary dir.
+            std::env::var_os("CARGO_TARGET_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
+                .join("oi7-browser-evidence")
+                .join(format!(
+                    "run-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                ))
+        });
     std::fs::create_dir_all(&evidence).unwrap();
+    eprintln!("OI-7 browser evidence directory: {}", evidence.display());
     let output = Command::new("npx")
         .args([
             "playwright",
@@ -253,6 +379,11 @@ async fn oi7_workbench_positive_incomplete_authorization_and_viewport_browser_ac
         .env("OI7_VIEWER_USERNAME", "oi7viewer")
         .env("OI7_VIEWER_PASSWORD", "oi7-viewer-pass")
         .env("OI7_DEVICE_ADDRESS", "192.0.2.11")
+        .env("OI7_SECOND_INVESTIGATION_ID", &second_investigation_id)
+        .env(
+            "OI7_ADMIN_API_KEY",
+            std::env::var("OI7_BROWSER_ADMIN_API_KEY").unwrap_or_default(),
+        )
         .env("OI7_EVIDENCE_DIR", &evidence)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

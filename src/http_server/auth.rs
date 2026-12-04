@@ -1906,6 +1906,8 @@ pub async fn auth_middleware(
             path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation");
         let oi6_investigation_route =
             path.starts_with("/api/devices/") && path.contains("/failure-investigations");
+        let operational_episode_route =
+            path.starts_with("/api/devices/") && path.contains("/operational-episodes");
         let is_scope_aware_route = path.starts_with("/api/routing/")
             || path == "/api/detections"
             || path == "/api/investigations"
@@ -1914,6 +1916,7 @@ pub async fn auth_middleware(
             || igp_evidence_route
             || oi5_reconciliation_route
             || oi6_investigation_route
+            || operational_episode_route
             || path == "/mcp"
             || path.starts_with("/mcp/");
 

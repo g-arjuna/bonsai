@@ -596,3 +596,67 @@ async fn revoked_binding_and_conflicting_operational_scope_do_not_authorize_evid
         "revoked binding must immediately remove query-time authorization: {body}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exact_episode_query_prefilters_before_limit_and_preserves_scan_semantics() {
+    let (_dir, store, registry, router) = http_harness().await;
+    let sqlite = registry.sqlite_store().expect("sqlite store");
+    authorize_scope(&sqlite, SCOPE, "collector-a", DEVICE_IDENTITY);
+
+    write_result_detection(
+        &store,
+        SCOPE,
+        DEVICE_IDENTITY,
+        "ep-old-exact",
+        "recon-old-exact",
+        1000,
+    )
+    .await;
+    for i in 0..8i64 {
+        write_result_detection(
+            &store,
+            SCOPE,
+            DEVICE_IDENTITY,
+            &format!("ep-newer-unrelated-{i}"),
+            &format!("recon-newer-unrelated-{i}"),
+            2000 + i,
+        )
+        .await;
+    }
+
+    let token = bonsai::http_server::mint_jwt("oi5-operator", "operator", &store)
+        .await
+        .unwrap();
+    let (status, body) = get_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/oi5-reconciliation?episode_id=ep-old-exact&limit=1",
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body}");
+    let results = body["results"].as_array().expect("results array");
+    assert_eq!(
+        results.len(),
+        1,
+        "unrelated newer rows must not crowd out exact episode evidence: {body}"
+    );
+    assert_eq!(results[0]["episode_id"], "ep-old-exact");
+    assert_eq!(results[0]["reconciliation_id"], "recon-old-exact");
+    assert_eq!(results[0]["detection_id"], "recon-old-exact");
+    assert_eq!(body["scan_complete"], true);
+    assert!(body["scan_incomplete"] == false);
+
+    let (status, absent) = get_json(
+        &router,
+        &token,
+        "/api/devices/192.0.2.11/oi5-reconciliation?episode_id=ep-not-retained&limit=1",
+    )
+    .await;
+    assert_eq!(status, 200, "absent: {absent}");
+    assert!(absent["results"].as_array().unwrap().is_empty());
+    assert_eq!(absent["scan_complete"], true);
+    assert_eq!(
+        absent["empty_result_semantics"],
+        "no_finalized_retained_reconciliation_exactly_matching_authorized_filters"
+    );
+}

@@ -1,0 +1,166 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test --profile ci --test bn030_oi7_investigation_workbench_browser --offline -- --nocapture
+    Finished `ci` profile [optimized] target(s) in 0.37s
+     Running tests/bn030_oi7_investigation_workbench_browser.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn030_oi7_investigation_workbench_browser-93624c9950343d55)
+
+running 1 test
+OI-7 browser evidence directory: /home/arjuna/Desktop/bonsai-oi7/docs/bn030/evidence/oi7-browser
+
+thread 'oi7_workbench_positive_incomplete_authorization_and_viewport_browser_acceptance' (69923) panicked at tests/bn030_oi7_investigation_workbench_browser.rs:389:5:
+OI-7 browser acceptance failed
+stdout:
+
+Running 9 tests using 1 worker
+
+[1/9] oi7-investigation-workbench.spec.js:86:1 › operator completes positive and incomplete deterministic evidence journeys
+[2/9] oi7-investigation-workbench.spec.js:206:1 › viewer sees retained evidence but cannot create an investigation
+[3/9] oi7-investigation-workbench.spec.js:216:1 › episode reconciliation requests are independently fenced during rapid episode switching
+[4/9] oi7-investigation-workbench.spec.js:241:1 › device switching invalidates delayed creation and leaves the new subject usable
+[5/9] oi7-investigation-workbench.spec.js:278:1 › out-of-order exact investigation identity responses cannot replace the newest lookup
+[6/9] oi7-investigation-workbench.spec.js:322:1 › malformed success, unavailable backend, timeout and capacity UI states fail closed explicitly
+[7/9] oi7-investigation-workbench.spec.js:369:1 › scan metadata and unavailable historical detail are explicit rather than silent empty evidence
+[8/9] (retries) oi7-investigation-workbench.spec.js:369:1 › scan metadata and unavailable historical detail are explicit rather than silent empty evidence (retry #1)
+  1) oi7-investigation-workbench.spec.js:369:1 › scan metadata and unavailable historical detail are explicit rather than silent empty evidence 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByTestId('episode-scan-note')
+    Timeout: 5000ms
+    - Expected substring  - 1
+    + Received string     + 2
+
+    - does not establish absence
+    + Episode scan incomplete.
+    +           no retained episode exactly matching authorized filters
+
+    Call log:
+      - Expect "toContainText" getByTestId('episode-scan-note') with timeout 5000ms
+      - waiting for getByTestId('episode-scan-note')
+        14 × locator resolved to <div class="scan-note svelte-4s0rgq" data-testid="episode-scan-note">Episode scan incomplete.↵          no retained ep…</div>
+           - unexpected value "Episode scan incomplete.
+              no retained episode exactly matching authorized filters"
+
+
+      395 |   await login(page, operatorUser, operatorPass);
+      396 |   await expect(page.getByTestId('episode-scan-note')).toContainText('Episode scan incomplete');
+    > 397 |   await expect(page.getByTestId('episode-scan-note')).toContainText('does not establish absence');
+          |                                                       ^
+      398 |
+      399 |   await page.getByTestId('stable-id-input').fill(secondInvestigationId);
+      400 |   await page.getByTestId('open-stable-id').click();
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/oi7-investigation-workbench.spec.js:397:55
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/oi7-investigation-workbenc-0ac67--than-silent-empty-evidence/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/oi7-investigation-workbenc-0ac67--than-silent-empty-evidence/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByTestId('episode-scan-note')
+    Timeout: 5000ms
+    - Expected substring  - 1
+    + Received string     + 2
+
+    - does not establish absence
+    + Episode scan incomplete.
+    +           no retained episode exactly matching authorized filters
+
+    Call log:
+      - Expect "toContainText" getByTestId('episode-scan-note') with timeout 5000ms
+      - waiting for getByTestId('episode-scan-note')
+        14 × locator resolved to <div class="scan-note svelte-4s0rgq" data-testid="episode-scan-note">Episode scan incomplete.↵          no retained ep…</div>
+           - unexpected value "Episode scan incomplete.
+              no retained episode exactly matching authorized filters"
+
+
+      395 |   await login(page, operatorUser, operatorPass);
+      396 |   await expect(page.getByTestId('episode-scan-note')).toContainText('Episode scan incomplete');
+    > 397 |   await expect(page.getByTestId('episode-scan-note')).toContainText('does not establish absence');
+          |                                                       ^
+      398 |
+      399 |   await page.getByTestId('stable-id-input').fill(secondInvestigationId);
+      400 |   await page.getByTestId('open-stable-id').click();
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/oi7-investigation-workbench.spec.js:397:55
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/oi7-investigation-workbenc-0ac67--than-silent-empty-evidence-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/oi7-investigation-workbenc-0ac67--than-silent-empty-evidence-retry1/error-context.md
+
+
+[9/9] oi7-investigation-workbench.spec.js:409:1 › timestamp presentation preserves nanosecond identity and separates clock domains
+[10/9] oi7-investigation-workbench.spec.js:451:1 › actual revocation invalidates displayed stale investigation detail on refresh
+[11/9] (retries) oi7-investigation-workbench.spec.js:451:1 › actual revocation invalidates displayed stale investigation detail on refresh (retry #1)
+  2) oi7-investigation-workbench.spec.js:451:1 › actual revocation invalidates displayed stale investigation detail on refresh 
+
+    Error: {"error":"list 403"}
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 200
+    Received: undefined
+
+      473 |     return { status: revokeResponse.status, body: await revokeResponse.json().catch(() => ({})) };
+      474 |   }, adminApiKey);
+    > 475 |   expect(revoked.status, JSON.stringify(revoked)).toBe(200);
+          |                                                   ^
+      476 |
+      477 |   await page.getByTestId('refresh-retained').click();
+      478 |   await expect(page.getByTestId('retained-lookup-message')).toContainText('no longer visible under current authorization', { timeout: 10000 });
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/oi7-investigation-workbench.spec.js:475:51
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/oi7-investigation-workbenc-fc25e-stigation-detail-on-refresh/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/oi7-investigation-workbenc-fc25e-stigation-detail-on-refresh/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: {"error":"list 403"}
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 200
+    Received: undefined
+
+      473 |     return { status: revokeResponse.status, body: await revokeResponse.json().catch(() => ({})) };
+      474 |   }, adminApiKey);
+    > 475 |   expect(revoked.status, JSON.stringify(revoked)).toBe(200);
+          |                                                   ^
+      476 |
+      477 |   await page.getByTestId('refresh-retained').click();
+      478 |   await expect(page.getByTestId('retained-lookup-message')).toContainText('no longer visible under current authorization', { timeout: 10000 });
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/oi7-investigation-workbench.spec.js:475:51
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/oi7-investigation-workbenc-fc25e-stigation-detail-on-refresh-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/oi7-investigation-workbenc-fc25e-stigation-detail-on-refresh-retry1/error-context.md
+
+
+  2 failed
+    oi7-investigation-workbench.spec.js:369:1 › scan metadata and unavailable historical detail are explicit rather than silent empty evidence 
+    oi7-investigation-workbench.spec.js:451:1 › actual revocation invalidates displayed stale investigation detail on refresh 
+  7 passed (29.5s)
+
+stderr:
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test oi7_workbench_positive_incomplete_authorization_and_viewport_browser_acceptance ... FAILED
+
+failures:
+
+failures:
+    oi7_workbench_positive_incomplete_authorization_and_viewport_browser_acceptance
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.02s
+
+error: test failed, to rerun pass `--test bn030_oi7_investigation_workbench_browser`

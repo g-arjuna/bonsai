@@ -26,20 +26,10 @@ pub struct EpisodeQueryParams {
     pub limit: Option<u32>,
 }
 
-fn episode_id_needle(episode_id: &str) -> Result<String, ApiError> {
-    let encoded = serde_json::to_string(episode_id).map_err(|_| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_episode_query",
-            "episode identity cannot be encoded as a JSON string",
-        )
-    })?;
-    Ok(format!("\"episode_id\":{encoded}"))
-}
-
 /// List retained operational episodes for one canonical device. Rows are
-/// pre-filtered in storage by canonical device identity and, for exact lookup,
-/// the serialized episode key. Every candidate is then decoded, exact-match
+/// pre-filtered in storage by canonical device identity. Exact episode ids are
+/// stable DetectionEvent identities and use exact identity lookup rather than
+/// serialized-content matching. Every candidate is decoded, exact-match
 /// validated and reauthorized against current operational authority before it
 /// is disclosed. Malformed or foreign rows remain fail-closed and are counted
 /// only as sanitized exclusions.
@@ -58,21 +48,19 @@ pub async fn query(
         ));
     }
     let canonical = crate::enrichment::native_routing::canonical_device_id(&target);
+    let management_address = crate::registry::strip_port(target.primary_ip()).to_string();
     let limit = params.limit.unwrap_or(50).clamp(1, 100);
     let exact_identity_query = params.episode_id.is_some();
-    let scan_limit = if exact_identity_query {
-        4
-    } else {
-        MAX_EPISODE_ROWS_SCANNED + 1
-    };
+    let scan_limit = MAX_EPISODE_ROWS_SCANNED + 1;
     let mut rows = if let Some(episode_id) = params.episode_id.as_deref() {
         state
             .store
-            .read_detection_rule_for_device_identity_containing(
-                "interface_operational_episode".into(),
-                canonical.clone(),
-                episode_id_needle(episode_id)?,
-                scan_limit,
+            .read_detections_filtered(
+                4,
+                Some(episode_id.to_string()),
+                None,
+                None,
+                Some("interface_operational_episode".into()),
             )
             .await
     } else {
@@ -97,11 +85,22 @@ pub async fn query(
         rows.truncate(MAX_EPISODE_ROWS_SCANNED as usize);
     }
 
+    let (topology_linkages, topology_scan_truncated) = state
+        .store
+        .interface_adjacency_linkages_for_device(management_address.clone(), canonical.clone())
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "topology_exact_edge_query_failed",
+                "failed to evaluate retained topology linkage for episode interfaces",
+            )
+        })?;
+
     let mut episodes = Vec::new();
     let mut malformed_rows_excluded = 0usize;
     let mut unauthorized_or_foreign_rows_excluded = 0usize;
-    let mut response_bytes = 256usize;
-    let mut response_truncated = scan_exhausted;
+    let mut result_limit_reached = false;
     for row in rows {
         let Ok(episode) = serde_json::from_str::<crate::event_time_correlation::OperationalEpisode>(
             &row.features_json,
@@ -115,8 +114,9 @@ pub async fn query(
             malformed_rows_excluded += 1;
             continue;
         };
-        if subject.device_identity != canonical
-            || episode.device_address != crate::registry::strip_port(target.primary_ip())
+        if row.id != episode.episode_id
+            || subject.device_identity != canonical
+            || episode.device_address != management_address
         {
             unauthorized_or_foreign_rows_excluded += 1;
             continue;
@@ -140,6 +140,10 @@ pub async fn query(
             unauthorized_or_foreign_rows_excluded += 1;
             continue;
         }
+        if episodes.len() >= limit as usize {
+            result_limit_reached = true;
+            continue;
+        }
         let revision = crate::temporal_topology_reconciliation::episode_evidence_revision(&episode);
         let mut value = serde_json::to_value(&episode).map_err(|_| {
             api_error(
@@ -148,6 +152,7 @@ pub async fn query(
                 "failed to encode retained operational episode evidence",
             )
         })?;
+        super::make_json_timestamps_lossless(&mut value);
         match revision {
             Ok(revision) => {
                 value["episode_evidence_revision"] = json!(revision);
@@ -158,51 +163,44 @@ pub async fn query(
                 value["episode_evidence_revision_status"] = json!(err.reason_code);
             }
         }
-        let exact_edge_count = state
-            .store
-            .exact_interface_adjacency_edge_count(
-                episode.device_address.clone(),
-                episode.interface_name.clone(),
-            )
-            .await
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "topology_exact_edge_query_failed",
-                    "failed to evaluate exact retained topology linkage for the episode interface",
-                )
-            })?;
-        value["exact_topology_link_available"] = json!(exact_edge_count > 0);
-        value["exact_topology_edge_count"] = json!(exact_edge_count);
+        let linkage = topology_linkages
+            .get(&(episode.interface_name.clone(), subject.scope.clone()))
+            .or_else(|| topology_linkages.get(&(episode.interface_name.clone(), String::new())))
+            .cloned()
+            .unwrap_or_else(|| crate::graph::InterfaceAdjacencyLinkage {
+                scan_truncated: topology_scan_truncated,
+                ..Default::default()
+            });
+        let exact_qualified = linkage.canonical_edge_count > 0 && !linkage.scan_truncated;
+        value["exact_topology_link_available"] = json!(exact_qualified);
+        value["exact_topology_edge_count"] = json!(if exact_qualified {
+            linkage.canonical_edge_count
+        } else {
+            0
+        });
+        value["topology_linkage_qualification"] = json!(linkage.qualification());
         value["topology_evidence_boundary"] = json!(
-            "exact device/interface adjacency presence in retained topology only; no forwarding path, installed forwarding or reachability is inferred"
+            "qualified exact device/interface adjacency presence in retained topology only; no forwarding path, installed forwarding or reachability is inferred"
         );
         value["retained_detection_id"] = json!(row.id);
         value["retained_at_ns"] = json!(row.fired_at_ns.to_string());
-        let value_bytes = serde_json::to_vec(&value)
-            .map(|bytes| bytes.len())
-            .unwrap_or(MAX_EPISODE_RESPONSE_BYTES);
-        if response_bytes.saturating_add(value_bytes) > MAX_EPISODE_RESPONSE_BYTES {
-            response_truncated = true;
-            break;
-        }
-        response_bytes = response_bytes.saturating_add(value_bytes);
         episodes.push(value);
-        if episodes.len() >= limit as usize {
-            break;
-        }
     }
 
-    let scan_complete = !scan_exhausted;
-    Ok(Json(json!({
+    let scan_complete = exact_identity_query || !scan_exhausted;
+    let mut body = json!({
         "device": canonical,
         "schema_version": "operational-interface-episodes-v1",
         "evidence_boundary": "retained operational episode evidence is temporal operational evidence, not causal root cause, installed forwarding or measured reachability proof",
         "episodes": episodes,
         "scan_complete": scan_complete,
         "scan_limit": MAX_EPISODE_ROWS_SCANNED,
-        "response_truncated": response_truncated,
+        "exact_identity_lookup": exact_identity_query,
+        "result_limit": limit,
+        "result_limit_reached": result_limit_reached,
+        "response_truncated": false,
         "response_byte_ceiling": MAX_EPISODE_RESPONSE_BYTES,
+        "topology_scan_truncated": topology_scan_truncated,
         "malformed_rows_excluded": malformed_rows_excluded,
         "unauthorized_or_foreign_rows_excluded": unauthorized_or_foreign_rows_excluded,
         "empty_result_semantics": if scan_complete {
@@ -210,5 +208,22 @@ pub async fn query(
         } else {
             "bounded_scan_incomplete_empty_response_does_not_establish_absence"
         }
-    })))
+    });
+    while serde_json::to_vec(&body)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX)
+        > MAX_EPISODE_RESPONSE_BYTES
+    {
+        let Some(items) = body
+            .get_mut("episodes")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            break;
+        };
+        if items.pop().is_none() {
+            break;
+        }
+        body["response_truncated"] = json!(true);
+    }
+    Ok(Json(body))
 }

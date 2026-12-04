@@ -2410,6 +2410,38 @@ pub(super) fn now_ns() -> i64 {
         .unwrap_or_default()
 }
 
+pub(crate) fn make_json_timestamps_lossless(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key.ends_with("_ns") {
+                    match child {
+                        serde_json::Value::Number(number) => {
+                            *child = serde_json::Value::String(number.to_string());
+                        }
+                        serde_json::Value::Array(items) => {
+                            for item in items.iter_mut() {
+                                if let serde_json::Value::Number(number) = item {
+                                    *item = serde_json::Value::String(number.to_string());
+                                }
+                            }
+                        }
+                        _ => make_json_timestamps_lossless(child),
+                    }
+                } else {
+                    make_json_timestamps_lossless(child);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                make_json_timestamps_lossless(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 pub(super) fn compute_health(bgp: &[BgpJson]) -> String {

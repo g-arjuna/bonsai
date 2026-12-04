@@ -1,6 +1,13 @@
 
-Running 2 tests using 1 worker
+Running 9 tests using 1 worker
 
-[1/2] oi7-investigation-workbench.spec.js:33:1 › operator completes positive and incomplete deterministic evidence journeys
-[2/2] oi7-investigation-workbench.spec.js:122:1 › viewer sees retained evidence but cannot create an investigation
-  2 passed (5.2s)
+[1/9] oi7-investigation-workbench.spec.js:86:1 › operator completes positive and incomplete deterministic evidence journeys
+[2/9] oi7-investigation-workbench.spec.js:207:1 › viewer sees retained evidence but cannot create an investigation
+[3/9] oi7-investigation-workbench.spec.js:226:1 › episode reconciliation requests are independently fenced during rapid episode switching
+[4/9] oi7-investigation-workbench.spec.js:251:1 › device switching invalidates delayed creation and leaves the new subject usable
+[5/9] oi7-investigation-workbench.spec.js:288:1 › out-of-order exact investigation identity responses cannot replace the newest lookup
+[6/9] oi7-investigation-workbench.spec.js:332:1 › malformed success, unavailable backend, timeout and capacity UI states fail closed explicitly
+[7/9] oi7-investigation-workbench.spec.js:379:1 › scan metadata and unavailable historical detail are explicit rather than silent empty evidence
+[8/9] oi7-investigation-workbench.spec.js:420:1 › timestamp presentation preserves nanosecond identity and separates clock domains
+[9/9] oi7-investigation-workbench.spec.js:462:1 › actual revocation invalidates displayed stale investigation detail on refresh
+  9 passed (14.7s)

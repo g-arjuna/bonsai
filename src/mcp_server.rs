@@ -1254,11 +1254,13 @@ async fn dispatch_authorized_tool(
                 })?;
             let mut results = Vec::new();
             for row in rows {
-                let Some((result, subject)) =
+                let Some((mut result, subject)) =
                     crate::deterministic_failure_investigation::decode_investigation_row_for_device(
                         &row.features_json,
                         &canonical,
                         args["episode_id"].as_str(),
+                        &row.id,
+                        investigation_id,
                     )
                 else {
                     continue;
@@ -1280,6 +1282,7 @@ async fn dispatch_authorized_tool(
                 if !authorized {
                     continue;
                 }
+                crate::http_server::make_json_timestamps_lossless(&mut result);
                 results.push(json!({
                     "detection_id": row.id,
                     "published_at_ns": row.fired_at_ns.to_string(),

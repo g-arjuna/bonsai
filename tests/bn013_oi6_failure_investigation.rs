@@ -1786,8 +1786,9 @@ async fn restricted_key_matrix_fail_closed_for_unrelatable_tenant_and_vrf_scopes
     let _oi6_serial = serialize_oi6_test().await;
     let (_dir, store, registry, router) = http_harness().await;
     let episode_id = "episode-oi6-restricted-matrix";
-    seed_complete_evidence(&store, &registry, episode_id).await;
+    let binding_id = seed_complete_evidence(&store, &registry, episode_id).await;
     let uri = "/api/devices/192.0.2.11/failure-investigations";
+    let episodes_uri = "/api/devices/192.0.2.11/operational-episodes?limit=10";
     let body =
         serde_json::json!({"episode_id": episode_id, "destination": "10.0.0.9", "vrf": "default"});
 
@@ -1838,8 +1839,93 @@ async fn restricted_key_matrix_fail_closed_for_unrelatable_tenant_and_vrf_scopes
         let (status, response) = post_json(&router, &write_keys[case], uri, body.clone()).await;
         assert_eq!(status, expected_post, "POST {case}: {response}");
         let (status, response) = get_json(&router, &read_keys[case], uri).await;
-        assert_eq!(status, expected_get, "GET {case}: {response}");
+        assert_eq!(
+            status, expected_get,
+            "GET investigations {case}: {response}"
+        );
+        let (status, response) = get_json(&router, &read_keys[case], episodes_uri).await;
+        assert_eq!(
+            status, expected_get,
+            "GET operational episodes {case}: {response}"
+        );
+        if status == 200 {
+            assert_eq!(response["episodes"].as_array().unwrap().len(), 1);
+            assert_eq!(response["episodes"][0]["episode_id"], episode_id);
+        }
     }
+
+    // Viewer sessions have read-only API authority, but not investigation-creation authority.
+    store
+        .auth_store
+        .upsert_user(&bonsai::auth_store::AuthUser {
+            username: "oi6-restricted-viewer".into(),
+            password_hash: "test-verifier".into(),
+            role: "viewer".into(),
+            enabled: true,
+            last_login_ns: 0,
+            created_at_ns: 0,
+            updated_at_ns: 0,
+        })
+        .expect("seed restricted-matrix viewer");
+    let viewer = bonsai::http_server::mint_jwt("oi6-restricted-viewer", "viewer", &store)
+        .await
+        .unwrap();
+    let (status, response) = get_json(&router, &viewer, episodes_uri).await;
+    assert_eq!(status, 200, "viewer episodes read: {response}");
+    assert_eq!(response["episodes"].as_array().unwrap().len(), 1);
+    let (status, denied) = post_json(&router, &viewer, uri, body.clone()).await;
+    assert_eq!(status, 403, "viewer create must remain denied: {denied}");
+
+    // A row stored under the correct canonical device key but carrying a
+    // conflicting canonical subject in its immutable payload is malformed and
+    // excluded rather than reinterpreted as authorized evidence.
+    let correct_subject =
+        bonsai::telemetry::CanonicalOperationalSubject::new(SCOPE, DEVICE_IDENTITY)
+            .unwrap()
+            .encode();
+    let conflicting_subject =
+        bonsai::telemetry::CanonicalOperationalSubject::new(SCOPE, FOREIGN_IDENTITY)
+            .unwrap()
+            .encode();
+    let mut conflicting_episode = episode(
+        "episode-conflicting-canonical-subject",
+        "conflicting-opening-evidence",
+        "typed-interval-conflicting",
+    );
+    conflicting_episode.canonical_subject = conflicting_subject;
+    let conflicting_features = serde_json::to_string(&conflicting_episode).unwrap();
+    store
+        .write_detection_with_identity(
+            correct_subject,
+            "interface_operational_episode".into(),
+            "info".into(),
+            conflicting_features,
+            "[]".into(),
+            0,
+            100,
+            String::new(),
+            Vec::new(),
+            Some("episode-conflicting-canonical-subject".into()),
+        )
+        .await
+        .expect("write conflicting-subject fixture");
+    let (status, exact_conflicting) = get_json(
+        &router,
+        &viewer,
+        "/api/devices/192.0.2.11/operational-episodes?episode_id=episode-conflicting-canonical-subject&limit=1",
+    )
+    .await;
+    assert_eq!(status, 200, "conflicting={exact_conflicting}");
+    assert!(
+        exact_conflicting["episodes"].as_array().unwrap().is_empty(),
+        "conflicting canonical subject must fail closed: {exact_conflicting}"
+    );
+    assert!(
+        exact_conflicting["unauthorized_or_foreign_rows_excluded"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
 
     // A scoped speaker key must not become broad device authority: the same
     // correct-speaker key is denied at the foreign device endpoint.
@@ -1921,6 +2007,22 @@ async fn restricted_key_matrix_fail_closed_for_unrelatable_tenant_and_vrf_scopes
         .await;
         assert_eq!(result.is_ok(), expect_success, "MCP {case}: {result:?}");
     }
+
+    registry
+        .sqlite_store()
+        .unwrap()
+        .revoke_exporter_binding(&binding_id, "oi6-test")
+        .expect("revoke operational binding");
+    let (status, revoked) = get_json(&router, &viewer, episodes_uri).await;
+    assert_eq!(status, 200, "revoked={revoked}");
+    assert!(
+        revoked["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["episode_id"] != episode_id),
+        "revoked operational authority must hide exact episode evidence: {revoked}"
+    );
 }
 
 #[tokio::test]

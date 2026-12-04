@@ -17,6 +17,7 @@ acceptance, trained model evaluation and an operational shadow pilot remain.
 - Evidence levels are distinct: unit, in-process integration, live lab, browser end-to-end, and operational pilot. Model forward passes and simulated traces do not prove trained-model performance or live provider results.
 - Record completion here and update the state snapshot; do not create another sprint backlog. Historical IDs remain searchable in the crosswalk below.
 - Operational device writes remain disabled by the development contract. Any later execution feature needs a separate authorized implementation scope and all execution gates below.
+- Owner development-priority decision (2026-12-04): useful product-capability development takes precedence over persistent deployment. The Bonsai Observatory, permanent Ubuntu-hosted deployment, external network exposure, geographically distributed collector experiments and prolonged persistent operational pilots are deferred until the substantial functional backlog is complete. Focused correctness/security tests, canonical validation and narrowly necessary laboratory checks continue during development; this decision does not defer testing and must not become a persistent-deployment milestone or operational-maintenance diversion.
 
 ## First actions and release blockers
 

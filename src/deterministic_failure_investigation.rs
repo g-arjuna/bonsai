@@ -157,9 +157,16 @@ pub fn decode_investigation_row_for_device(
     features_json: &str,
     canonical_device: &str,
     episode_id: Option<&str>,
+    detection_id: &str,
+    investigation_id: Option<&str>,
 ) -> Option<(JsonValue, CanonicalOperationalSubject)> {
     let result = serde_json::from_str::<JsonValue>(features_json).ok()?;
-    if result.get("device_identity").and_then(|v| v.as_str()) != Some(canonical_device) {
+    if result.get("schema_version").and_then(|v| v.as_str()) != Some(OI6_INVESTIGATION_SCHEMA)
+        || result.get("device_identity").and_then(|v| v.as_str()) != Some(canonical_device)
+        || result.get("investigation_id").and_then(|v| v.as_str()) != Some(detection_id)
+        || investigation_id
+            .is_some_and(|id| Some(id) != result.get("investigation_id").and_then(|v| v.as_str()))
+    {
         return None;
     }
     if episode_id.is_some_and(|id| Some(id) != result.get("episode_id").and_then(|v| v.as_str())) {

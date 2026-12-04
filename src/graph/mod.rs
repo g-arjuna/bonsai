@@ -6,7 +6,7 @@ pub mod queries;
 #[cfg(test)]
 pub mod test_fixtures;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -70,6 +70,30 @@ pub struct DetectionRow {
     pub remediation_id: String,
     pub remediation_action: String,
     pub remediation_status: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InterfaceAdjacencyLinkage {
+    pub canonical_edge_count: u64,
+    pub unqualified_edge_count: u64,
+    pub conflicting_identity_present: bool,
+    pub scan_truncated: bool,
+}
+
+impl InterfaceAdjacencyLinkage {
+    pub fn qualification(&self) -> &'static str {
+        if self.scan_truncated {
+            "unavailable_bounded_topology_scan_incomplete"
+        } else if self.canonical_edge_count > 0 {
+            "canonical_device_and_operational_scope_match"
+        } else if self.conflicting_identity_present {
+            "unavailable_identity_conflict_not_authorized_context"
+        } else if self.unqualified_edge_count > 0 {
+            "unqualified_topology_identity_metadata"
+        } else {
+            "no_retained_qualified_adjacency"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3984,7 +4008,7 @@ impl GraphStore {
                  RETURN e.id, e.device_address, e.rule_id, e.severity, \
                         e.features_json, e.source_types, e.latency_ns, e.fired_at, \
                         r.id, r.action, r.status \
-                 ORDER BY e.fired_at DESC LIMIT {limit}"
+                 ORDER BY e.fired_at DESC, e.id ASC LIMIT {limit}"
             );
             let mut stmt = conn.prepare(&cypher).context("read_detections prepare")?;
             let rows = conn.execute(&mut stmt, vec![
@@ -4045,7 +4069,7 @@ impl GraphStore {
                  WHERE e.rule_id = $rule AND e.device_address ENDS WITH $device_suffix \
                  RETURN e.id, e.device_address, e.rule_id, e.severity, \
                         e.features_json, e.source_types, e.latency_ns, e.fired_at \
-                 ORDER BY e.fired_at DESC LIMIT {limit}"
+                 ORDER BY e.fired_at DESC, e.id ASC LIMIT {limit}"
             );
             let mut stmt = conn
                 .prepare(&cypher)
@@ -4150,39 +4174,66 @@ impl GraphStore {
         .context("spawn_blocking panicked")?
     }
 
-    /// Count exact retained adjacency edges incident to one device/interface
-    /// identity. This is only topology-edge presence; it is not forwarding,
-    /// reachability, or proof that the edge was observed by a particular
-    /// protocol. Callers must preserve that narrower evidence boundary.
-    pub async fn exact_interface_adjacency_edge_count(
+    /// Return bounded adjacency-linkage evidence for interfaces on one
+    /// management device, grouped by interface name. Edges count as exact only
+    /// when the retained interface projection positively carries the same
+    /// canonical device identity and operational scope as the operational
+    /// subject. Blank legacy metadata is explicitly unqualified; conflicting
+    /// identity is never counted as usable context.
+    pub async fn interface_adjacency_linkages_for_device(
         &self,
         device_address: String,
-        interface_name: String,
-    ) -> Result<u64> {
+        canonical_device_identity: String,
+    ) -> Result<(HashMap<(String, String), InterfaceAdjacencyLinkage>, bool)> {
         let db = Arc::clone(&self.db);
         tokio::task::spawn_blocking(move || {
-            let conn = Connection::new(&db).context("exact interface adjacency connection")?;
+            let conn = Connection::new(&db).context("interface adjacency linkage connection")?;
             conn.set_query_timeout(5000);
             let mut stmt = conn
                 .prepare(
-                    "MATCH (a:Interface)-[r:CONNECTED_TO]-(b:Interface)                      WHERE a.device_address = $device_address AND a.name = $interface_name                      RETURN count(r)",
+                    "MATCH (a:Interface)-[r:CONNECTED_TO]-(b:Interface) \
+                     WHERE a.device_address = $device_address \
+                     RETURN a.name, a.device_identity, a.observation_scope \
+                     LIMIT 1025",
                 )
-                .context("exact interface adjacency prepare")?;
+                .context("interface adjacency linkage prepare")?;
             let rows = conn
                 .execute(
                     &mut stmt,
-                    vec![
-                        ("device_address", Value::String(device_address)),
-                        ("interface_name", Value::String(interface_name)),
-                    ],
+                    vec![("device_address", Value::String(device_address))],
                 )
-                .context("exact interface adjacency query")?;
-            let count = rows
-                .into_iter()
-                .next()
-                .map(|row| read_i64(&row[0]).max(0) as u64)
-                .unwrap_or(0);
-            Ok::<_, anyhow::Error>(count)
+                .context("interface adjacency linkage query")?;
+            let mut out: HashMap<(String, String), InterfaceAdjacencyLinkage> = HashMap::new();
+            let mut row_count = 0usize;
+            for row in rows {
+                row_count += 1;
+                if row_count > 1024 {
+                    break;
+                }
+                let name = read_str(&row[0]);
+                let identity = read_str(&row[1]);
+                let scope = read_str(&row[2]);
+                let key = if identity.is_empty() || scope.is_empty() {
+                    (name, String::new())
+                } else {
+                    (name, scope.clone())
+                };
+                let entry = out.entry(key).or_default();
+                if identity == canonical_device_identity && !scope.is_empty() {
+                    entry.canonical_edge_count += 1;
+                } else if identity.is_empty() || scope.is_empty() {
+                    entry.unqualified_edge_count += 1;
+                } else {
+                    entry.conflicting_identity_present = true;
+                }
+            }
+            let scan_truncated = row_count > 1024;
+            if scan_truncated {
+                for entry in out.values_mut() {
+                    entry.scan_truncated = true;
+                }
+            }
+            Ok::<_, anyhow::Error>((out, scan_truncated))
         })
         .await
         .context("spawn_blocking panicked")?
