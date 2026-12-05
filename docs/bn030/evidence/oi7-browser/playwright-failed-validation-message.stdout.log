@@ -1,0 +1,72 @@
+
+Running 2 tests using 1 worker
+
+[1/2] oi7-investigation-workbench.spec.js:33:1 › operator completes positive and incomplete deterministic evidence journeys
+[2/2] (retries) oi7-investigation-workbench.spec.js:33:1 › operator completes positive and incomplete deterministic evidence journeys (retry #1)
+  1) oi7-investigation-workbench.spec.js:33:1 › operator completes positive and incomplete deterministic evidence journeys 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByTestId('create-error')
+    Expected substring: "invalid destination address"
+    Received string:    "invalid_investigation_request "
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByTestId('create-error') with timeout 5000ms
+      - waiting for getByTestId('create-error')
+        14 × locator resolved to <div role="alert" data-testid="create-error" class="notice error svelte-4s0rgq">…</div>
+           - unexpected value "invalid_investigation_request "
+
+
+       99 |   await page.getByTestId('destination-input').fill('not-an-ip-address');
+      100 |   await page.getByTestId('create-investigation').click();
+    > 101 |   await expect(page.getByTestId('create-error')).toContainText('invalid destination address');
+          |                                                  ^
+      102 |
+      103 |   // Narrower viewport: evidence remains usable and does not depend solely on a
+      104 |   // wide multi-pane desktop layout.
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/oi7-investigation-workbench.spec.js:101:50
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/oi7-investigation-workbenc-34aaa-rministic-evidence-journeys/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/oi7-investigation-workbenc-34aaa-rministic-evidence-journeys/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByTestId('create-error')
+    Expected substring: "invalid destination address"
+    Received string:    "invalid_investigation_request "
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByTestId('create-error') with timeout 5000ms
+      - waiting for getByTestId('create-error')
+        13 × locator resolved to <div role="alert" data-testid="create-error" class="notice error svelte-4s0rgq">…</div>
+           - unexpected value "invalid_investigation_request "
+
+
+       99 |   await page.getByTestId('destination-input').fill('not-an-ip-address');
+      100 |   await page.getByTestId('create-investigation').click();
+    > 101 |   await expect(page.getByTestId('create-error')).toContainText('invalid destination address');
+          |                                                  ^
+      102 |
+      103 |   // Narrower viewport: evidence remains usable and does not depend solely on a
+      104 |   // wide multi-pane desktop layout.
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/oi7-investigation-workbench.spec.js:101:50
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/oi7-investigation-workbenc-34aaa-rministic-evidence-journeys-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/oi7-investigation-workbenc-34aaa-rministic-evidence-journeys-retry1/error-context.md
+
+
+[3/2] oi7-investigation-workbench.spec.js:122:1 › viewer sees retained evidence but cannot create an investigation
+  1 failed
+    oi7-investigation-workbench.spec.js:33:1 › operator completes positive and incomplete deterministic evidence journeys 
+  1 passed (19.6s)

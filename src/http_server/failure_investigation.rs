@@ -52,7 +52,10 @@ fn operator_allowed(extensions: &Extensions) -> bool {
 /// are speaker-only. The original grant is inspected as well as the effective
 /// grant because audit-only mode deliberately strips unsupported tenant/VRF
 /// axes rather than making them authoritative.
-fn oi6_routing_scope_allows(extensions: &Extensions, target: &crate::config::TargetConfig) -> bool {
+pub(crate) fn oi6_routing_scope_allows(
+    extensions: &Extensions,
+    target: &crate::config::TargetConfig,
+) -> bool {
     if !native_cli_scope_allows(extensions, target) {
         return false;
     }
@@ -367,13 +370,15 @@ pub async fn query(
         rows.truncate(scan_limit as usize - 1);
     }
     let mut results = Vec::new();
-    let response_truncated = scan_exhausted;
+    let response_truncated = false;
     for row in rows {
-        let Some((result, subject)) =
+        let Some((mut result, subject)) =
             crate::deterministic_failure_investigation::decode_investigation_row_for_device(
                 &row.features_json,
                 &canonical,
                 params.episode_id.as_deref(),
+                &row.id,
+                params.investigation_id.as_deref(),
             )
         else {
             continue;
@@ -385,6 +390,7 @@ pub async fn query(
         {
             continue;
         }
+        super::make_json_timestamps_lossless(&mut result);
         results.push(json!({
             "investigation": result,
             "detection_id": row.id,
@@ -403,7 +409,9 @@ pub async fn query(
         "response_truncated": response_truncated,
         "response_byte_ceiling": MAX_OI6_RESPONSE_BYTES,
         "scan_complete": scan_complete,
+        "scan_incomplete": !scan_complete,
         "scan_limit": crate::deterministic_failure_investigation::MAX_PERSISTED_INVESTIGATIONS_PER_DEVICE,
+        "exact_identity_lookup": exact_identity_query,
         "empty_result_semantics": if scan_complete {
             "no_retained_investigation_exactly_matching_authorized_filters"
         } else {

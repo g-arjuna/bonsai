@@ -6,7 +6,7 @@
   const dispatch = createEventDispatcher();
 
   // activeSite is driven by the parent (SiteRail) — Topology no longer owns site state.
-  let { activeSite = '', onIncidentMapChange, onTopoLoad } = $props();
+  let { activeSite = '', onIncidentMapChange, onTopoLoad, highlightDevice = null, highlightInterface = null } = $props();
 
   let loading = $state(true);
   let error   = $state(null);
@@ -209,6 +209,12 @@
 
   function clearTrace() { traceSrc = null; traceDst = null; tracePath = null; }
 
+  function isExactContextLink(l) {
+    if (!highlightDevice || !highlightInterface) return false;
+    return (l.src_device === highlightDevice && l.src_iface === highlightInterface)
+        || (l.dst_device === highlightDevice && l.dst_iface === highlightInterface);
+  }
+
   // ── D3 drawing ────────────────────────────────────────────────────────────
   function draw(devices, links, hostEndpoints = []) {
     if (!svgEl || !devices.length) return;
@@ -251,14 +257,25 @@
       .map(h => ({ source: h.id, target: h.connected_to_device, _isHostLink: true }));
 
     const seen = new Set();
+    const pairCounts = new Map();
     const simLinks = [];
     for (const l of links) {
       if (!nodeMap.has(l.src_device) || !nodeMap.has(l.dst_device)) continue;
-      const key = [l.src_device, l.dst_device].sort().join('|');
+      const endpointKey = [
+        `${l.src_device}|${l.src_iface ?? ''}`,
+        `${l.dst_device}|${l.dst_iface ?? ''}`,
+      ].sort().join('<=>');
+      const key = l.isBgp
+        ? `${[l.src_device, l.dst_device].sort().join('|')}|bgp|${l.src_device}|${l.peer ?? l.peer_device ?? ''}`
+        : endpointKey;
       if (seen.has(key) && !l.isBgp) continue;
       seen.add(key);
-      simLinks.push({ source: l.src_device, target: l.dst_device, ...l });
+      const pairKey = [l.src_device, l.dst_device].sort().join('|');
+      const parallelIndex = pairCounts.get(pairKey) ?? 0;
+      pairCounts.set(pairKey, parallelIndex + 1);
+      simLinks.push({ source: l.src_device, target: l.dst_device, ...l, _parallelIndex: parallelIndex, _pairKey: pairKey });
     }
+    for (const l of simLinks) l._parallelCount = pairCounts.get(l._pairKey) ?? 1;
     const allSimLinks = [...simLinks, ...hostSimLinks];
 
     // ── Environment-agnostic tier assignment ─────────────────────────────────
@@ -341,6 +358,7 @@
     const link = g.append('g').selectAll('line').data(simLinks).join('line')
       .attr('stroke', l => {
         const key = [l.source.id ?? l.source, l.target.id ?? l.target].sort().join('|');
+        if (isExactContextLink(l)) return C.accentPrimary;
         if (tracePath && pathLinkSet.has(key)) return C.accentPrimary;
         if (l.is_mgmt) return C.textTertiary;
         if (l.isBgp)   return l.state === 'established' ? C.stateHealthy : C.stateFailed;
@@ -350,10 +368,18 @@
       })
       .attr('stroke-width', l => {
         const key = [l.source.id ?? l.source, l.target.id ?? l.target].sort().join('|');
+        if (isExactContextLink(l)) return 3;
         return tracePath && pathLinkSet.has(key) ? 2.5 : 1.5;
       })
       .attr('stroke-dasharray', l => l.is_mgmt ? '4,4' : l.isBgp ? '5,3' : l.isBfd ? '6,2' : l.isIsis ? '3,3' : null)
-      .attr('opacity', l => l.is_mgmt ? 0.35 : 0.72);
+      .attr('opacity', l => l.is_mgmt ? 0.35 : 0.72)
+      .attr('class', l => `topo-link${isExactContextLink(l) ? ' exact-context-link' : ''}`)
+      .attr('data-src-device', l => l.src_device)
+      .attr('data-src-iface', l => l.src_iface ?? '')
+      .attr('data-dst-device', l => l.dst_device)
+      .attr('data-dst-iface', l => l.dst_iface ?? '')
+      .attr('data-exact-context', l => isExactContextLink(l) ? 'true' : null)
+      .attr('data-link-kind', l => l.isBgp ? 'bgp' : l.isBfd ? 'bfd' : l.isIsis ? 'isis' : l.is_mgmt ? 'mgmt' : 'fabric');
 
     link.append('title').text(l =>
       l.is_mgmt  ? `MGMT  ${l.src_iface} ↔ ${l.dst_iface}  (out-of-band)`
@@ -393,7 +419,7 @@
       const el   = d3.select(this);
       const role = (d.role || '').toLowerCase().replace(/[-_\s]/g, '');
 
-      const isSelected = selectedDevice === d.address;
+      const isSelected = selectedDevice === d.address || highlightDevice === d.address;
       const isOnPath   = !!(tracePath && pathHopSet.has(d.address));
       const isTraceSrc = traceSrc === d.address;
       const isTraceDst = traceDst === d.address;
@@ -473,10 +499,20 @@
     });
     node.on('click', (ev, d) => handleNodeClick(ev, d.address));
 
+    function parallelOffset(d) {
+      if ((d._parallelCount ?? 1) <= 1) return { x1: d.source.x, y1: d.source.y, x2: d.target.x, y2: d.target.y };
+      const dx = d.target.x - d.source.x;
+      const dy = d.target.y - d.source.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const offset = ((d._parallelIndex ?? 0) - ((d._parallelCount ?? 1) - 1) / 2) * 9;
+      const nx = (-dy / len) * offset;
+      const ny = (dx / len) * offset;
+      return { x1: d.source.x + nx, y1: d.source.y + ny, x2: d.target.x + nx, y2: d.target.y + ny };
+    }
     sim.on('tick', () => {
       link
-        .attr('x1', d => d.source.x).attr('y1', d => d.source.y)
-        .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+        .attr('x1', d => parallelOffset(d).x1).attr('y1', d => parallelOffset(d).y1)
+        .attr('x2', d => parallelOffset(d).x2).attr('y2', d => parallelOffset(d).y2);
       hostLinkSel
         .attr('x1', l => (allNodeMap.get(typeof l.source==='object'?l.source.id:l.source)??{}).x??0)
         .attr('y1', l => (allNodeMap.get(typeof l.source==='object'?l.source.id:l.source)??{}).y??0)

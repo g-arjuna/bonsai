@@ -6,6 +6,8 @@
   import SiteRail      from '$lib/SiteRail.svelte';
   import LiveStatusBar from '$lib/LiveStatusBar.svelte';
 
+  let { initialSelectedDevice = null, initialHighlightInterface = null } = $props();
+
   let selectedDevice  = $state(null);
   let activeSite      = $state('');
   let sseConnected    = $state(false);
@@ -55,6 +57,8 @@
         activeSite={activeSite}
         onIncidentMapChange={onIncidentMapChange}
         onTopoLoad={onTopoLoad}
+        highlightDevice={initialSelectedDevice}
+        highlightInterface={initialHighlightInterface}
         on:select={onSelect}
       />
     </div>

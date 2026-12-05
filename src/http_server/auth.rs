@@ -1409,6 +1409,7 @@ fn required_role(method: &str, path: &str) -> Role {
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
             || (path.starts_with("/api/devices/") && path.contains("/failure-investigations"))
+            || (path.starts_with("/api/devices/") && path.contains("/operational-episodes"))
             || path == "/api/detections"
         {
             // /api/detections is explicitly scope-aware for canonical-subject
@@ -1905,6 +1906,8 @@ pub async fn auth_middleware(
             path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation");
         let oi6_investigation_route =
             path.starts_with("/api/devices/") && path.contains("/failure-investigations");
+        let operational_episode_route =
+            path.starts_with("/api/devices/") && path.contains("/operational-episodes");
         let is_scope_aware_route = path.starts_with("/api/routing/")
             || path == "/api/detections"
             || path == "/api/investigations"
@@ -1913,6 +1916,7 @@ pub async fn auth_middleware(
             || igp_evidence_route
             || oi5_reconciliation_route
             || oi6_investigation_route
+            || operational_episode_route
             || path == "/mcp"
             || path.starts_with("/mcp/");
 
@@ -2715,6 +2719,18 @@ mod tests {
         );
         assert_eq!(
             required_role("POST", "/api/devices/192.0.2.11/oi5-reconciliation"),
+            Role::Operator
+        );
+    }
+
+    #[test]
+    fn operational_episode_read_is_api_readonly_but_not_a_write_route() {
+        assert_eq!(
+            required_role("GET", "/api/devices/192.0.2.11/operational-episodes"),
+            Role::ApiReadonly
+        );
+        assert_eq!(
+            required_role("POST", "/api/devices/192.0.2.11/operational-episodes"),
             Role::Operator
         );
     }

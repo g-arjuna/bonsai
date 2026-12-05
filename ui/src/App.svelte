@@ -144,6 +144,9 @@
   }
 
   let traceParams  = $derived(matchRoute('/trace/:id', path()));
+  let topoIfaceParams = $derived(matchRoute('/topology/:address/:interface', path()));
+  let topoDeviceParams = $derived(matchRoute('/topology/:address', path()));
+  let investigationDeviceParams = $derived(matchRoute('/investigations/device/:address', path()));
   let deviceParams = $derived(matchRoute('/devices/:address', path()));
   let schemaParams = $derived(matchRoute('/devices/:address/schema', path()));
 </script>
@@ -238,6 +241,10 @@
       <Lazy loader={loadTraceRoute} id={traceParams.id} />
     {:else if path() === '/' || path() === ''}
       <Live />
+    {:else if topoIfaceParams}
+      <Live initialSelectedDevice={topoIfaceParams.address} initialHighlightInterface={topoIfaceParams.interface} />
+    {:else if topoDeviceParams}
+      <Live initialSelectedDevice={topoDeviceParams.address} />
     {:else if path() === '/incidents'}
       <Lazy loader={loadIncidents} />
     {:else if path() === '/devices/new'}
@@ -268,6 +275,8 @@
       <Lazy loader={loadApprovals} />
     {:else if path() === '/explorer'}
       <Lazy loader={loadExplorer} />
+    {:else if investigationDeviceParams}
+      <Lazy loader={loadInvestigations} initialDevice={investigationDeviceParams.address} />
     {:else if path() === '/investigations'}
       <Lazy loader={loadInvestigations} />
     {:else if path() === '/ha'}

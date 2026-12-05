@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 type ApiError = (StatusCode, Json<Value>);
 const MAX_OI5_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_OI5_ROWS_SCANNED: u32 = 256;
 
 #[derive(Debug, Deserialize)]
 pub struct ReconciliationQueryParams {
@@ -81,15 +82,36 @@ pub async fn query(
     // applied before ORDER BY/LIMIT so foreign devices cannot crowd out an
     // authorized device's evidence. OI-5 rows are keyed by encoded canonical
     // subject, never by the management address path parameter.
-    let rows = if params.reconciliation_id.is_some() {
+    let scan_limit = MAX_OI5_ROWS_SCANNED + 1;
+    let mut rows = if params.reconciliation_id.is_some() {
         state
             .store
             .read_detections_filtered(
-                limit.saturating_mul(4).min(400),
+                4,
                 params.reconciliation_id.clone(),
                 None,
                 None,
                 Some(crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into()),
+            )
+            .await
+    } else if let Some(episode_id) = params.episode_id.as_deref() {
+        let episode_needle = format!(
+            "\"episode_id\":{}",
+            serde_json::to_string(episode_id).map_err(|_| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_reconciliation_query",
+                    "episode identity cannot be encoded as a JSON string",
+                )
+            })?
+        );
+        state
+            .store
+            .read_detection_rule_for_device_identity_containing(
+                crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into(),
+                canonical.clone(),
+                episode_needle,
+                scan_limit,
             )
             .await
     } else {
@@ -98,7 +120,7 @@ pub async fn query(
             .read_detection_rule_for_device_identity(
                 crate::temporal_reconciliation_service::OI5_RECONCILIATION_RULE_ID.into(),
                 canonical.clone(),
-                limit.saturating_mul(4).min(400),
+                scan_limit,
             )
             .await
     }
@@ -109,16 +131,29 @@ pub async fn query(
             "failed to query persisted reconciliation evidence",
         )
     })?;
+    let scan_exhausted =
+        params.reconciliation_id.is_none() && rows.len() > MAX_OI5_ROWS_SCANNED as usize;
+    if scan_exhausted {
+        rows.truncate(MAX_OI5_ROWS_SCANNED as usize);
+    }
+    let scan_complete = params.reconciliation_id.is_some() || !scan_exhausted;
     let mut results = Vec::new();
     let mut response_bytes = 256usize;
     let mut response_truncated = false;
+    let mut result_limit_reached = false;
     for row in rows {
         let Ok(result) = serde_json::from_str::<
             crate::temporal_topology_reconciliation::TemporalReconciliationResult,
         >(&row.features_json) else {
             continue;
         };
-        if result.dependency.canonical_device != canonical {
+        if result.dependency.canonical_device != canonical
+            || row.id != result.reconciliation_id
+            || params
+                .reconciliation_id
+                .as_deref()
+                .is_some_and(|id| id != result.reconciliation_id)
+        {
             continue;
         }
         let Ok(result_subject) =
@@ -143,19 +178,30 @@ pub async fn query(
         .await
         .ok()
         .flatten();
-        let value = json!({
-            "reconciliation_id": result.reconciliation_id,
-            "reconciliation_subject_id": result.reconciliation_subject_id,
-            "episode_id": result.episode_id,
-            "canonical_subject": result.canonical_subject,
-            "interface_name": result.interface_name,
-            "status": state_row.as_ref().map(|s| {
+        if results.len() >= limit as usize {
+            result_limit_reached = true;
+            continue;
+        }
+        let result_status = state_row
+            .as_ref()
+            .map(|s| {
                 if s.reconciliation_id.as_deref() == Some(result.reconciliation_id.as_str()) {
                     s.status.as_str()
                 } else {
                     "historical_revision_not_latest_episode_state"
                 }
-            }).unwrap_or("persisted_result_state_unavailable"),
+            })
+            .unwrap_or("persisted_result_state_unavailable");
+        let mut value = json!({
+            "detection_id": row.id,
+            "published_at_ns": row.fired_at_ns.to_string(),
+            "reconciliation_id": result.reconciliation_id,
+            "episode_evidence_revision": result.episode_evidence_revision,
+            "reconciliation_subject_id": result.reconciliation_subject_id,
+            "episode_id": result.episode_id,
+            "canonical_subject": result.canonical_subject,
+            "interface_name": result.interface_name,
+            "status": result_status,
             "causal_qualification": result.causal_qualification,
             "evidence_boundary": result.evidence_boundary,
             "temporal_relationship": result.temporal_relationship,
@@ -171,6 +217,7 @@ pub async fn query(
             "coverage_limitations": result.coverage_limitations,
             "contradictory_evidence": result.contradictory_evidence,
         });
+        super::make_json_timestamps_lossless(&mut value);
         let value_bytes = serde_json::to_vec(&value)
             .map(|v| v.len())
             .unwrap_or(MAX_OI5_RESPONSE_BYTES);
@@ -247,7 +294,7 @@ pub async fn query(
             {
                 continue;
             }
-            let value = json!({
+            let mut value = json!({
                 "episode_id": state_row.episode_id,
                 "status": state_row.status,
                 "deadline_at_ns": state_row.deadline_at_ns,
@@ -256,6 +303,7 @@ pub async fn query(
                 "missing_prerequisites": state_row.missing_prerequisites,
                 "last_error": state_row.last_error,
             });
+            super::make_json_timestamps_lossless(&mut value);
             let value_bytes = serde_json::to_vec(&value)
                 .map(|v| v.len())
                 .unwrap_or(MAX_OI5_RESPONSE_BYTES);
@@ -276,9 +324,19 @@ pub async fn query(
         "revision_semantics": "finalized_snapshot_pair_results_immutable_pending_prerequisite_retries_bounded_terminal_evidence_revision_not_automatic",
         "results": results,
         "pending": pending,
+        "scan_complete": scan_complete,
+        "scan_limit": MAX_OI5_ROWS_SCANNED,
+        "scan_incomplete": !scan_complete,
+        "result_limit": limit,
+        "result_limit_reached": result_limit_reached,
         "response_truncated": response_truncated,
         "response_byte_ceiling": MAX_OI5_RESPONSE_BYTES,
         "pending_scan_bounded": pending_scan_bounded,
+        "empty_result_semantics": if scan_complete {
+            "no_finalized_retained_reconciliation_exactly_matching_authorized_filters"
+        } else {
+            "bounded_scan_incomplete_empty_response_does_not_establish_absence"
+        },
         "bounded_query_limitation": if pending_scan_bounded {
             "pending-state scan reached its storage bound before every authorized-scope filter could be applied; this is not proof of a complete empty population"
         } else {
