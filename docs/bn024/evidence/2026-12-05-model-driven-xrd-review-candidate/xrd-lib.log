@@ -1,0 +1,88 @@
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+    Finished `ci` profile [optimized] target(s) in 6m 43s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 59 tests
+test http_server::xrd_interfaces::tests::collector_reassignment_invalidates_post_acquisition_authority ... ok
+test http_server::xrd_interfaces::tests::unchanged_inventory_authority_is_not_stale ... ok
+test http_server::xrd_interfaces::tests::inventory_revision_and_credential_change_invalidate_authority ... ok
+test xrd_interface_acquisition::production_path_tests::contradictory_declared_platform_is_rejected_before_network ... ok
+test xrd_interface_acquisition::production_path_tests::disabled_acquisition_authority_rejects_before_network ... ok
+test xrd_interface_acquisition::production_path_tests::exact_artifact_inventory_boundary_rejects_unqualified_release_before_network ... ok
+xrd capture decode rejected: capture envelope does not report a successful subscribe-once operation
+test xrd_interface_acquisition::production_path_tests::production_once_cancellation_is_fail_closed_before_network ... ok
+xrd capture decode rejected: capture envelope does not report a successful subscribe-once operation
+test xrd_interface_acquisition::production_path_tests::production_once_missing_required_model_is_fail_closed ... ok
+xrd capture decode rejected: capture envelope does not report a successful subscribe-once operation
+test xrd_interface_acquisition::production_path_tests::production_once_permission_denied_is_authorization_failure_not_schema_success ... ok
+test normalizer_registry::tests::xrd_openconfig_fixture_dispatch_is_experimental_shadow_only ... ok
+xrd capture decode rejected: response 0 update 0 JSON-IETF payload has ambiguous object identity: expected JSON string
+test xrd_interface_acquisition::production_path_tests::production_once_malformed_json_ietf_payload_is_malformed_not_success ... ok
+test xrd_interface_acquisition::production_path_tests::production_once_path_replays_genuine_xrd_capture_and_publishes_typed_facts ... ok
+test xrd_openconfig_interfaces::tests::address_entries_beyond_limit_are_counted ... ok
+test xrd_openconfig_interfaces::tests::conflicting_identity_across_notifications_invalidates_entity ... ok
+test xrd_openconfig_interfaces::tests::conflicting_auto_negotiation_prerequisite_invalidates_speed ... ok
+test xrd_openconfig_interfaces::tests::conflicting_logical_prerequisite_invalidates_interface_type ... ok
+test xrd_openconfig_interfaces::tests::conflicting_module_ownership_across_notifications_invalidates_entity ... ok
+xrd capture decode rejected: response 0 update 0 has conflicting prefix origin 'openconfig-interfaces' and update origin 'foreign-model'
+xrd capture decode rejected: response 0 has contradictory sync_response and notification/unknown content
+test xrd_openconfig_interfaces::tests::conflicting_prefix_and_update_origin_are_rejected ... ok
+test xrd_openconfig_interfaces::tests::contradictory_sync_response_content_is_rejected ... ok
+xrd capture decode rejected: response 0 update 0 JSON-IETF payload has ambiguous object identity: duplicate JSON object key 'name'
+xrd capture decode rejected: response 0 carries 1 gNMI delete paths; delete lifecycle is explicitly unsupported in this subscribe-once slice
+test xrd_interface_acquisition::production_path_tests::production_once_transport_close_before_sync_is_partial_not_empty_success ... ok
+xrd capture decode rejected: capture envelope count 1 disagrees with 2 response entries
+test xrd_openconfig_interfaces::tests::duplicate_json_identity_keys_are_rejected ... ok
+test xrd_openconfig_interfaces::tests::deletes_are_explicitly_rejected_in_subscribe_once_slice ... ok
+test xrd_openconfig_interfaces::tests::duplicate_sync_is_rejected ... ok
+test xrd_openconfig_interfaces::tests::empty_without_sync_is_not_authoritative_empty ... ok
+test xrd_openconfig_interfaces::tests::foreign_speed_identityref_namespace_is_invalid ... ok
+test xrd_openconfig_interfaces::tests::foreign_identityref_namespace_is_invalid_not_stripped ... ok
+test xrd_openconfig_interfaces::tests::foreign_module_state_cannot_inject_openconfig_fields ... ok
+test xrd_openconfig_interfaces::tests::invalid_interface_identities_do_not_become_empty_success ... ok
+test xrd_openconfig_interfaces::tests::lowercase_enum_is_invalid_not_case_folded ... ok
+xrd capture decode rejected: response 0 atomicity metadata is not boolean
+xrd capture decode rejected: response 0 update 0 duplicate-count metadata is not an unsigned integer
+test xrd_openconfig_interfaces::tests::malformed_atomicity_metadata_is_rejected ... ok
+test xrd_openconfig_interfaces::tests::malformed_duplicate_count_metadata_is_rejected ... ok
+xrd capture decode rejected: invalid capture JSON: expected ident at line 1 column 2
+xrd capture decode rejected: response 0 timestamp is malformed
+test xrd_openconfig_interfaces::tests::malformed_envelope_is_invalid_not_empty_success ... ok
+test xrd_openconfig_interfaces::tests::malformed_notification_timestamp_is_rejected ... ok
+test xrd_openconfig_interfaces::tests::genuine_xrd_capture_expected_values ... ok
+test xrd_openconfig_interfaces::tests::missing_ethernet_state_on_ethernet_interface_is_unknown_not_unsupported ... ok
+test xrd_openconfig_interfaces::tests::malformed_payload_identity_types_invalidate_entity ... ok
+xrd capture decode rejected: ambiguous module-qualified representations for 'state' at : 'foreign-module:state' and 'state'
+test xrd_openconfig_interfaces::tests::namespace_collision_is_rejected_not_first_wins ... ok
+test xrd_openconfig_interfaces::tests::missing_sync_marks_completeness_unknown ... ok
+test xrd_openconfig_interfaces::tests::module_qualified_augmentations_are_accepted_at_applicable_schema_paths ... ok
+test xrd_openconfig_interfaces::tests::nonboolean_logical_prerequisite_is_invalid ... ok
+test xrd_openconfig_interfaces::tests::nonempty_prefix_with_valid_relative_path_is_resolved ... ok
+xrd capture decode rejected: response 0 update 0 carries gNMI path target 'unbound-target', but this offline observation contract has no authenticated target-binding axis
+test xrd_openconfig_interfaces::tests::path_payload_identity_mismatch_invalidates_entity ... ok
+xrd capture decode rejected: response 0 uses atomic notification semantics not supported by this subscribe-once normalizer
+test xrd_openconfig_interfaces::tests::non_atomic_merge_does_not_establish_continuous_validity_window ... ok
+xrd capture decode rejected: response 0 update 0 module ownership violation: openconfig-if-ip module key 'ipv4' appears at invalid schema location ''
+test xrd_openconfig_interfaces::tests::path_target_and_atomic_notification_are_fail_closed ... ok
+test xrd_openconfig_interfaces::tests::recognized_module_at_invalid_schema_path_is_rejected ... ok
+test xrd_openconfig_interfaces::tests::root_payload_identity_mismatch_invalidates_entity ... ok
+test xrd_openconfig_interfaces::tests::subinterface_key_state_mismatch_invalidates_entity ... ok
+test xrd_openconfig_interfaces::tests::sync_only_response_is_genuinely_empty_scoped_population ... ok
+xrd capture decode rejected: response 0 has unexpected response field 'unexpected'
+test xrd_openconfig_interfaces::tests::truncated_capture_with_sync_is_not_positive_empty ... ok
+xrd capture decode rejected: response 1 appears after terminal gNMI sync_response
+test xrd_openconfig_interfaces::tests::unexpected_response_type_is_rejected ... ok
+test xrd_openconfig_interfaces::tests::update_after_terminal_sync_is_rejected ... ok
+test xrd_openconfig_interfaces::tests::wrong_contract_is_rejected ... ok
+xrd capture decode rejected: response 0 update 0 uses origin 'foreign-model', outside qualified 'openconfig-interfaces' subscription scope
+test xrd_openconfig_interfaces::tests::yang_numeric_bounds_are_enforced ... ok
+test xrd_openconfig_interfaces::tests::wrong_model_origin_is_rejected ... ok
+xrd capture decode rejected: capture contains 8193 gNMI updates, exceeding bounded update ceiling 8192
+test xrd_openconfig_interfaces::tests::actual_update_count_is_bounded ... ok
+test xrd_interface_acquisition::production_path_tests::durable_shadow_concurrent_publication_keeps_deterministically_newest_attempt ... ok
+test xrd_interface_acquisition::production_path_tests::durable_shadow_identity_is_isolated_across_devices_and_scopes ... ok
+test xrd_interface_acquisition::production_path_tests::durable_shadow_persistence_reopen_replay_contradiction_and_partial_fence ... ok
+test xrd_interface_acquisition::production_path_tests::durable_shadow_retained_evidence_byte_ceiling_fails_closed ... ok
+
+test result: ok. 59 passed; 0 failed; 0 ignored; 0 measured; 1186 filtered out; finished in 6.79s
+

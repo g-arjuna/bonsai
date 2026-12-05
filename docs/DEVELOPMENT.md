@@ -159,7 +159,7 @@ The authoritative acceptance path is local execution via
 | L0 | Source checks: rustfmt on changed files (new drift only), python compile, cargo metadata | `scripts/ci/gates.sh l0` |
 | L1 | Compile/static: `cargo check --workspace --all-targets --profile ci`, UI build, SDK import | `scripts/ci/gates.sh l1` |
 | L2 | Required behavioral: bonsai lib tests, rbmp crates, 22 core integration targets | `scripts/ci/gates.sh l2` |
-| L3 | Cross-component: 13 workflow/browser integration targets + python suites | `scripts/ci/gates.sh l3` |
+| L3 | Cross-component: 18 workflow/browser integration targets + python suites | `scripts/ci/gates.sh l3` |
 | L4 | Lab/deployment acceptance (containerlab, live NOS, soak) — never implied by L0–L3 | manual, see `gates.sh l4` |
 
 A green gate means the named tests compiled, executed and passed. Missing

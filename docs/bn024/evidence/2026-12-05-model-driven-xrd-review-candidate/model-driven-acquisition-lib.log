@@ -1,0 +1,11 @@
+    Finished `ci` profile [optimized] target(s) in 0.44s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 4 tests
+test model_driven_acquisition::tests::cancellation_flag_is_observed_before_connect ... ok
+test model_driven_acquisition::tests::aggregate_capture_ceiling_is_truncated_not_success ... ok
+test model_driven_acquisition::tests::individual_response_capture_ceiling_is_truncated_not_success ... ok
+test model_driven_acquisition::tests::subscribe_deadline_is_enforced_when_server_holds_stream_open ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1241 filtered out; finished in 0.05s
+

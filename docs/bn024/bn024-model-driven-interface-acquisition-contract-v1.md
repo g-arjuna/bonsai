@@ -20,8 +20,10 @@ eligible. The API entry point resolves the route address through the existing ca
 mechanism. Credentials are resolved transiently for the connection and are never serialized in evidence,
 API responses or logs. Unsupported tenant/VRF ownership combinations fail closed. A collector or inventory
 authority revision/generation captured at admission fences stale completion; a changed assignment, revoked
-credential or stale generation yields `stale_authority`/`authorization_denied` rather than promoting stale
-results.
+credential, stale generation or explicit inventory acquisition disablement yields
+`stale_authority`/`authorization_denied` rather than promoting stale results or emitting a bypass Subscribe
+RPC. The fixed XRd shadow snapshot is not an arbitrary schema-plan execution API and does not derive user-
+selected paths from schema-binding approval; its path remains compile-time fixed by this contract.
 
 ## 3. Transport ownership
 
@@ -41,15 +43,20 @@ The exact first profile is narrowly qualified by device-advertised capability ev
 - `openconfig-interfaces` revision/version `3.0.0`;
 - `openconfig-if-ip` revision/version `3.5.0`;
 - `openconfig-if-ethernet` revision/version `2.12.1`;
-- Cisco XR OpenConfig interface deviations dated `2024-02-21` when present in model evidence;
+- Cisco XR OpenConfig interface deviations dated `2024-02-21` in advertised model evidence;
 - the exact image/inventory artifact identity `ios-xr/xrd-control-plane:24.4.2` when inventory carries
   trusted artifact/build identity.
 
 Capability advertisement is prerequisite evidence, not proof of complete YANG conformance. Runtime release
-identity is not trusted merely because an operator typed a version string. Where exact artifact/release
-evidence is absent, the capture can only use the explicitly supported experimental shadow disposition;
-qualified dispatch remains fail-closed. Missing prerequisite models, wrong revisions, absent encoding or
-schema-binding mismatch produce `missing_schema_prerequisites` or `unsupported_profile` before Subscribe.
+identity is not trusted merely because an operator typed a version string. The implementation distinguishes
+inventory-declared platform/vendor labels, inventory-declared immutable software artifact, device-advertised
+model/encoding evidence and device-reported release/build evidence. Present vendor/platform labels that are
+incompatible with Cisco XRd fail closed before network access even when artifact metadata is present. The
+current XRd capture evidence does not contain a device-reported exact release/build identity; exact inventory
+artifact admission therefore authorizes only explicitly experimental shadow execution, not positively
+release-qualified dispatch. Missing prerequisite models, wrong revisions, absent encoding or a conflicting
+declared platform/artifact profile produce `missing_schema_prerequisites` or `unsupported_profile` before
+Subscribe.
 
 The supported subscribe path is exactly `/openconfig-interfaces:interfaces/interface[name=*]` in ONCE mode.
 No arbitrary gNMI path execution interface is exposed.
@@ -70,8 +77,9 @@ capture is never promoted as complete because the stream ended.
 
 ## 6. Observation time semantics
 
-The capture retains separate timestamps: device/source notification timestamps, local receipt timestamps,
-capture start, initial synchronization, capture completion, ingestion time and replay time. Merged snapshot
+The capture retains separate timestamps: device/source notification timestamps, per-response local receipt
+metadata in the canonical capture representation, first/last local receipt summaries, capture start, initial
+synchronization, transport completion, capture completion, ingestion time and replay time. Merged snapshot
 facts do **not** derive `TypedFact.valid_from` or `valid_until` from capture timestamps. Those fields remain
 unknown unless the source establishes actual state validity. `observed_at` is the bounded observation
 timestamp selected by the existing typed-fact contract; capture interval and per-source ordering are
@@ -79,22 +87,30 @@ preserved as evidence metadata rather than implied simultaneous validity.
 
 ## 7. Normalizer dispatch
 
-The sole XRd interface parser remains `xrd_openconfig_interfaces`, reached through `NormalizerRegistry`.
-Production acquisition converts typed protobuf notifications into the same semantic capture representation
-used by the genuine offline fixture path so the two paths converge. No second XRd normalizer is introduced.
-Profile dispatch uses the registry resource budget and exact/experimental qualification result. Structured
-non-zero subinterfaces remain explicitly unsupported. Missing evidence, unsupported fields and conflicts are
-not collapsed into success.
+The sole XRd interface parser remains `xrd_openconfig_interfaces`, reached through the receipt-bound
+`NormalizerRegistry`; production acquisition does not invoke the parser as an ad-hoc bypass. Production
+acquisition converts typed protobuf notifications into the same semantic capture representation used by the
+genuine offline fixture path so the two paths converge, while adding bounded local receipt metadata. No
+second XRd normalizer is introduced. Profile dispatch uses the registry resource budget. Because exact
+device-reported release/build evidence is unavailable, dispatch is the explicit experimental shadow path
+even when the inventory artifact exactly matches the approved XRd 24.4.2 artifact. Structured non-zero
+subinterfaces remain explicitly unsupported. Missing evidence, unsupported fields and conflicts are not
+collapsed into success.
 
 ## 8. Durable persistence and retention
 
 Retained evidence is shadow-only and keyed by canonical device identity plus network namespace/scope. It
-stores capture id, exact profile, capability/model revision evidence, raw evidence digest, parser and
-mapping revision, normalized typed facts or explicit outcome, completeness/coverage, authority context and
-the distinct timestamps above. It is restart-safe, deterministic on replay, isolated by device/scope and
-bounded by existing retention/admission limits. It is never promoted into authoritative graph state in this
-batch. A partial persistence failure marks the capture `persistence_failed` rather than presenting volatile
-results as durable.
+stores capture id, exact profile, required and advertised model revision evidence, raw evidence digest,
+parser and mapping revision, normalized typed facts or explicit outcome, completeness/coverage, collector
+authority context and the distinct timestamps above. It is restart-safe, deterministic on exact replay,
+isolated by device/scope and bounded by existing retention/admission limits. Config-item records are mutable
+latest-state records: the implementation separates latest acquisition attempt from latest retained usable
+evidence and does not describe them as immutable history. Capture completion, first durable ingestion and
+exact-replay admission time are distinct fields; replay never fabricates a new capture or observation time.
+Same-identity contradictory content fails closed, failed/partial acquisition does not replace the last
+usable complete observation, and serialized concurrent publication keeps the deterministically newest
+attempt. Evidence is never promoted into authoritative graph state in this batch. A persistence failure is
+represented explicitly rather than presenting volatile results as durable.
 
 ## 9. Cancellation and resource bounds
 

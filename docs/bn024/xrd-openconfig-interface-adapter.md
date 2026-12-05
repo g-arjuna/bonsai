@@ -98,21 +98,22 @@ Implemented:
     device-reported release/build identity, so qualified dispatch intentionally
     fails closed.
 
-Not implemented / explicitly deferred:
+PR #90 closeout deferred production acquisition, persistence and operator
+exposure. The current BN-024 model-driven acquisition candidate now implements
+those three items as an exact-artifact experimental shadow slice, but the
+following remain not implemented / explicitly deferred:
 
-- no production Core-managed XRd acquisition job;
-- no persistent shadow observation lifecycle integration;
-- no operator UI surface or browser claim;
 - no authoritative graph projection;
 - no structured non-zero subinterface identity;
 - no network-instance/VRF attachment extraction;
 - no LAG relationship extraction;
-- no cross-source reconciliation with CLI or native Cisco YANG.
+- no cross-source reconciliation with CLI or native Cisco YANG;
+- no physical IOS XR, generic OpenConfig or live vendor requalification claim.
 
-Operator/UI dependency: BN-030-25 feature exposure lifecycle and the shared
-interface presentation work in the owner roadmap. This offline normalization
-slice must not be promoted as operator-ready until acquisition, retention,
-authorization and shared presentation exist.
+Operator/UI dependency: the candidate reuses the existing DeviceDrawer native
+interface evidence pattern rather than creating a separate Cisco workspace.
+It remains experimental shadow evidence pending independent review, canonical
+validation and live vendor qualification.
 
 ## Independent expected values in the genuine fixture
 

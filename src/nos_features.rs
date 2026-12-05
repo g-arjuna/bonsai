@@ -1755,7 +1755,7 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                     parsers: vec!["native_rust_openconfig_jsonietf".into()],
                     scope_notes: vec![
                         "Cisco XRd OpenConfig interfaces/interface[name=*] gNMI subscribe-once".into(),
-                        "offline shadow normalization only; no production acquisition or graph projection".into(),
+                        "experimental exact-artifact shadow acquisition/normalization only; no authoritative graph projection".into(),
                         "non-zero subinterfaces require structured identity extension before emission".into(),
                     ],
                     requires: vec![],

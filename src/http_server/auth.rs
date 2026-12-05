@@ -1405,8 +1405,9 @@ fn required_role(method: &str, path: &str) -> Role {
     // read key may use it without being promoted to a broader device viewer.
     if method == "GET" || method == "HEAD" || method == "OPTIONS" {
         if path.starts_with("/api/routing/")
-            || (path.starts_with("/api/devices/") && path.contains("/native-interfaces/frr")
-                || path.contains("/native-interfaces/xrd-openconfig"))
+            || (path.starts_with("/api/devices/")
+                && (path.contains("/native-interfaces/frr")
+                    || path.contains("/native-interfaces/xrd-openconfig")))
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
             || (path.starts_with("/api/devices/") && path.contains("/failure-investigations"))
@@ -1900,8 +1901,8 @@ pub async fn auth_middleware(
 
         // Restrict scoped keys to an explicit allowlist of scope-aware HTTP routes
         let native_interface_route = path.starts_with("/api/devices/")
-            && path.contains("/native-interfaces/frr")
-            || path.contains("/native-interfaces/xrd-openconfig");
+            && (path.contains("/native-interfaces/frr")
+                || path.contains("/native-interfaces/xrd-openconfig"));
         let igp_evidence_route =
             path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");
         let oi5_reconciliation_route =

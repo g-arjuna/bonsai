@@ -276,6 +276,7 @@ L3_INTEGRATION_TESTS="
   bn015_u1_inventory_browser
   bn016_u1_topology_browser
   bn030_oi7_investigation_workbench_browser
+  bn024_xrd_openconfig_browser
   r01_r04_routing_history_recovery
   r05_r06_runtime_wiring_and_scope
 "

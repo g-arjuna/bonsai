@@ -802,7 +802,7 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
             if notification_keys
                 || object
                     .keys()
-                    .any(|k| k != "sync_response" && k != "timestamp")
+                    .any(|k| k != "sync_response" && k != "timestamp" && k != "received_at")
             {
                 return Err(format!(
                     "{context} has contradictory sync_response and notification/unknown content"
@@ -812,6 +812,7 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
                 return Err(format!("{context} has malformed sync_response value"));
             }
             validate_optional_timestamp(response.get("timestamp"), &context)?;
+            validate_optional_timestamp(response.get("received_at"), &context)?;
             sync_seen = true;
             sync_complete = true;
             continue;
@@ -819,7 +820,7 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
         for key in object.keys() {
             if !matches!(
                 key.as_str(),
-                "timestamp" | "prefix" | "update" | "delete" | "atomic"
+                "timestamp" | "received_at" | "prefix" | "update" | "delete" | "atomic"
             ) {
                 return Err(format!("{context} has unexpected response field '{key}'"));
             }
@@ -846,6 +847,7 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
             }
         }
         let timestamp_ns = parse_timestamp_ns(response.get("timestamp"), &context)?;
+        validate_optional_timestamp(response.get("received_at"), &context)?;
         min_timestamp_ns = Some(min_timestamp_ns.map_or(timestamp_ns, |v| v.min(timestamp_ns)));
         max_timestamp_ns = Some(max_timestamp_ns.map_or(timestamp_ns, |v| v.max(timestamp_ns)));
         let Some(update_list) = response.get("update").and_then(Value::as_array) else {
@@ -1847,6 +1849,11 @@ pub fn normalize_xrd_openconfig_interfaces(
         }
         let conflicts = conflict_maps.get(name).cloned().unwrap_or_default();
         let mut identity_errors = payload_identity_errors(&record.value, name);
+        if let Err(error) = validate_namespace_shapes(&record.value, "") {
+            identity_errors.push(format!(
+                "conflicting module ownership across merged notifications: {error}"
+            ));
+        }
         if conflicts.has(C_INTERFACE_IDENTITY) {
             identity_errors.push("conflicting gNMI updates for interface identity leaves".into());
         }
@@ -2073,6 +2080,10 @@ pub fn normalize_xrd_openconfig_interfaces(
                 "source notification observation interval {start}..{end}; merged fact validity window remains unknown"
             ));
         }
+        qnotes.push(
+            "non-atomic Subscribe ONCE notifications are not an atomic snapshot; sync_response is initial-update completion only"
+                .into(),
+        );
         let mut fact = TypedFact {
             schema_version: crate::typed_facts::SCHEMA_VERSION,
             fact_id: String::new(),
@@ -2737,6 +2748,17 @@ mod tests {
     }
 
     #[test]
+    fn truncated_capture_with_sync_is_not_positive_empty() {
+        let raw = capture_with(vec![], true);
+        let mut observation = obs(&raw);
+        observation.capture.outcome = CaptureOutcome::Truncated;
+        let out = normalize_xrd_openconfig_interfaces(&observation, NormalizerLimits::default());
+        assert_eq!(out.facts.len(), 1);
+        assert_ne!(out.facts[0].payload.state, Some(PayloadState::Empty));
+        assert_eq!(out.facts[0].quality.completeness, Completeness::Unknown);
+    }
+
+    #[test]
     fn deletes_are_explicitly_rejected_in_subscribe_once_slice() {
         let mut response = response_for("Eth0", &state_payload("Eth0"), 1_700_000_000_000_000_000);
         response.as_object_mut().unwrap().insert(
@@ -2998,5 +3020,114 @@ mod tests {
         let raw = capture_with(vec![atomic], true);
         let out = normalize_xrd_openconfig_interfaces(&obs(&raw), NormalizerLimits::default());
         assert_eq!(out.facts[0].payload.state, Some(PayloadState::InvalidInput));
+    }
+    #[test]
+    fn contradictory_sync_response_content_is_rejected() {
+        let raw = capture_with(
+            vec![serde_json::json!({"sync_response": true, "update": []})],
+            false,
+        );
+        let out = normalize_xrd_openconfig_interfaces(&obs(&raw), NormalizerLimits::default());
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(out.facts[0].payload.state, Some(PayloadState::InvalidInput));
+    }
+
+    #[test]
+    fn malformed_atomicity_metadata_is_rejected() {
+        let mut response = response_for("Eth0", &state_payload("Eth0"), 1_700_000_000_000_000_000);
+        response["atomic"] = Value::String("false".into());
+        let raw = capture_with(vec![response], true);
+        let out = normalize_xrd_openconfig_interfaces(&obs(&raw), NormalizerLimits::default());
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(out.facts[0].payload.state, Some(PayloadState::InvalidInput));
+    }
+
+    #[test]
+    fn malformed_duplicate_count_metadata_is_rejected() {
+        let mut response = response_for("Eth0", &state_payload("Eth0"), 1_700_000_000_000_000_000);
+        response["update"][0]["duplicates"] = Value::String("0".into());
+        let raw = capture_with(vec![response], true);
+        let out = normalize_xrd_openconfig_interfaces(&obs(&raw), NormalizerLimits::default());
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(out.facts[0].payload.state, Some(PayloadState::InvalidInput));
+    }
+
+    #[test]
+    fn module_qualified_augmentations_are_accepted_at_applicable_schema_paths() {
+        let out = normalize_xrd_openconfig_interfaces(&obs(GENUINE), NormalizerLimits::default());
+        assert_eq!(out.report.entities_accepted, Some(2));
+        assert_eq!(out.report.invalid_entities, 0);
+        assert!(
+            out.facts.iter().any(|fact| {
+                fact.subject.entity.as_deref() == Some("MgmtEth0/RP0/CPU0/0")
+                    && fact.payload.state.is_none()
+            }),
+            "qualified interface and augmentation evidence must produce usable typed facts"
+        );
+    }
+
+    #[test]
+    fn recognized_module_at_invalid_schema_path_is_rejected() {
+        let payload = serde_json::json!({
+            "state": state_payload("Eth0")["state"].clone(),
+            "openconfig-if-ip:ipv4": {
+                "addresses": {"address": {"ip": "192.0.2.1", "state": {"ip": "192.0.2.1", "prefix-length": 24}}}
+            }
+        });
+        let raw = capture_with(
+            vec![response_for("Eth0", &payload, 1_700_000_000_000_000_000)],
+            true,
+        );
+        let out = normalize_xrd_openconfig_interfaces(&obs(&raw), NormalizerLimits::default());
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(out.facts[0].payload.state, Some(PayloadState::InvalidInput));
+    }
+
+    #[test]
+    fn conflicting_module_ownership_across_notifications_invalidates_entity() {
+        let recognized = response_for("Eth0", &state_payload("Eth0"), 1_700_000_000_000_000_000);
+        let foreign_payload = serde_json::json!({
+            "foreign-module:state": {
+                "name": "Eth0",
+                "admin-status": "DOWN",
+                "oper-status": "DOWN"
+            }
+        });
+        let foreign = response_for("Eth0", &foreign_payload, 1_700_000_000_000_000_001);
+        let raw = capture_with(vec![recognized, foreign], true);
+        let out = normalize_xrd_openconfig_interfaces(&obs(&raw), NormalizerLimits::default());
+        assert_eq!(out.report.invalid_entities, 1);
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(
+            out.facts[0].payload.state,
+            Some(PayloadState::NoUsableRecords)
+        );
+    }
+
+    #[test]
+    fn non_atomic_merge_does_not_establish_continuous_validity_window() {
+        let out = normalize_xrd_openconfig_interfaces(&obs(GENUINE), NormalizerLimits::default());
+        let fact = out
+            .facts
+            .iter()
+            .find(|f| f.subject.entity.as_deref() == Some("MgmtEth0/RP0/CPU0/0"))
+            .expect("entity fact");
+        assert_eq!(fact.valid_from, None);
+        assert_eq!(fact.valid_until, None);
+        assert_eq!(
+            fact.ingested_at, None,
+            "the normalizer is not given a distinct ingestion timestamp; capture-time metadata must not be relabeled as ingestion"
+        );
+        assert_ne!(
+            fact.observed_at, "2026-11-25T18:55:00Z",
+            "source notification interval end must not be rewritten as local capture/ingestion time"
+        );
+        assert!(
+            fact.quality
+                .notes
+                .iter()
+                .any(|n| n.contains("not an atomic snapshot")),
+            "non-atomic qualification remains visible"
+        );
     }
 }

@@ -1,32 +1,26 @@
 //! BN-024 model-driven XRd OpenConfig interface snapshot acquisition.
 //!
-//! This module owns the typed protobuf Subscribe ONCE transport capture and
-//! hands its canonical JSON-IETF representation to the single existing XRd
-//! normalizer. It is intentionally narrow: exact XRd OpenConfig interface
-//! evidence only, never arbitrary gNMI execution or generic OpenConfig
-//! qualification.
+//! This module is the XRd OpenConfig interface consumer of the reusable
+//! model-driven Subscribe ONCE transport seam. It owns exact artifact/profile
+//! admission, fixed XRd model/path selection, typed normalization dispatch and
+//! durable shadow evidence shaping. It is intentionally narrow: exact XRd
+//! OpenConfig interface evidence only, never arbitrary gNMI execution or
+//! generic OpenConfig qualification.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
-use base64::Engine as _;
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio_stream::wrappers::ReceiverStream;
-use tonic::metadata::MetadataValue;
-use tonic::transport::Channel;
 
 use crate::config::TargetConfig;
 use crate::gnmi_security::ConnSecurity;
-use crate::interface_normalizer::{CaptureOutcome, NormalizerLimits};
-use crate::proto::gnmi::g_nmi_client::GNmiClient;
-use crate::proto::gnmi::{
-    CapabilityRequest, CapabilityResponse, Encoding, ModelData, Path, PathElem, SubscribeRequest,
-    Subscription, SubscriptionList, SubscriptionMode, subscribe_request, subscribe_response,
-    subscription_list, typed_value,
-};
+use crate::interface_normalizer::CaptureOutcome;
+use crate::normalizer_registry::NormalizerRegistry;
+use crate::nos_features::{ProfileQuery, builtin_registry};
+use crate::typed_facts::PayloadState;
 use crate::xrd_openconfig_interfaces::{
     XRD_OC_ACQUISITION_CONTRACT, XrdOpenConfigInterfaceObservation,
 };
@@ -85,70 +79,13 @@ impl XrdCaptureOutcome {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct XrdProfileQualification {
-    pub disposition: String,
-    pub exact_artifact: bool,
-    pub shadow_only: bool,
-    pub detail: String,
-    pub model_revisions: BTreeMap<String, String>,
-}
-
-pub fn qualify_xrd_profile(
-    target: &TargetConfig,
-    caps: &CapabilityResponse,
-) -> std::result::Result<XrdProfileQualification, String> {
-    if !caps
-        .supported_encodings
-        .iter()
-        .any(|encoding| *encoding == Encoding::JsonIetf as i32)
-    {
-        return Err("device capabilities do not advertise JSON_IETF encoding".into());
-    }
-    let required = [
-        ("openconfig-interfaces", "3.0.0"),
-        ("openconfig-if-ip", "3.5.0"),
-        ("openconfig-if-ethernet", "2.12.1"),
-        ("cisco-xr-openconfig-interfaces-deviations", "2024-02-21"),
-    ];
-    let mut revisions = BTreeMap::new();
-    for (name, expected) in required {
-        let Some(model) = caps.supported_models.iter().find(|m| m.name == name) else {
-            return Err(format!(
-                "required model '{name}' is absent from capabilities"
-            ));
-        };
-        if model.version != expected {
-            return Err(format!(
-                "model '{name}' revision/version '{}' does not equal qualified '{expected}'",
-                model.version
-            ));
-        }
-        revisions.insert(name.to_string(), model.version.clone());
-    }
-    match target.software_build.as_deref().map(str::trim) {
-        Some(XRD_EXACT_ARTIFACT) => Ok(XrdProfileQualification {
-            disposition: "qualified_exact_artifact_shadow".into(),
-            exact_artifact: true,
-            shadow_only: true,
-            detail: "inventory-declared immutable artifact exactly matches ios-xr/xrd-control-plane:24.4.2; capability evidence remains schema prerequisite evidence, not proof of complete schema conformance".into(),
-            model_revisions: revisions,
-        }),
-        Some(other) => Err(format!(
-            "inventory software artifact '{other}' is not the exact qualified XRd artifact"
-        )),
-        None => Err(
-            "exact immutable inventory software artifact is absent; manual version assertions are not release qualification".into(),
-        ),
-    }
-}
-
 #[derive(Clone)]
 pub struct XrdCaptureRequest {
     pub target: TargetConfig,
     pub username: Option<String>,
     pub password: Option<String>,
     pub conn_security: ConnSecurity,
+    pub cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     pub collector_id: String,
     pub capture_id: String,
     pub execution_generation: u64,
@@ -162,6 +99,20 @@ pub struct XrdNormalizationSummary {
     pub entities_omitted: usize,
     pub output_facts_omitted: usize,
     pub payload_state: Option<String>,
+    #[serde(default)]
+    pub normalizer_id: Option<String>,
+    #[serde(default)]
+    pub parser_revision: Option<String>,
+    #[serde(default)]
+    pub mapping_revision: Option<String>,
+    #[serde(default)]
+    pub dispatch_profile_id: Option<String>,
+    #[serde(default)]
+    pub dispatch_profile_fingerprint: Option<String>,
+    #[serde(default)]
+    pub dispatch_qualification: Option<String>,
+    #[serde(default)]
+    pub qualification_limitations: Vec<String>,
     pub report: Value,
 }
 
@@ -181,6 +132,22 @@ pub struct XrdCaptureResult {
     pub started_at_ns: u64,
     pub connected_at: Option<String>,
     pub sync_at: Option<String>,
+    #[serde(default)]
+    pub first_response_received_at: Option<String>,
+    #[serde(default)]
+    pub first_response_received_at_ns: Option<u64>,
+    #[serde(default)]
+    pub last_response_received_at: Option<String>,
+    #[serde(default)]
+    pub last_response_received_at_ns: Option<u64>,
+    #[serde(default)]
+    pub gnmi_version: Option<String>,
+    #[serde(default)]
+    pub advertised_model_revisions: BTreeMap<String, String>,
+    #[serde(default)]
+    pub transport_completed_at: Option<String>,
+    #[serde(default)]
+    pub transport_completed_at_ns: Option<u64>,
     pub completed_at: String,
     pub completed_at_ns: u64,
     pub response_count: usize,
@@ -201,7 +168,20 @@ pub struct StoredXrdInterfaceObservation {
     pub observation_id: String,
     pub device_id: String,
     pub network_namespace: String,
+    /// Capture completion revision used for deterministic latest fencing.
+    /// This is not local ingestion or replay time.
     pub updated_at_ns: u64,
+    /// First local durable ingestion of this observation content.
+    #[serde(default)]
+    pub ingested_at: Option<String>,
+    #[serde(default)]
+    pub ingested_at_ns: Option<u64>,
+    /// Latest exact replay/admission check of the same capture content.
+    /// Replay metadata never creates a new capture or observation identity.
+    #[serde(default)]
+    pub last_replayed_at: Option<String>,
+    #[serde(default)]
+    pub last_replayed_at_ns: Option<u64>,
     pub latest_capture: XrdCaptureResult,
 }
 
@@ -210,7 +190,20 @@ pub struct StoredXrdInterfaceAttempt {
     pub attempt_id: String,
     pub device_id: String,
     pub network_namespace: String,
+    /// Capture completion revision used for deterministic latest fencing.
+    /// This is not local ingestion or replay time.
     pub updated_at_ns: u64,
+    /// First local durable ingestion of this attempt content.
+    #[serde(default)]
+    pub ingested_at: Option<String>,
+    #[serde(default)]
+    pub ingested_at_ns: Option<u64>,
+    /// Latest exact replay/admission check of the same capture content.
+    /// Replay metadata never creates a new capture or observation identity.
+    #[serde(default)]
+    pub last_replayed_at: Option<String>,
+    #[serde(default)]
+    pub last_replayed_at_ns: Option<u64>,
     pub capture: XrdCaptureResult,
 }
 
@@ -251,177 +244,63 @@ fn rfc3339_from_unix_ns(ns: u64) -> Option<String> {
         .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
 }
 
-async fn connect_channel(conn_security: &ConnSecurity, target: &str) -> Result<Channel> {
-    let endpoint = format!("{}://{}", conn_security.scheme(), target);
-    let mut builder = Channel::from_shared(endpoint.clone())
-        .context("invalid gNMI endpoint")?
-        .timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS));
-    if let Some(tls) = conn_security.client_tls_config()? {
-        builder = builder.tls_config(tls).context("gNMI TLS config failed")?;
-    }
-    let channel = builder
-        .connect()
-        .await
-        .with_context(|| format!("failed to connect to {endpoint}"))?;
-    if !conn_security.effective.is_tls() {
-        metrics::counter!(
-            "bonsai_gnmi_plaintext_dial_total",
-            "mode" => conn_security.effective.label()
-        )
-        .increment(1);
-    }
-    Ok(channel)
-}
-
-fn auth_request<T>(
-    mut req: tonic::Request<T>,
-    username: Option<&str>,
-    password: Option<&str>,
-) -> Result<tonic::Request<T>> {
-    crate::gnmi_security::validate_auth_metadata(username, password)?;
-    if let Some(u) = username {
-        req.metadata_mut().insert(
-            "username",
-            MetadataValue::try_from(u).context("invalid username metadata")?,
-        );
-    }
-    if let Some(p) = password {
-        req.metadata_mut().insert(
-            "password",
-            MetadataValue::try_from(p).context("invalid password metadata")?,
-        );
-    }
-    Ok(req)
-}
-
-fn path_json(path: Option<&Path>) -> Value {
-    let Some(path) = path else {
-        return json!({"elem": []});
+fn xrd_once_profile() -> crate::model_driven_acquisition::ModelDrivenOnceProfile {
+    use crate::proto::gnmi::{ModelData, PathElem};
+    let model = |name: &str, version: &str| ModelData {
+        name: name.into(),
+        organization: "OpenConfig working group".into(),
+        version: version.into(),
     };
-    json!({
-        "origin": path.origin,
-        "target": path.target,
-        "elem": path.elem.iter().map(|elem| json!({
-            "name": elem.name,
-            "key": elem.key,
-        })).collect::<Vec<_>>()
-    })
-}
-
-fn response_to_capture_json(
-    response: &crate::proto::gnmi::SubscribeResponse,
-) -> std::result::Result<Value, String> {
-    match response.response.as_ref() {
-        Some(subscribe_response::Response::SyncResponse(sync)) => {
-            if !sync {
-                return Err("typed protobuf sync_response was false".into());
-            }
-            Ok(json!({"sync_response": true}))
-        }
-        Some(subscribe_response::Response::Update(notification)) => {
-            if notification.atomic {
-                return Err("typed protobuf atomic notification unsupported".into());
-            }
-            let timestamp = u64::try_from(notification.timestamp)
-                .map_err(|_| "typed protobuf notification timestamp is negative".to_string())?;
-            let updates = notification
-                .update
-                .iter()
-                .map(|update| {
-                    let val = match update.val.as_ref().and_then(|v| v.value.as_ref()) {
-                        Some(typed_value::Value::JsonIetfVal(bytes)) => {
-                            json!({"json_ietf_val": base64::engine::general_purpose::STANDARD.encode(bytes)})
-                        }
-                        _ => return Err("typed protobuf update value is not JSON_IETF".to_string()),
-                    };
-                    Ok(json!({
-                        "path": path_json(update.path.as_ref()),
-                        "val": val,
-                        "duplicates": update.duplicates,
-                    }))
-                })
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let mut out = json!({
-                "timestamp": timestamp.to_string(),
-                "update": updates,
-            });
-            if let Some(prefix) = notification.prefix.as_ref() {
-                out["prefix"] = path_json(Some(prefix));
-            }
-            if !notification.delete.is_empty() {
-                out["delete"] = Value::Array(
-                    notification
-                        .delete
-                        .iter()
-                        .map(|p| path_json(Some(p)))
-                        .collect(),
-                );
-            }
-            Ok(out)
-        }
-        Some(subscribe_response::Response::Error(_)) => {
-            Err("typed protobuf response carried deprecated error variant".into())
-        }
-        None => Err("typed protobuf response carried no response variant".into()),
+    crate::model_driven_acquisition::ModelDrivenOnceProfile {
+        profile_id: XRD_INTERFACE_PROFILE,
+        acquisition_contract: XRD_OC_ACQUISITION_CONTRACT,
+        subscription_path: XRD_SUBSCRIPTION_PATH,
+        origin: "openconfig-interfaces",
+        path: vec![
+            PathElem {
+                name: "interfaces".into(),
+                key: Default::default(),
+            },
+            PathElem {
+                name: "interface".into(),
+                key: [("name".to_string(), "*".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        ],
+        use_models: vec![
+            model("openconfig-interfaces", "3.0.0"),
+            model("openconfig-if-ip", "3.5.0"),
+            model("openconfig-if-ethernet", "2.12.1"),
+        ],
+        required_models: vec![
+            ("openconfig-interfaces", "3.0.0"),
+            ("openconfig-if-ip", "3.5.0"),
+            ("openconfig-if-ethernet", "2.12.1"),
+            ("cisco-xr-openconfig-interfaces-deviations", "2024-02-21"),
+        ],
     }
 }
 
-fn subscription_request() -> SubscribeRequest {
-    let interface = PathElem {
-        name: "interface".into(),
-        key: BTreeMap::from([("name".to_string(), "*".to_string())])
-            .into_iter()
-            .collect(),
-    };
-    SubscribeRequest {
-        request: Some(subscribe_request::Request::Subscribe(SubscriptionList {
-            prefix: None,
-            subscription: vec![Subscription {
-                path: Some(Path {
-                    element: Vec::new(),
-                    origin: "openconfig-interfaces".into(),
-                    elem: vec![
-                        PathElem {
-                            name: "interfaces".into(),
-                            key: Default::default(),
-                        },
-                        interface,
-                    ],
-                    target: String::new(),
-                }),
-                mode: SubscriptionMode::TargetDefined as i32,
-                sample_interval: 0,
-                suppress_redundant: false,
-                heartbeat_interval: 0,
-            }],
-            qos: None,
-            mode: subscription_list::Mode::Once as i32,
-            allow_aggregation: false,
-            use_models: vec![
-                ModelData {
-                    name: "openconfig-interfaces".into(),
-                    organization: "OpenConfig working group".into(),
-                    version: "3.0.0".into(),
-                },
-                ModelData {
-                    name: "openconfig-if-ip".into(),
-                    organization: "OpenConfig working group".into(),
-                    version: "3.5.0".into(),
-                },
-                ModelData {
-                    name: "openconfig-if-ethernet".into(),
-                    organization: "OpenConfig working group".into(),
-                    version: "2.12.1".into(),
-                },
-            ],
-            encoding: Encoding::JsonIetf as i32,
-            updates_only: false,
-        })),
-        extension: Vec::new(),
+fn map_transport_outcome(
+    outcome: crate::model_driven_acquisition::OnceTransportOutcome,
+) -> XrdCaptureOutcome {
+    use crate::model_driven_acquisition::OnceTransportOutcome as T;
+    match outcome {
+        T::MissingSchemaPrerequisites => XrdCaptureOutcome::MissingSchemaPrerequisites,
+        T::AuthorizationDenied => XrdCaptureOutcome::AuthorizationDenied,
+        T::CompletedWithinScope => XrdCaptureOutcome::CompletedWithinScope,
+        T::Partial => XrdCaptureOutcome::Partial,
+        T::Truncated => XrdCaptureOutcome::Truncated,
+        T::Malformed => XrdCaptureOutcome::Malformed,
+        T::TimedOut => XrdCaptureOutcome::TimedOut,
+        T::Cancelled => XrdCaptureOutcome::Cancelled,
+        T::TransportFailed => XrdCaptureOutcome::TransportFailed,
     }
 }
 
-/// Execute one bounded typed-protobuf Subscribe ONCE acquisition and normalize it.
+/// Execute one bounded typed-protobuf Subscribe ONCE acquisition through the
+/// reusable model-driven transport seam and normalize it with the XRd adapter.
 /// Network access remains caller-authorized; this function does not resolve
 /// inventory scope or mutate persistence by itself.
 pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
@@ -443,6 +322,14 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         started_at_ns: started_ns,
         connected_at: None,
         sync_at: None,
+        first_response_received_at: None,
+        first_response_received_at_ns: None,
+        last_response_received_at: None,
+        last_response_received_at_ns: None,
+        gnmi_version: None,
+        advertised_model_revisions: BTreeMap::new(),
+        transport_completed_at: None,
+        transport_completed_at_ns: None,
         completed_at: String::new(),
         completed_at_ns: 0,
         response_count: 0,
@@ -465,172 +352,125 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
             result.completed_at = rfc3339_from_unix_ns(done).unwrap_or_else(rfc3339_now);
         };
 
-    let channel = match connect_channel(&req.conn_security, &req.target.address).await {
-        Ok(channel) => channel,
-        Err(e) => {
-            finish(
-                XrdCaptureOutcome::TransportFailed,
-                Some(format!("{e:#}")),
-                &mut result,
-            );
-            return result;
-        }
-    };
-    result.connected_at = Some(rfc3339_now());
-    let mut client = GNmiClient::new(channel);
-    let caps = match auth_request(
-        tonic::Request::new(CapabilityRequest::default()),
-        req.username.as_deref(),
-        req.password.as_deref(),
+    // Applied inventory acquisition authority precedes any Subscribe RPC.
+    // `Disabled` means no acquisition for the target, including this manual
+    // fixed-profile snapshot; the read-only feature must not become a bypass
+    // around an explicit inventory/plan disablement.
+    if matches!(
+        req.target.acquisition,
+        crate::config::AcquisitionMode::Disabled
     ) {
-        Ok(cap_req) => match client.capabilities(cap_req).await {
-            Ok(response) => response.into_inner(),
-            Err(e) => {
-                finish(
-                    XrdCaptureOutcome::MissingSchemaPrerequisites,
-                    Some(format!("capabilities probe failed: {e}")),
-                    &mut result,
-                );
-                return result;
-            }
-        },
-        Err(e) => {
-            finish(
-                XrdCaptureOutcome::AuthorizationDenied,
-                Some(format!("{e:#}")),
-                &mut result,
-            );
-            return result;
-        }
-    };
-    let qualification = match qualify_xrd_profile(&req.target, &caps) {
-        Ok(q) => q,
-        Err(e) => {
-            finish(XrdCaptureOutcome::UnsupportedProfile, Some(e), &mut result);
-            return result;
-        }
-    };
-    result.exact_artifact = qualification.exact_artifact;
-    result.qualification_disposition = qualification.disposition.clone();
-    result.model_revisions = qualification.model_revisions.clone();
-    result.outcome = XrdCaptureOutcome::Acquiring.as_str().into();
-
-    let (tx, rx) = tokio::sync::mpsc::channel(1);
-    if tx.send(subscription_request()).await.is_err() {
         finish(
-            XrdCaptureOutcome::TransportFailed,
-            Some("failed to submit typed subscribe request".into()),
+            XrdCaptureOutcome::AuthorizationDenied,
+            Some("target acquisition mode is disabled; no Subscribe RPC is authorized".into()),
             &mut result,
         );
         return result;
     }
-    drop(tx);
-    let stream = ReceiverStream::new(rx);
-    let sub_req = match auth_request(
-        tonic::Request::new(stream),
-        req.username.as_deref(),
-        req.password.as_deref(),
-    ) {
-        Ok(v) => v,
-        Err(e) => {
-            finish(
-                XrdCaptureOutcome::AuthorizationDenied,
-                Some(format!("{e:#}")),
-                &mut result,
-            );
-            return result;
-        }
-    };
-    let mut inbound = match client.subscribe(sub_req).await {
-        Ok(response) => response.into_inner(),
-        Err(e) => {
-            finish(
-                XrdCaptureOutcome::TransportFailed,
-                Some(format!("subscribe RPC failed: {e}")),
-                &mut result,
-            );
-            return result;
-        }
-    };
 
-    let mut responses = Vec::new();
-    let mut sync_seen = false;
-    let mut aggregate_bytes = 0usize;
-    let mut terminal_detail = None::<String>;
-    let read_result = tokio::time::timeout(Duration::from_secs(ACQUIRE_TIMEOUT_SECS), async {
-        loop {
-            match inbound.message().await {
-                Ok(Some(response)) => {
-                    if responses.len() >= MAX_RESPONSES {
-                        terminal_detail = Some(format!("response count exceeded {MAX_RESPONSES}"));
-                        return XrdCaptureOutcome::Truncated;
-                    }
-                    let capture_json = match response_to_capture_json(&response) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            terminal_detail = Some(e);
-                            return XrdCaptureOutcome::Malformed;
-                        }
-                    };
-                    let encoded = capture_json.to_string();
-                    aggregate_bytes = aggregate_bytes.saturating_add(encoded.len());
-                    if aggregate_bytes > MAX_AGGREGATE_CAPTURE_BYTES {
-                        terminal_detail = Some(format!(
-                            "aggregate capture bytes exceeded {MAX_AGGREGATE_CAPTURE_BYTES}"
-                        ));
-                        return XrdCaptureOutcome::Truncated;
-                    }
-                    if let Some(subscribe_response::Response::Update(ref n)) = response.response {
-                        result.update_count = result.update_count.saturating_add(n.update.len());
-                    }
-                    if matches!(
-                        response.response,
-                        Some(subscribe_response::Response::SyncResponse(true))
-                    ) {
-                        sync_seen = true;
-                        result.sync_at = Some(rfc3339_now());
-                    }
-                    responses.push(capture_json);
-                    if sync_seen {
-                        return XrdCaptureOutcome::CompletedWithinScope;
-                    }
-                }
-                Ok(None) => {
-                    return if sync_seen {
-                        XrdCaptureOutcome::CompletedWithinScope
-                    } else {
-                        terminal_detail =
-                            Some("transport terminated before initial synchronization".into());
-                        XrdCaptureOutcome::Partial
-                    };
-                }
-                Err(e) => {
-                    terminal_detail = Some(format!("subscribe stream error: {e}"));
-                    return XrdCaptureOutcome::TransportFailed;
-                }
-            }
+    // Exact immutable artifact qualification is inventory-authority evidence
+    // and is evaluated before any network acquisition. Manual platform or
+    // version assertions never manufacture release identity. Declared vendor
+    // and inventory-platform labels are admission evidence too: either may be
+    // absent when inventory only carries the immutable artifact, but a present
+    // non-Cisco/non-XRd label is a contradiction and fails closed.
+    let declared_labels = [
+        req.target.vendor.as_deref(),
+        req.target.inventory_platform.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|label| !label.is_empty())
+    .map(str::to_ascii_lowercase)
+    .collect::<Vec<_>>();
+    if declared_labels.iter().any(|label| {
+        !(label.contains("xrd")
+            || label.contains("iosxr")
+            || label.contains("ios-xr")
+            || label.contains("cisco"))
+    }) {
+        finish(
+            XrdCaptureOutcome::UnsupportedProfile,
+            Some(format!(
+                "declared inventory platform/vendor labels {declared_labels:?} conflict with the exact XRd artifact boundary"
+            )),
+            &mut result,
+        );
+        return result;
+    }
+    match req.target.software_build.as_deref().map(str::trim) {
+        Some(XRD_EXACT_ARTIFACT) => {
+            result.exact_artifact = true;
+            result.qualification_disposition =
+                "experimental_exact_inventory_artifact_shadow".into();
         }
-    })
+        Some(other) => {
+            finish(
+                XrdCaptureOutcome::UnsupportedProfile,
+                Some(format!(
+                    "inventory software artifact '{other}' is not the exact qualified XRd artifact"
+                )),
+                &mut result,
+            );
+            return result;
+        }
+        None => {
+            finish(
+                XrdCaptureOutcome::UnsupportedProfile,
+                Some("exact immutable inventory software artifact is absent; manual version assertions are not release qualification".into()),
+                &mut result,
+            );
+            return result;
+        }
+    }
+
+    result.outcome = XrdCaptureOutcome::Acquiring.as_str().into();
+    let transport = crate::model_driven_acquisition::subscribe_once_capture(
+        &xrd_once_profile(),
+        crate::model_driven_acquisition::OnceTransportRequest {
+            target_address: req.target.address.clone(),
+            username: req.username.clone(),
+            password: req.password.clone(),
+            conn_security: req.conn_security.clone(),
+            cancellation: req.cancellation.clone(),
+            limits: crate::model_driven_acquisition::OnceTransportLimits {
+                connect_timeout: Duration::from_secs(CONNECT_TIMEOUT_SECS),
+                acquire_timeout: Duration::from_secs(ACQUIRE_TIMEOUT_SECS),
+                max_responses: MAX_RESPONSES,
+                max_response_bytes: MAX_STORED_BYTES,
+                max_aggregate_capture_bytes: MAX_AGGREGATE_CAPTURE_BYTES,
+            },
+        },
+    )
     .await;
-    let transport_outcome = match read_result {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            terminal_detail = Some(format!(
-                "acquisition deadline {ACQUIRE_TIMEOUT_SECS}s elapsed"
-            ));
-            XrdCaptureOutcome::TimedOut
-        }
-    };
-    result.response_count = responses.len();
-    let capture = json!({
-        "ok": transport_outcome == XrdCaptureOutcome::CompletedWithinScope,
-        "error": if transport_outcome == XrdCaptureOutcome::CompletedWithinScope { Value::Null } else { json!(terminal_detail.clone().unwrap_or_else(|| transport_outcome.as_str().into())) },
-        "count": responses.len(),
-        "responses": responses,
-    })
-    .to_string();
-    result.capture_bytes = capture.len();
-    result.capture_sha256 = hex::encode(Sha256::digest(capture.as_bytes()));
+    let transport_outcome = map_transport_outcome(transport.outcome);
+    result.connected_at = transport.connected_at_ns.and_then(rfc3339_from_unix_ns);
+    result.sync_at = transport.sync_at_ns.and_then(rfc3339_from_unix_ns);
+    result.first_response_received_at_ns = transport.first_response_received_at_ns;
+    result.first_response_received_at = transport
+        .first_response_received_at_ns
+        .and_then(rfc3339_from_unix_ns);
+    result.last_response_received_at_ns = transport.last_response_received_at_ns;
+    result.last_response_received_at = transport
+        .last_response_received_at_ns
+        .and_then(rfc3339_from_unix_ns);
+    if let Some(caps) = transport.capabilities.as_ref() {
+        result.gnmi_version = Some(caps.g_nmi_version.clone());
+        result.advertised_model_revisions = caps
+            .supported_models
+            .iter()
+            .map(|model| (model.name.clone(), model.version.clone()))
+            .collect();
+    }
+    result.transport_completed_at_ns = Some(transport.transport_completed_at_ns);
+    result.transport_completed_at = rfc3339_from_unix_ns(transport.transport_completed_at_ns);
+    result.response_count = transport.response_count;
+    result.update_count = transport.update_count;
+    result.capture_bytes = transport.capture_bytes;
+    result.capture_sha256 = transport.capture_sha256.clone();
+    result.model_revisions = transport.model_revisions.clone();
+    let capture = transport.capture_json;
 
     let capture_outcome = match transport_outcome {
         XrdCaptureOutcome::CompletedWithinScope => CaptureOutcome::Complete,
@@ -649,7 +489,7 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         &observed_at,
     );
     context.network_namespace = Some("default");
-    context.platform = Some("xrd");
+    context.platform = Some("cisco.iosxr");
     context.release_build = req.target.software_build.as_deref();
     context.session_epoch = 0;
     context.sequence = req.execution_generation;
@@ -663,14 +503,48 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         capture: command,
         acquisition_contract: XRD_OC_ACQUISITION_CONTRACT,
     };
-    let output = crate::xrd_openconfig_interfaces::normalize_xrd_openconfig_interfaces(
+    // Dispatch through the existing receipt-bound normalizer registry rather
+    // than calling the parser as an ad-hoc production shortcut. The exact
+    // inventory artifact selects the approved XRd 24.4.2 profile, while the
+    // dispatch remains explicitly experimental because the device capture does
+    // not itself report exact release/build identity.
+    let selection = builtin_registry().select_receipt(&ProfileQuery {
+        platform: "cisco.iosxr".into(),
+        version: "24.4.2".into(),
+        release: None,
+        hardware: None,
+    });
+    let run = match NormalizerRegistry::builtin().dispatch_xrd_openconfig_experimental(
+        &selection,
+        "interfaces.openconfig_gnmi",
         &obs,
-        NormalizerLimits::default(),
-    );
+    ) {
+        Ok(run) => run,
+        Err(e) => {
+            finish(
+                XrdCaptureOutcome::MissingSchemaPrerequisites,
+                Some(format!(
+                    "receipt-bound XRd normalizer dispatch failed closed: {e:?}"
+                )),
+                &mut result,
+            );
+            return result;
+        }
+    };
+    let output = run.output;
+    // Durable/API `typed_facts` are retained interface-entity facts. Global
+    // fail-closed control facts remain represented through outcome, failure
+    // detail and normalization report rather than masquerading as interface
+    // evidence.
     result.typed_facts = output
         .facts
         .iter()
         .filter_map(|fact| serde_json::to_value(fact).ok())
+        .filter(|fact| {
+            fact.pointer("/subject/entity")
+                .and_then(Value::as_str)
+                .is_some_and(|entity| !entity.is_empty())
+        })
         .collect();
     let payload_state = output
         .facts
@@ -687,17 +561,30 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         entities_omitted: output.report.entities_omitted,
         output_facts_omitted: output.report.output_facts_omitted,
         payload_state,
+        normalizer_id: Some(run.normalizer_id.clone()),
+        parser_revision: Some(run.normalizer_revision.clone()),
+        mapping_revision: run.mapping_revision.clone(),
+        dispatch_profile_id: Some(run.profile_id.clone()),
+        dispatch_profile_fingerprint: run.profile_fingerprint.clone(),
+        dispatch_qualification: Some(format!("{:?}", run.qualification)),
+        qualification_limitations: run.qualification_limitations.clone(),
         report: serde_json::to_value(&output.report).unwrap_or(Value::Null),
     });
 
+    let invalid_input = output
+        .facts
+        .iter()
+        .any(|fact| fact.payload.state == Some(PayloadState::InvalidInput));
     let final_outcome = if transport_outcome != XrdCaptureOutcome::CompletedWithinScope {
         transport_outcome
+    } else if invalid_input {
+        XrdCaptureOutcome::Malformed
     } else if output.report.facts_rejected > 0 || output.report.invalid_entities > 0 {
         XrdCaptureOutcome::Partial
     } else {
         XrdCaptureOutcome::CompletedWithinScope
     };
-    finish(final_outcome, terminal_detail, &mut result);
+    finish(final_outcome, transport.failure_detail, &mut result);
     result
 }
 
@@ -735,4 +622,812 @@ pub fn attempt_item(attempt: &StoredXrdInterfaceAttempt) -> Result<crate::graph:
         enabled: true,
         created_by: "xrd-openconfig-interface-acquisition".into(),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XrdEvidenceWriteDisposition {
+    Published,
+    ReplayedSameCapture,
+    /// A concurrently published newer attempt already occupies the latest
+    /// record; the older completion was serialized but is not current.
+    RetainedNewerCapture,
+}
+
+fn attempt_record_capture_completed_at_ns(record: &crate::graph::ConfigItemRecord) -> Result<u64> {
+    let attempt: StoredXrdInterfaceAttempt = serde_json::from_str(&record.content_json)?;
+    Ok(attempt.capture.completed_at_ns)
+}
+
+/// Persist one XRd capture through the existing compare/write config-item
+/// transaction boundary. Observation records are mutable latest-usable state,
+/// not immutable historical evidence; every attempt is represented in the
+/// latest-attempt record. A repeated capture identity is replay-safe only when
+/// its content digest is identical; contradictory same-identity content is
+/// rejected rather than overwriting history.
+pub async fn persist_capture_evidence(
+    store: &crate::graph::GraphStore,
+    capture: &XrdCaptureResult,
+) -> Result<XrdEvidenceWriteDisposition> {
+    let device_id = capture.device_id.clone();
+    let namespace = "default".to_string();
+    let updated_at_ns = capture.completed_at_ns;
+    let ingested_at_ns = unix_ns_now();
+    let ingested_at = rfc3339_from_unix_ns(ingested_at_ns);
+    let attempt = StoredXrdInterfaceAttempt {
+        attempt_id: latest_attempt_id(&device_id, &namespace),
+        device_id: device_id.clone(),
+        network_namespace: namespace.clone(),
+        updated_at_ns,
+        ingested_at: ingested_at.clone(),
+        ingested_at_ns: Some(ingested_at_ns),
+        last_replayed_at: None,
+        last_replayed_at_ns: None,
+        capture: capture.clone(),
+    };
+    let observation = StoredXrdInterfaceObservation {
+        observation_id: observation_id(&device_id, &namespace),
+        device_id,
+        network_namespace: namespace,
+        updated_at_ns,
+        ingested_at: ingested_at.clone(),
+        ingested_at_ns: Some(ingested_at_ns),
+        last_replayed_at: None,
+        last_replayed_at_ns: None,
+        latest_capture: capture.clone(),
+    };
+    let attempt_record = attempt_item(&attempt)?;
+    let usable = capture.outcome == XrdCaptureOutcome::CompletedWithinScope.as_str();
+    let observation_record = if usable {
+        Some(observation_item(&observation)?)
+    } else {
+        None
+    };
+    let capture_identity = capture.capture_id.clone();
+    let capture_value = serde_json::to_value(capture)?;
+    let replayed_at_ns = ingested_at_ns;
+    let replayed_at = ingested_at.clone();
+    let replay_attempt_template = attempt.clone();
+    let replay_observation_template = observation.clone();
+    let ids = vec![
+        attempt_record.id.clone(),
+        observation.observation_id.clone(),
+    ];
+    store
+        .compare_write_config_items(ids, move |existing| {
+            for record in existing.values().flatten() {
+                if ![XRD_CAPTURE_ATTEMPT_CLASS, XRD_CAPTURE_OBSERVATION_CLASS]
+                    .contains(&record.config_class.as_str())
+                {
+                    bail!("stored XRd evidence class conflict")
+                }
+            }
+            if let Some(Some(old)) = existing.get(&attempt_record.id) {
+                let old_attempt =
+                    serde_json::from_str::<StoredXrdInterfaceAttempt>(&old.content_json).map_err(
+                        |_| anyhow::anyhow!("stored XRd latest-attempt evidence is undecodable"),
+                    )?;
+                if old_attempt.capture.capture_id == capture_identity {
+                    if serde_json::to_value(&old_attempt.capture)? != capture_value {
+                        bail!("contradictory content for same XRd capture identity")
+                    }
+                    // Exact replay is not a new capture and must not forge a
+                    // new observation time. Preserve first ingestion while
+                    // recording this admission check as distinct replay
+                    // metadata inside the existing mutable latest records.
+                    let mut replay_attempt = replay_attempt_template.clone();
+                    replay_attempt.ingested_at = old_attempt
+                        .ingested_at
+                        .clone()
+                        .or_else(|| replay_attempt.ingested_at.clone());
+                    replay_attempt.ingested_at_ns =
+                        old_attempt.ingested_at_ns.or(replay_attempt.ingested_at_ns);
+                    replay_attempt.last_replayed_at = replayed_at.clone();
+                    replay_attempt.last_replayed_at_ns = Some(replayed_at_ns);
+                    let mut writes = vec![attempt_item(&replay_attempt)?];
+                    if let Some(record) = observation_record.clone() {
+                        let mut replay_observation = replay_observation_template.clone();
+                        if let Some(Some(old_observation_record)) = existing.get(&record.id) {
+                            let old_observation =
+                                serde_json::from_str::<StoredXrdInterfaceObservation>(
+                                    &old_observation_record.content_json,
+                                )
+                                .map_err(|_| {
+                                    anyhow::anyhow!(
+                                        "stored XRd shadow observation evidence is undecodable"
+                                    )
+                                })?;
+                            replay_observation.ingested_at = old_observation
+                                .ingested_at
+                                .clone()
+                                .or_else(|| replay_observation.ingested_at.clone());
+                            replay_observation.ingested_at_ns = old_observation
+                                .ingested_at_ns
+                                .or(replay_observation.ingested_at_ns);
+                        }
+                        replay_observation.last_replayed_at = replayed_at.clone();
+                        replay_observation.last_replayed_at_ns = Some(replayed_at_ns);
+                        writes.push(observation_item(&replay_observation)?);
+                    }
+                    return Ok((writes, XrdEvidenceWriteDisposition::ReplayedSameCapture));
+                }
+                // Compare/write serialization is the concurrency boundary.
+                // Keep the deterministically newest completion as latest;
+                // an older in-flight capture must not overwrite newer
+                // authority merely because it finished persistence later.
+                let old_order = (
+                    old_attempt.capture.completed_at_ns,
+                    old_attempt.capture.capture_id.clone(),
+                );
+                let new_order = (
+                    attempt_record_capture_completed_at_ns(&attempt_record)?,
+                    capture_identity.clone(),
+                );
+                if old_order >= new_order {
+                    return Ok((
+                        Vec::new(),
+                        XrdEvidenceWriteDisposition::RetainedNewerCapture,
+                    ));
+                }
+            }
+            let mut writes = vec![attempt_record.clone()];
+            if let Some(record) = observation_record.clone() {
+                writes.push(record);
+            }
+            Ok((writes, XrdEvidenceWriteDisposition::Published))
+        })
+        .await
+}
+
+#[cfg(test)]
+mod production_path_tests {
+    use super::*;
+    use crate::proto::gnmi::g_nmi_server::{GNmi, GNmiServer};
+    use crate::proto::gnmi::{
+        CapabilityRequest, CapabilityResponse, Encoding, GetRequest, GetResponse, ModelData,
+        Notification, SetRequest, SetResponse, SubscribeResponse, Update, subscribe_request,
+        subscribe_response, subscription_list, typed_value,
+    };
+    use base64::Engine as _;
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::sync::mpsc;
+    use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+    use tonic::{Request, Response, Status, Streaming, transport::Server};
+
+    static XRD_STORE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    const GENUINE: &str = include_str!(
+        "../tests/fixtures/bn025/xrd-openconfig-interfaces/openconfig-interface-root-subscribe-xrd-24.4.2.json"
+    );
+
+    fn json_path(value: &Value) -> crate::proto::gnmi::Path {
+        crate::proto::gnmi::Path {
+            origin: value
+                .get("origin")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            elem: value
+                .get("elem")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|elem| crate::proto::gnmi::PathElem {
+                    name: elem
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .into(),
+                    key: elem
+                        .get("key")
+                        .and_then(Value::as_object)
+                        .map(|obj| {
+                            obj.iter()
+                                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.into())))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn typed_response(value: &Value) -> SubscribeResponse {
+        if value.get("sync_response").and_then(Value::as_bool) == Some(true) {
+            return SubscribeResponse {
+                response: Some(subscribe_response::Response::SyncResponse(true)),
+                extension: Vec::new(),
+            };
+        }
+        let updates = value
+            .get("update")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|u| Update {
+                path: u.get("path").map(json_path),
+                val: Some(crate::proto::gnmi::TypedValue {
+                    value: Some(typed_value::Value::JsonIetfVal(
+                        base64::engine::general_purpose::STANDARD
+                            .decode(
+                                u.pointer("/val/json_ietf_val")
+                                    .and_then(Value::as_str)
+                                    .expect("fixture json_ietf_val"),
+                            )
+                            .expect("fixture base64"),
+                    )),
+                }),
+                duplicates: u.get("duplicates").and_then(Value::as_u64).unwrap_or(0) as u32,
+                ..Default::default()
+            })
+            .collect();
+        SubscribeResponse {
+            response: Some(subscribe_response::Response::Update(Notification {
+                timestamp: value
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse().ok())
+                    .expect("fixture timestamp"),
+                prefix: value.get("prefix").map(json_path),
+                update: updates,
+                ..Default::default()
+            })),
+            extension: Vec::new(),
+        }
+    }
+
+    struct ScriptedGnmi {
+        caps: CapabilityResponse,
+        responses: Vec<SubscribeResponse>,
+        requests: Arc<StdMutex<Vec<crate::proto::gnmi::SubscribeRequest>>>,
+        capability_error: Option<Status>,
+        subscribe_error: Option<Status>,
+    }
+
+    #[tonic::async_trait]
+    impl GNmi for ScriptedGnmi {
+        async fn capabilities(
+            &self,
+            _request: Request<CapabilityRequest>,
+        ) -> Result<Response<CapabilityResponse>, Status> {
+            if let Some(error) = &self.capability_error {
+                return Err(error.clone());
+            }
+            Ok(Response::new(self.caps.clone()))
+        }
+
+        type SubscribeStream = ReceiverStream<Result<SubscribeResponse, Status>>;
+
+        async fn subscribe(
+            &self,
+            request: Request<Streaming<crate::proto::gnmi::SubscribeRequest>>,
+        ) -> Result<Response<Self::SubscribeStream>, Status> {
+            if let Some(error) = &self.subscribe_error {
+                return Err(error.clone());
+            }
+            let mut inbound = request.into_inner();
+            let (tx, rx) = mpsc::channel(16);
+            let requests = Arc::clone(&self.requests);
+            let responses = self.responses.clone();
+            tokio::spawn(async move {
+                if let Ok(Some(first)) = inbound.message().await {
+                    requests.lock().unwrap().push(first);
+                    for response in responses {
+                        if tx.send(Ok(response)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            Ok(Response::new(ReceiverStream::new(rx)))
+        }
+
+        async fn get(
+            &self,
+            _request: Request<GetRequest>,
+        ) -> Result<Response<GetResponse>, Status> {
+            Err(Status::unimplemented("get"))
+        }
+        async fn set(
+            &self,
+            _request: Request<SetRequest>,
+        ) -> Result<Response<SetResponse>, Status> {
+            Err(Status::unimplemented("set"))
+        }
+    }
+
+    fn exact_caps() -> CapabilityResponse {
+        let model = |name: &str, version: &str| ModelData {
+            name: name.into(),
+            organization: "controlled-test".into(),
+            version: version.into(),
+        };
+        CapabilityResponse {
+            supported_models: vec![
+                model("openconfig-interfaces", "3.0.0"),
+                model("openconfig-if-ip", "3.5.0"),
+                model("openconfig-if-ethernet", "2.12.1"),
+                model("cisco-xr-openconfig-interfaces-deviations", "2024-02-21"),
+            ],
+            supported_encodings: vec![Encoding::JsonIetf as i32],
+            g_nmi_version: "0.10.0".into(),
+            ..Default::default()
+        }
+    }
+
+    async fn start_server(
+        caps: CapabilityResponse,
+        responses: Vec<SubscribeResponse>,
+    ) -> (
+        String,
+        Arc<StdMutex<Vec<crate::proto::gnmi::SubscribeRequest>>>,
+    ) {
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        let service = ScriptedGnmi {
+            caps,
+            responses,
+            requests: Arc::clone(&requests),
+            capability_error: None,
+            subscribe_error: None,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            Server::builder()
+                .add_service(GNmiServer::new(service))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+        (address, requests)
+    }
+
+    async fn start_server_with_capability_error(
+        error: Status,
+    ) -> (
+        String,
+        Arc<StdMutex<Vec<crate::proto::gnmi::SubscribeRequest>>>,
+    ) {
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        let service = ScriptedGnmi {
+            caps: exact_caps(),
+            responses: Vec::new(),
+            requests: Arc::clone(&requests),
+            capability_error: Some(error),
+            subscribe_error: None,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            Server::builder()
+                .add_service(GNmiServer::new(service))
+                .serve_with_incoming(TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+        (address, requests)
+    }
+
+    fn target(address: &str) -> TargetConfig {
+        TargetConfig {
+            address: address.into(),
+            enabled: true,
+            software_build: Some(XRD_EXACT_ARTIFACT.into()),
+            ..Default::default()
+        }
+    }
+
+    fn request(target: TargetConfig) -> XrdCaptureRequest {
+        XrdCaptureRequest {
+            target,
+            username: None,
+            password: None,
+            conn_security: ConnSecurity::plaintext(true),
+            cancellation: None,
+            collector_id: "core-test".into(),
+            capture_id: "capture-test".into(),
+            execution_generation: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn production_once_path_replays_genuine_xrd_capture_and_publishes_typed_facts() {
+        let envelope: Value = serde_json::from_str(GENUINE).unwrap();
+        let scripted = envelope["responses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(typed_response)
+            .collect::<Vec<_>>();
+        let (address, requests) = start_server(exact_caps(), scripted).await;
+        let result = acquire_once(request(target(&address))).await;
+        assert_eq!(result.outcome, "completed_within_scope", "{result:?}");
+        assert_eq!(result.response_count, 9);
+        assert_eq!(result.typed_facts.len(), 2);
+        assert!(result.exact_artifact);
+        assert!(result.shadow_only);
+        assert_eq!(
+            result
+                .model_revisions
+                .get("openconfig-interfaces")
+                .map(String::as_str),
+            Some("3.0.0")
+        );
+        let mgmt = result
+            .typed_facts
+            .iter()
+            .find(|fact| {
+                fact.pointer("/subject/entity").and_then(Value::as_str)
+                    == Some("MgmtEth0/RP0/CPU0/0")
+            })
+            .expect("management typed fact");
+        assert_eq!(
+            mgmt.pointer("/payload/fields/mtu/value")
+                .and_then(Value::as_u64),
+            Some(1514)
+        );
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let Some(subscribe_request::Request::Subscribe(list)) = requests[0].request.as_ref() else {
+            panic!("expected subscribe list")
+        };
+        assert_eq!(list.mode, subscription_list::Mode::Once as i32);
+        assert_eq!(list.encoding, Encoding::JsonIetf as i32);
+        assert!(!list.allow_aggregation);
+        assert_eq!(list.subscription.len(), 1);
+        let path = list.subscription[0].path.as_ref().unwrap();
+        assert_eq!(path.origin, "openconfig-interfaces");
+        assert_eq!(path.elem.len(), 2);
+        assert_eq!(path.elem[1].key.get("name").map(String::as_str), Some("*"));
+        assert!(
+            list.use_models
+                .iter()
+                .any(|m| m.name == "openconfig-interfaces" && m.version == "3.0.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn production_once_missing_required_model_is_fail_closed() {
+        let mut caps = exact_caps();
+        caps.supported_models
+            .retain(|m| m.name != "openconfig-if-ethernet");
+        let (address, requests) = start_server(caps, Vec::new()).await;
+        let result = acquire_once(request(target(&address))).await;
+        assert_eq!(result.outcome, "missing_schema_prerequisites");
+        assert!(
+            result
+                .typed_facts
+                .iter()
+                .all(|fact| fact.pointer("/subject/entity").is_none_or(Value::is_null))
+        );
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn production_once_permission_denied_is_authorization_failure_not_schema_success() {
+        let (address, requests) =
+            start_server_with_capability_error(Status::permission_denied("bad credentials")).await;
+        let result = acquire_once(request(target(&address))).await;
+        assert_eq!(result.outcome, "authorization_denied");
+        assert!(result.typed_facts.is_empty());
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn production_once_transport_close_before_sync_is_partial_not_empty_success() {
+        let envelope: Value = serde_json::from_str(GENUINE).unwrap();
+        let scripted = envelope["responses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(8)
+            .map(typed_response)
+            .collect::<Vec<_>>();
+        let (address, _) = start_server(exact_caps(), scripted).await;
+        let result = acquire_once(request(target(&address))).await;
+        assert_eq!(result.outcome, "partial");
+        assert_eq!(result.response_count, 8);
+        assert_ne!(
+            result
+                .normalization
+                .as_ref()
+                .and_then(|n| n.payload_state.as_deref()),
+            Some("complete")
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_artifact_inventory_boundary_rejects_unqualified_release_before_network() {
+        let (address, requests) = start_server(exact_caps(), Vec::new()).await;
+        let mut target = target(&address);
+        target.software_build = Some("ios-xr/xrd-control-plane:24.4.1".into());
+        let result = acquire_once(request(target)).await;
+        assert_eq!(result.outcome, "unsupported_profile");
+        assert!(requests.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn disabled_acquisition_authority_rejects_before_network() {
+        let (address, requests) = start_server(exact_caps(), Vec::new()).await;
+        let mut target = target(&address);
+        target.acquisition = crate::config::AcquisitionMode::Disabled;
+        let result = acquire_once(request(target)).await;
+        assert_eq!(result.outcome, "authorization_denied");
+        assert!(
+            result
+                .failure_detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("acquisition mode is disabled")
+        );
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn contradictory_declared_platform_is_rejected_before_network() {
+        let (address, requests) = start_server(exact_caps(), Vec::new()).await;
+        let mut target = target(&address);
+        target.vendor = Some("frr".into());
+        target.inventory_platform = Some("frr".into());
+        let result = acquire_once(request(target)).await;
+        assert_eq!(result.outcome, "unsupported_profile");
+        assert!(
+            result
+                .failure_detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("conflict")
+        );
+        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    fn stored_capture(id: &str, outcome: &str, device: &str) -> XrdCaptureResult {
+        XrdCaptureResult {
+            capture_id: id.into(),
+            device_id: device.into(),
+            device_address: "127.0.0.1:1".into(),
+            collector_id: "core-test".into(),
+            execution_generation: 1,
+            profile: XRD_INTERFACE_PROFILE.into(),
+            acquisition_contract: XRD_OC_ACQUISITION_CONTRACT.into(),
+            subscription_path: XRD_SUBSCRIPTION_PATH.into(),
+            outcome: outcome.into(),
+            failure_detail: None,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            started_at_ns: 1,
+            connected_at: None,
+            sync_at: None,
+            first_response_received_at: None,
+            first_response_received_at_ns: None,
+            last_response_received_at: None,
+            last_response_received_at_ns: None,
+            gnmi_version: None,
+            advertised_model_revisions: BTreeMap::new(),
+            transport_completed_at: None,
+            transport_completed_at_ns: None,
+            completed_at: "2026-01-01T00:00:01Z".into(),
+            completed_at_ns: 2,
+            response_count: 1,
+            update_count: 1,
+            capture_bytes: 10,
+            capture_sha256: format!("digest-{id}-{outcome}"),
+            exact_artifact: true,
+            qualification_disposition: "experimental_exact_inventory_artifact_shadow".into(),
+            model_revisions: BTreeMap::new(),
+            normalization: None,
+            typed_facts: Vec::new(),
+            shadow_only: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_shadow_persistence_reopen_replay_contradiction_and_partial_fence() {
+        let _store_test_guard = XRD_STORE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db");
+        let path_string = path.to_string_lossy().to_string();
+        let store = crate::graph::GraphStore::open(&path_string, 128 * 1024 * 1024).unwrap();
+        let complete = stored_capture("cap-a", "completed_within_scope", "device-a");
+        assert_eq!(
+            persist_capture_evidence(&store, &complete).await.unwrap(),
+            XrdEvidenceWriteDisposition::Published
+        );
+        assert_eq!(
+            persist_capture_evidence(&store, &complete).await.unwrap(),
+            XrdEvidenceWriteDisposition::ReplayedSameCapture
+        );
+        let replay_record = store
+            .get_config_item(&latest_attempt_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("replay attempt retained");
+        let replayed: StoredXrdInterfaceAttempt =
+            serde_json::from_str(&replay_record.content_json).unwrap();
+        assert!(replayed.ingested_at_ns.is_some());
+        assert!(replayed.last_replayed_at_ns.is_some());
+        assert_ne!(
+            replayed.ingested_at_ns,
+            Some(replayed.capture.completed_at_ns),
+            "local ingestion is distinct from capture completion"
+        );
+        let mut contradictory = complete.clone();
+        contradictory.capture_sha256 = "different-same-capture".into();
+        assert!(
+            persist_capture_evidence(&store, &contradictory)
+                .await
+                .is_err()
+        );
+
+        let partial = stored_capture("cap-partial", "partial", "device-a");
+        persist_capture_evidence(&store, &partial).await.unwrap();
+        let observation_record = store
+            .get_config_item(&observation_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("observation retained");
+        let observation: StoredXrdInterfaceObservation =
+            serde_json::from_str(&observation_record.content_json).unwrap();
+        assert_eq!(observation.latest_capture.capture_id, "cap-a");
+        let attempt_record = store
+            .get_config_item(&latest_attempt_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("attempt retained");
+        let attempt: StoredXrdInterfaceAttempt =
+            serde_json::from_str(&attempt_record.content_json).unwrap();
+        assert_eq!(attempt.capture.capture_id, "cap-partial");
+        drop(store);
+
+        let reopened = crate::graph::GraphStore::open(&path_string, 128 * 1024 * 1024).unwrap();
+        let reread = reopened
+            .get_config_item(&observation_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("observation survives reopen");
+        let reread: StoredXrdInterfaceObservation =
+            serde_json::from_str(&reread.content_json).unwrap();
+        assert_eq!(reread.latest_capture.capture_id, "cap-a");
+        assert!(reread.latest_capture.shadow_only);
+        assert!(reread.ingested_at_ns.is_some());
+        assert!(reread.last_replayed_at_ns.is_some());
+    }
+
+    #[tokio::test]
+    async fn durable_shadow_identity_is_isolated_across_devices_and_scopes() {
+        let _store_test_guard = XRD_STORE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db").to_string_lossy().to_string();
+        let store = crate::graph::GraphStore::open(&path, 128 * 1024 * 1024).unwrap();
+        let a = stored_capture("cap-a", "completed_within_scope", "device-a");
+        let b = stored_capture("cap-b", "completed_within_scope", "device-b");
+        persist_capture_evidence(&store, &a).await.unwrap();
+        persist_capture_evidence(&store, &b).await.unwrap();
+        assert_ne!(
+            observation_id("device-a", "default"),
+            observation_id("device-b", "default")
+        );
+        assert_ne!(
+            observation_id("device-a", "default"),
+            observation_id("device-a", "other")
+        );
+        assert!(
+            store
+                .get_config_item(&observation_id("device-a", "default"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_config_item(&observation_id("device-b", "default"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_shadow_concurrent_publication_keeps_deterministically_newest_attempt() {
+        let _store_test_guard = XRD_STORE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db").to_string_lossy().to_string();
+        let store =
+            std::sync::Arc::new(crate::graph::GraphStore::open(&path, 128 * 1024 * 1024).unwrap());
+        let mut older = stored_capture("cap-older", "completed_within_scope", "device-a");
+        older.completed_at_ns = 10;
+        let mut newer = stored_capture("cap-newer", "completed_within_scope", "device-a");
+        newer.completed_at_ns = 20;
+        let first_store = std::sync::Arc::clone(&store);
+        let second_store = std::sync::Arc::clone(&store);
+        let first =
+            tokio::spawn(async move { persist_capture_evidence(&first_store, &older).await });
+        let second =
+            tokio::spawn(async move { persist_capture_evidence(&second_store, &newer).await });
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+        let attempt_record = store
+            .get_config_item(&latest_attempt_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("latest attempt");
+        let attempt: StoredXrdInterfaceAttempt =
+            serde_json::from_str(&attempt_record.content_json).unwrap();
+        assert_eq!(attempt.capture.capture_id, "cap-newer");
+        let observation_record = store
+            .get_config_item(&observation_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("latest observation");
+        let observation: StoredXrdInterfaceObservation =
+            serde_json::from_str(&observation_record.content_json).unwrap();
+        assert_eq!(observation.latest_capture.capture_id, "cap-newer");
+    }
+
+    #[tokio::test]
+    async fn durable_shadow_retained_evidence_byte_ceiling_fails_closed() {
+        let _store_test_guard = XRD_STORE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db").to_string_lossy().to_string();
+        let store = crate::graph::GraphStore::open(&path, 128 * 1024 * 1024).unwrap();
+        let mut capture = stored_capture("cap-oversize", "completed_within_scope", "device-a");
+        capture.typed_facts.push(serde_json::json!({
+            "fact_id": "oversize",
+            "subject": {"entity": "MgmtEth0/RP0/CPU0/0", "network_namespace": "default"},
+            "payload": {"padding": "x".repeat(MAX_STORED_BYTES)}
+        }));
+        let error = persist_capture_evidence(&store, &capture)
+            .await
+            .expect_err("oversized evidence must fail before publication");
+        assert!(error.to_string().contains("bounded stored byte limit"));
+        assert!(
+            store
+                .get_config_item(&observation_id("device-a", "default"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn production_once_cancellation_is_fail_closed_before_network() {
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let mut req = request(target("127.0.0.1:1"));
+        req.cancellation = Some(rx);
+        let result = acquire_once(req).await;
+        assert_eq!(result.outcome, "cancelled");
+        assert!(
+            result
+                .typed_facts
+                .iter()
+                .all(|fact| fact.pointer("/subject/entity").is_none_or(Value::is_null))
+        );
+    }
+    #[tokio::test]
+    async fn production_once_malformed_json_ietf_payload_is_malformed_not_success() {
+        let envelope: Value = serde_json::from_str(GENUINE).unwrap();
+        let mut scripted = envelope["responses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(typed_response)
+            .collect::<Vec<_>>();
+        if let Some(subscribe_response::Response::Update(notification)) =
+            scripted[0].response.as_mut()
+            && let Some(typed) = notification.update[0].val.as_mut()
+        {
+            typed.value = Some(typed_value::Value::JsonIetfVal(b"{".to_vec()));
+        }
+        let (address, _) = start_server(exact_caps(), scripted).await;
+        let result = acquire_once(request(target(&address))).await;
+        assert_eq!(result.outcome, "malformed", "{result:?}");
+        assert_eq!(
+            result
+                .normalization
+                .as_ref()
+                .and_then(|n| n.payload_state.as_deref()),
+            Some("invalidinput")
+        );
+    }
 }

@@ -1,6 +1,6 @@
 {
   "ledger_version": "suzieq-capability-delivery.v1",
-  "generated_at": "2026-11-28T14:12:03Z",
+  "generated_at": "2026-12-05T00:00:00Z",
   "upstream": {
     "repository": "https://github.com/netenglabs/suzieq",
     "revision": "75198b5585ebef91f0659b6b1ec3c964cc2cd1ad",
@@ -22,11 +22,11 @@
   },
   "summary_counts": {
     "by_disposition": {
-      "EXISTING_EQUIVALENT": 1,
       "EXISTING_PARTIAL": 26,
-      "IMPROVE_UPON_UPSTREAM": 3,
+      "PORT_REQUIRED": 37,
       "NATIVE_PORT_IMPLEMENTED": 1,
-      "PORT_REQUIRED": 37
+      "EXISTING_EQUIVALENT": 1,
+      "IMPROVE_UPON_UPSTREAM": 3
     },
     "by_domain": {
       "Neighbor intelligence": {
@@ -110,12 +110,12 @@
       "Interface intelligence": {
         "upstream_capabilities": 4,
         "ledger_capabilities": 4,
-        "bonsai_equivalent": 1,
+        "bonsai_equivalent": 0,
         "existing_equivalent": 0,
-        "native_port_implemented": 1,
+        "native_port_implemented": 0,
         "completed_improvement": 0,
         "planned_improvement": 0,
-        "partial": 2,
+        "partial": 3,
         "missing": 1,
         "unassessed": 0,
         "deliberately_excluded": 0
@@ -188,9 +188,9 @@
     },
     "implementation_completion_counts": {
       "completed_existing_equivalent": 1,
-      "completed_native_port_implemented": 1,
+      "completed_native_port_implemented": 0,
       "completed_improvement": 0,
-      "partially_implemented": 29,
+      "partially_implemented": 30,
       "planned_improvement_not_completed": 1,
       "not_implemented_port_required": 36
     }
@@ -2113,11 +2113,11 @@
         "native_bonsai_implementation_exists": true,
         "genuine_bonsai_fixture_exists": true,
         "independent_expected_value_test_exists": true,
-        "production_acquisition_exists": false,
-        "operational_query_exists": false,
+        "production_acquisition_exists": true,
+        "operational_query_exists": true,
         "assertion_exists": false,
-        "ui_api_exposure_exists": false,
-        "qualification_note": "Conservative family-level view. Exact Bonsai qualification remains release/source scoped in the cross-NOS matrix; SONiC must not inherit standalone FRR/Linux semantics merely because upstream copies a cleaner. XRd exception: the offline Rust OpenConfig normalizer is implemented and genuine offline XRd 24.4.2 OpenConfig fixture and focused expected-value regressions exist from PR #90, but production acquisition and operator exposure remain absent."
+        "ui_api_exposure_exists": true,
+        "qualification_note": "Conservative family-level view. Exact Bonsai qualification remains release/source scoped in the cross-NOS matrix; this does not qualify physical IOS XR or generic OpenConfig. XRd exception: exact ios-xr/xrd-control-plane:24.4.2 experimental shadow acquisition, durable retrieval API and DeviceDrawer exposure are implemented in the current candidate and validated through controlled typed-protobuf production-path replay; live vendor requalification, structured non-zero subinterfaces and network-instance/VRF semantics remain absent."
       },
       "ios": {
         "upstream_service_exists": true,
@@ -6051,26 +6051,32 @@
           "src/xrd_openconfig_interfaces.rs",
           "src/interface_facts.rs",
           "tests/fixtures/bn024/interface-frr-json",
-          "tests/fixtures/bn025/xrd-openconfig-interfaces"
+          "tests/fixtures/bn025/xrd-openconfig-interfaces",
+          "src/model_driven_acquisition.rs",
+          "src/xrd_interface_acquisition.rs",
+          "src/http_server/xrd_interfaces.rs",
+          "ui/src/lib/DeviceDrawer.svelte"
         ],
         "actual_qualification_evidence": [
           "tests/fixtures/bn024/interface-cumulus",
           "tests/fixtures/bn024/interface-frr-json",
-          "tests/fixtures/bn025/xrd-openconfig-interfaces"
+          "tests/fixtures/bn025/xrd-openconfig-interfaces",
+          "controlled XRd 24.4.2 production-path acquisition regression: typed protobuf ONCE replay through recording gNMI server"
         ],
         "missing_functionality": [
           "structured non-zero subinterfaces",
           "broad NOS coverage",
-          "production model-driven acquisition",
-          "complete VLAN/LAG semantics"
+          "complete VLAN/LAG semantics",
+          "live vendor requalification after production-path integration",
+          "network-instance/VRF attachment semantics"
         ],
         "beyond_upstream": [
           "typed FieldAvailability",
           "explicit source conflicts",
           "fail-closed unknown release handling"
         ],
-        "implementation_state": "completed_native_port_implemented",
-        "counts_as_completed_equivalent": true,
+        "implementation_state": "partially_implemented",
+        "counts_as_completed_equivalent": false,
         "counts_as_planned_improvement": false
       },
       "dependencies": [
@@ -6140,8 +6146,9 @@
         "missing_functionality": [
           "structured non-zero subinterfaces",
           "broad NOS coverage",
-          "production model-driven acquisition",
-          "complete VLAN/LAG semantics"
+          "complete VLAN/LAG semantics",
+          "canonical/live vendor qualification and denominator-aware operational interface query breadth beyond exact-XRd shadow retrieval",
+          "network-instance/VRF attachment semantics"
         ],
         "beyond_upstream": [
           "typed FieldAvailability",

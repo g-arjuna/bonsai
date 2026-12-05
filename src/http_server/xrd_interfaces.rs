@@ -15,6 +15,8 @@ use crate::xrd_interface_acquisition::{
     self as xrd, StoredXrdInterfaceAttempt, StoredXrdInterfaceObservation, XrdCaptureRequest,
 };
 
+const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
 type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
 
@@ -27,6 +29,17 @@ fn api_error(status: StatusCode, reason_code: &str, description: &str) -> ApiErr
             "description": description,
         })),
     )
+}
+
+fn bounded_json(body: Value) -> ApiResult {
+    if body.to_string().len() > MAX_API_RESPONSE_BYTES {
+        return Err(api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_size_ceiling_exceeded",
+            "XRd interface evidence exceeds the bounded API response size; retained evidence must be narrowed rather than streamed unbounded",
+        ));
+    }
+    Ok(Json(body))
 }
 
 fn operator_allowed(extensions: &Extensions) -> bool {
@@ -57,6 +70,18 @@ fn collector_id() -> String {
     std::env::var("BONSAI_COLLECTOR_ID").unwrap_or_else(|_| "bonsai-local".into())
 }
 
+fn authority_changed(
+    admitted_target: &crate::config::TargetConfig,
+    post_target: &crate::config::TargetConfig,
+    capture_device_id: &str,
+    credentials_changed: bool,
+) -> bool {
+    post_target.updated_at_ns != admitted_target.updated_at_ns
+        || xrd::canonical_device_id(post_target) != capture_device_id
+        || post_target.collector_id != admitted_target.collector_id
+        || credentials_changed
+}
+
 fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::TargetConfig, ApiError> {
     let targets = state.registry.list_all_targets().map_err(|_| {
         api_error(
@@ -65,9 +90,9 @@ fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::Targe
             "inventory unavailable",
         )
     })?;
-    let mut matching = targets
-        .into_iter()
-        .filter(|t| t.enabled && !t.inventory_only && t.primary_ip() == address);
+    let mut matching = targets.into_iter().filter(|t| {
+        t.enabled && !t.inventory_only && (t.address == address || t.primary_ip() == address)
+    });
     let target = matching.next().ok_or_else(|| {
         api_error(
             StatusCode::NOT_FOUND,
@@ -190,24 +215,24 @@ pub(super) async fn latest(
     }
     let (observation, attempt) = load_evidence(&state, &target).await?;
     if observation.is_none() && attempt.is_none() {
-        return Ok(Json(json!({
+        return bounded_json(json!({
             "state": "evidence_unavailable",
             "support": support_json(&target),
             "evidence": null,
             "latest_attempt": null,
             "promotion": "shadow_only",
             "authoritative_projection": "none"
-        })));
+        }));
     }
     let Some(observation) = observation else {
-        return Ok(Json(json!({
+        return bounded_json(json!({
             "state": "no_usable_retained_evidence",
             "support": support_json(&target),
             "evidence": null,
             "latest_attempt": attempt,
             "promotion": "shadow_only",
             "authoritative_projection": "none"
-        })));
+        }));
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -215,7 +240,7 @@ pub(super) async fn latest(
         .as_nanos() as u64;
     let completed = observation.latest_capture.completed_at_ns;
     let age_seconds = now.saturating_sub(completed) / 1_000_000_000;
-    Ok(Json(json!({
+    bounded_json(json!({
         "state": "available",
         "support": support_json(&target),
         "freshness": if age_seconds > 3600 { "stale" } else { "fresh" },
@@ -225,7 +250,7 @@ pub(super) async fn latest(
         "latest_attempt": attempt,
         "promotion": "shadow_only",
         "authoritative_projection": "none"
-    })))
+    }))
 }
 
 fn resolve_credentials(
@@ -282,6 +307,16 @@ pub(super) async fn collect(
             ));
         }
     }
+    let _admission = crate::enrichment::frr_interfaces::try_acquire_capture_admission(
+        &xrd::canonical_device_id(&target),
+    )
+    .map_err(|e| {
+        api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "capture_admission_rejected",
+            &format!("bounded native acquisition capacity unavailable: {e:#}"),
+        )
+    })?;
     let authority_revision = target.updated_at_ns;
     let conn_security = crate::gnmi_security::resolve_conn_security_for_acquisition(
         &target,
@@ -296,12 +331,14 @@ pub(super) async fn collect(
         )
     })?;
     let (username, password) = resolve_credentials(&target, state.credentials.as_ref())?;
+    let credential_snapshot = (username.clone(), password.clone());
     let capture_id = format!("xrd-ifcap-{}-{}", authority_revision, uuid::Uuid::new_v4());
     let capture = xrd::acquire_once(XrdCaptureRequest {
         target: target.clone(),
         username,
         password,
         conn_security,
+        cancellation: None,
         collector_id: local_collector,
         capture_id: capture_id.clone(),
         execution_generation: authority_revision.max(0) as u64,
@@ -311,9 +348,16 @@ pub(super) async fn collect(
     // Authority fence: a mutable inventory target changed during acquisition
     // cannot be admitted as current evidence.
     let post_target = lookup_target(&state, &address)?;
-    let stale_authority = post_target.updated_at_ns != authority_revision
-        || xrd::canonical_device_id(&post_target) != capture.device_id
-        || post_target.collector_id != target.collector_id;
+    let credentials_changed = match resolve_credentials(&post_target, state.credentials.as_ref()) {
+        Ok(current) => current != credential_snapshot,
+        Err(_) => true,
+    };
+    let stale_authority = authority_changed(
+        &target,
+        &post_target,
+        &capture.device_id,
+        credentials_changed,
+    );
     let mut capture = capture;
     if stale_authority {
         capture.outcome = "authorization_denied".into();
@@ -323,54 +367,7 @@ pub(super) async fn collect(
         );
     }
 
-    let device_id = capture.device_id.clone();
-    let namespace = "default".to_string();
-    let updated_at_ns = capture.completed_at_ns;
-    let attempt = StoredXrdInterfaceAttempt {
-        attempt_id: xrd::latest_attempt_id(&device_id, &namespace),
-        device_id: device_id.clone(),
-        network_namespace: namespace.clone(),
-        updated_at_ns,
-        capture: capture.clone(),
-    };
-    let observation = StoredXrdInterfaceObservation {
-        observation_id: xrd::observation_id(&device_id, &namespace),
-        device_id: device_id.clone(),
-        network_namespace: namespace.clone(),
-        updated_at_ns,
-        latest_capture: capture.clone(),
-    };
-    let attempt_record = xrd::attempt_item(&attempt).map_err(|e| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "persistence_failed",
-            &format!("attempt serialization failed: {e:#}"),
-        )
-    })?;
-    let usable = capture.outcome == "completed_within_scope" || capture.outcome == "partial";
-    let mut records = vec![attempt_record];
-    if usable {
-        records.push(xrd::observation_item(&observation).map_err(|e| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "persistence_failed",
-                &format!("observation serialization failed: {e:#}"),
-            )
-        })?);
-    }
-    let ids = records.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-    state
-        .store
-        .compare_write_config_items(ids, move |existing| {
-            for record in &records {
-                if let Some(Some(old)) = existing.get(&record.id)
-                    && old.config_class != record.config_class
-                {
-                    anyhow::bail!("stored XRd evidence class conflict")
-                }
-            }
-            Ok((records.clone(), ()))
-        })
+    xrd::persist_capture_evidence(&state.store, &capture)
         .await
         .map_err(|e| {
             api_error(
@@ -380,19 +377,83 @@ pub(super) async fn collect(
             )
         })?;
 
-    let status = if capture.outcome == "completed_within_scope" {
-        StatusCode::OK
+    let body = json!({
+        "state": if capture.outcome == "completed_within_scope" { "completed_within_scope" } else { "capture_not_completed" },
+        "capture": capture,
+        "support": support_json(&target),
+        "promotion": "shadow_only",
+        "authoritative_projection": "none"
+    });
+    if body.pointer("/capture/outcome").and_then(Value::as_str) == Some("completed_within_scope") {
+        bounded_json(body)
     } else {
-        StatusCode::CONFLICT
-    };
-    Err((
-        status,
-        Json(json!({
-            "state": if capture.outcome == "completed_within_scope" { "completed_within_scope" } else { "capture_not_completed" },
-            "capture": capture,
-            "support": support_json(&target),
-            "promotion": "shadow_only",
-            "authoritative_projection": "none"
-        })),
-    ))
+        if body.to_string().len() > MAX_API_RESPONSE_BYTES {
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "response_size_ceiling_exceeded",
+                "XRd interface acquisition response exceeds the bounded API response size",
+            ));
+        }
+        Err((StatusCode::CONFLICT, Json(body)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authority_changed;
+
+    fn target() -> crate::config::TargetConfig {
+        crate::config::TargetConfig {
+            address: "198.51.100.30:57400".into(),
+            enabled: true,
+            vendor: Some("xrd".into()),
+            hostname: Some("xrd1".into()),
+            external_id: Some("netbox:device:xrd1".into()),
+            updated_at_ns: 10,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn collector_reassignment_invalidates_post_acquisition_authority() {
+        let admitted = target();
+        let mut post = admitted.clone();
+        post.collector_id = Some("remote-collector-a".into());
+        assert!(authority_changed(
+            &admitted,
+            &post,
+            "netbox:device:xrd1",
+            false
+        ));
+    }
+
+    #[test]
+    fn unchanged_inventory_authority_is_not_stale() {
+        let admitted = target();
+        assert!(!authority_changed(
+            &admitted,
+            &admitted.clone(),
+            "netbox:device:xrd1",
+            false
+        ));
+    }
+
+    #[test]
+    fn inventory_revision_and_credential_change_invalidate_authority() {
+        let admitted = target();
+        let mut revised = admitted.clone();
+        revised.updated_at_ns = 11;
+        assert!(authority_changed(
+            &admitted,
+            &revised,
+            "netbox:device:xrd1",
+            false
+        ));
+        assert!(authority_changed(
+            &admitted,
+            &admitted.clone(),
+            "netbox:device:xrd1",
+            true
+        ));
+    }
 }
