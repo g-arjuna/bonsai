@@ -47,5 +47,19 @@ This does not change the qualification boundary for the merged PR #90 slice.
 The current BN-024 candidate adds production-path acquisition/persistence/API/UI
 implementation, but it remains an exact-artifact experimental XRd shadow
 capability, not general IOS XR/OpenConfig support or an operator-ready Cisco
-interface capability pending independent review, canonical validation and live
+interface capability pending owner merge acceptance and live
 vendor requalification.
+
+## PR #112 canonical closeout
+
+PR #112 corrected implementation `87de11118cc6b9aa82aa9877ce48e5846a5a50d1` on
+integration base `d852c7f1261ee3ac4ca5d2ba67ca5f253d733a46`: independent-review
+corrections implemented as one consolidated pass; canonical L0–L3 passed on that
+exact frozen SHA in 3307 s with exit 0 (Rust 2124 passed/0 failed/18 ignored
+across 69 result lines; controlled production-path Chromium journey plus 16/16
+intercepted UI-state controls inside the canonical run). Durable evidence:
+`docs/bn024/evidence/2026-12-05-model-driven-xrd-correction/`. L4 remains
+NOT_EXECUTED. This does not change the qualification boundary: the merged
+candidate remains exact-artifact experimental XRd shadow evidence, not general
+IOS XR/OpenConfig support, physical IOS XR qualification, structured non-zero
+subinterface/VRF/LAG semantics or an authoritative projection.
