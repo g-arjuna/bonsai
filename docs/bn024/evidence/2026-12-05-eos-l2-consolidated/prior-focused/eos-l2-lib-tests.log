@@ -1,0 +1,19 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --lib --offline eos_l2 -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+    Finished `ci` profile [optimized] target(s) in 6m 38s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 8 tests
+test enrichment::eos_l2::tests::malformed_successful_version_is_fail_closed ... ok
+test enrichment::eos_l2::tests::pre_cancelled_acquisition_fails_before_transport_connection ... ok
+test enrichment::eos_l2::tests::failed_lldp_family_does_not_erase_independent_mac_vlan_and_arp_facts ... ok
+test enrichment::eos_l2::tests::eos_fixture_batch_normalizes_all_four_independent_l2_families ... ok
+test enrichment::eos_l2::tests::controlled_family_failure_preserves_other_family_outcomes ... ok
+test enrichment::eos_l2::tests::controlled_gnmi_cli_origin_gets_exact_fixed_sequence_and_normalizes ... ok
+test enrichment::eos_l2::tests::newer_failed_lldp_family_preserves_prior_usable_lldp_evidence ... ok
+test enrichment::eos_l2::tests::durable_persistence_survives_restart_and_rejects_stale_replay ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 1256 filtered out; finished in 3.21s
+

@@ -350,7 +350,7 @@
         "operational_query_exists": false,
         "assertion_exists": false,
         "ui_api_exposure_exists": true,
-        "qualification_note": "EOS/cEOS review-candidate native ARP/IPv4-neighbor acquisition exists for the bounded fixture-backed shadow slice only. Genuine pinned EOS leaf02 evidence and controlled production replay do not establish live EOS, complete IPv6 ND, fleet parity or physical-platform qualification."
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native ARP/IPv4-neighbor acquisition exists for the bounded fixture-backed shadow slice only. Genuine pinned EOS leaf02 evidence and controlled production replay do not establish live EOS, complete IPv6 ND, fleet parity or physical-platform qualification."
       },
       "junos-qfx": {
         "upstream_service_exists": true,
@@ -2607,7 +2607,7 @@
         "operational_query_exists": false,
         "assertion_exists": false,
         "ui_api_exposure_exists": true,
-        "qualification_note": "EOS/cEOS review-candidate native implementation exists for the bounded fixture-backed shadow slice only: fixed CLI-origin gNMI acquisition, typed normalization, durable per-family shadow retention and authenticated API/UI exposure. Controlled replay of the genuine pinned EOS leaf02 artifact is not live EOS qualification; exact cEOS release, multi-device population completeness and physical-platform qualification remain unestablished."
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native implementation exists for the bounded fixture-backed shadow slice only: fixed CLI-origin gNMI acquisition, typed normalization, durable per-family shadow retention and authenticated API/UI exposure. Canonical L0–L3 passed on the controlled shadow implementation, but controlled replay of the genuine pinned EOS leaf02 artifact is not live EOS qualification; exact cEOS release, multi-device population completeness and physical-platform qualification remain unestablished."
       },
       "iosxr": {
         "upstream_service_exists": true,
@@ -3188,7 +3188,7 @@
         "operational_query_exists": false,
         "assertion_exists": false,
         "ui_api_exposure_exists": true,
-        "qualification_note": "EOS/cEOS review-candidate native unicast MAC/FDB observation acquisition exists for the bounded fixture-backed shadow slice only. Observations are not installed-forwarding or reachability proof; exact-release live qualification, broad table semantics and physical-platform qualification remain unestablished."
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native unicast MAC/FDB observation acquisition exists for the bounded fixture-backed shadow slice only. Observations are not installed-forwarding or reachability proof; exact-release live qualification, broad table semantics and physical-platform qualification remain unestablished."
       }
     },
     "mlag": {
@@ -4585,7 +4585,7 @@
         "operational_query_exists": false,
         "assertion_exists": false,
         "ui_api_exposure_exists": true,
-        "qualification_note": "EOS/cEOS review-candidate native VLAN/bridge-domain acquisition exists for the bounded fixture-backed shadow slice only. Genuine pinned EOS leaf02 evidence and controlled production replay do not establish live EOS, complete interface-state binding, LAG/MLAG semantics or physical-platform qualification."
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native VLAN/bridge-domain acquisition exists for the bounded fixture-backed shadow slice only. Genuine pinned EOS leaf02 evidence and controlled production replay do not establish live EOS, complete interface-state binding, LAG/MLAG semantics or physical-platform qualification."
       },
       "ios": {
         "upstream_service_exists": true,

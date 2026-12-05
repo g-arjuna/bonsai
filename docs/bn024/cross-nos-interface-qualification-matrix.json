@@ -43,7 +43,7 @@
         "network-instance/VRF attachment",
         "LAG relationships"
       ],
-      "blocker": "independent review and canonical validation, live vendor requalification, structured subinterface identity, network-instance/VRF attachment and LAG extraction"
+      "blocker": "live vendor requalification, structured subinterface identity, network-instance/VRF attachment and LAG extraction"
     },
     {
       "family": "nokia.srlinux",
@@ -57,9 +57,9 @@
     {
       "family": "arista.eos",
       "source_availability": "genuine pinned SuzieQ-derived EOS leaf02 structured LLDP/ARP/MAC/VLAN fixtures at upstream revision 75198b5585ebef91f0659b6b1ec3c964cc2cd1ad; cEOS 4.37.0F explicit gNMI connectivity evidence exists but is not structured L2 qualification",
-      "implementation": "review-candidate production fixed CLI-origin gNMI GET acquisition, typed normalization, durable shadow persistence, authenticated API and contextual DeviceDrawer exposure for LLDP/ARP/MAC/VLAN only",
+      "implementation": "canonically validated production fixed CLI-origin gNMI GET acquisition, typed normalization, durable shadow persistence, authenticated API and contextual DeviceDrawer exposure for LLDP/ARP/MAC/VLAN only",
       "release_qualification": "experimental fixture-backed structured-format support only; device-reported release is captured, but exact live EOS/cEOS release and physical-platform qualification are not established",
-      "acquisition_status": "controlled production wiring under focused validation; no new live vendor acquisition; canonical L0-L3 NOT_EXECUTED pending independent review",
+      "acquisition_status": "controlled production wiring canonically validated on frozen implementation ac29f560cc814805c76cdb278a0a4fe87e657db1; no new live vendor acquisition; canonical L0-L3 PASS",
       "semantic_coverage": [
         "LLDP adjacency shadow facts",
         "ARP neighbor resolution shadow facts",
@@ -67,7 +67,7 @@
         "VLAN database/membership shadow facts",
         "independent per-family outcome and positive-empty distinctions"
       ],
-      "blocker": "independent semantic review, focused browser/backend completion on final SHA, live exact-release qualification, base interface identity and authoritative-promotion gates",
+      "blocker": "owner merge acceptance, live exact-release qualification, base interface identity and authoritative-promotion gates",
       "explicitly_unsupported": [
         "base interface-state acquisition",
         "cross-family topology/forwarding reconciliation",
