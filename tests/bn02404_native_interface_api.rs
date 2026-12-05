@@ -2263,6 +2263,391 @@ fn xrd_selected(path: &str, origin: &str) -> bonsai::config::SelectedSubscriptio
     }
 }
 
+struct HeldGnmi {
+    requests: Arc<std::sync::Mutex<Vec<bonsai::proto::gnmi::SubscribeRequest>>>,
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[tonic::async_trait]
+impl bonsai::proto::gnmi::g_nmi_server::GNmi for HeldGnmi {
+    async fn capabilities(
+        &self,
+        _request: tonic::Request<bonsai::proto::gnmi::CapabilityRequest>,
+    ) -> Result<tonic::Response<bonsai::proto::gnmi::CapabilityResponse>, tonic::Status> {
+        let model = |name: &str, version: &str| bonsai::proto::gnmi::ModelData {
+            name: name.into(),
+            organization: "controlled-authority-test".into(),
+            version: version.into(),
+        };
+        Ok(tonic::Response::new(
+            bonsai::proto::gnmi::CapabilityResponse {
+                supported_models: vec![
+                    model("openconfig-interfaces", "3.0.0"),
+                    model("openconfig-if-ip", "3.5.0"),
+                    model("openconfig-if-ethernet", "2.12.1"),
+                    model("cisco-xr-openconfig-interfaces-deviations", "2024-02-21"),
+                ],
+                supported_encodings: vec![bonsai::proto::gnmi::Encoding::JsonIetf as i32],
+                g_nmi_version: "0.10.0".into(),
+                ..Default::default()
+            },
+        ))
+    }
+
+    type SubscribeStream = tokio_stream::wrappers::ReceiverStream<
+        Result<bonsai::proto::gnmi::SubscribeResponse, tonic::Status>,
+    >;
+
+    async fn subscribe(
+        &self,
+        request: tonic::Request<tonic::Streaming<bonsai::proto::gnmi::SubscribeRequest>>,
+    ) -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
+        let mut inbound = request.into_inner();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let requests = Arc::clone(&self.requests);
+        let started = Arc::clone(&self.started);
+        let release = Arc::clone(&self.release);
+        tokio::spawn(async move {
+            if let Ok(Some(first)) = inbound.message().await {
+                requests.lock().expect("requests lock").push(first);
+                started.notify_one();
+                release.notified().await;
+                let _ = tx
+                    .send(Ok(bonsai::proto::gnmi::SubscribeResponse {
+                        response: Some(
+                            bonsai::proto::gnmi::subscribe_response::Response::SyncResponse(true),
+                        ),
+                        extension: Vec::new(),
+                    }))
+                    .await;
+            }
+        });
+        Ok(tonic::Response::new(
+            tokio_stream::wrappers::ReceiverStream::new(rx),
+        ))
+    }
+
+    async fn get(
+        &self,
+        _request: tonic::Request<bonsai::proto::gnmi::GetRequest>,
+    ) -> Result<tonic::Response<bonsai::proto::gnmi::GetResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("get"))
+    }
+
+    async fn set(
+        &self,
+        _request: tonic::Request<bonsai::proto::gnmi::SetRequest>,
+    ) -> Result<tonic::Response<bonsai::proto::gnmi::SetResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("set"))
+    }
+}
+
+async fn start_held_gnmi() -> (
+    String,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+    Arc<std::sync::Mutex<Vec<bonsai::proto::gnmi::SubscribeRequest>>>,
+) {
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let service = HeldGnmi {
+        requests: Arc::clone(&requests),
+        started: Arc::clone(&started),
+        release: Arc::clone(&release),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind controlled gNMI");
+    let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(bonsai::proto::gnmi::g_nmi_server::GNmiServer::new(service))
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .expect("controlled gNMI server");
+    });
+    (address, started, release, requests)
+}
+
+fn xrd_fixed_selected() -> bonsai::config::SelectedSubscriptionPath {
+    xrd_selected("/interfaces/interface[name=*]", "openconfig-interfaces")
+}
+
+async fn post_xrd_collect_owned(
+    router: axum::Router,
+    address: String,
+    key: String,
+) -> (StatusCode, Value) {
+    request(
+        &router,
+        "POST",
+        &format!("/api/devices/{address}/native-interfaces/xrd-openconfig/collect"),
+        Some(&key),
+        Some(serde_json::json!({})),
+    )
+    .await
+}
+
+async fn setup_inflight_xrd_collect(
+    scenario: &str,
+) -> (
+    Harness,
+    String,
+    String,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<(StatusCode, Value)>,
+) {
+    let h = harness().await;
+    let (gnmi_address, started, release, _) = start_held_gnmi().await;
+    let mut device = xrd_target(
+        &gnmi_address,
+        Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+    );
+    device.hostname = Some(format!("xrd-inflight-{scenario}"));
+    device.external_id = Some(format!("netbox:device:xrd-inflight-{scenario}"));
+    device.acquisition = bonsai::config::AcquisitionMode::Explicit;
+    device.selected_paths = vec![xrd_fixed_selected()];
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register in-flight target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&device);
+    let key = scoped_routing_key(
+        &h.store,
+        &format!("xrd-inflight-{scenario}"),
+        &format!("routing:write:speaker={canonical}"),
+    )
+    .await;
+    let without_port = gnmi_address
+        .rsplit_once(':')
+        .map(|(host, _)| host.to_string())
+        .unwrap_or_else(|| gnmi_address.clone());
+    let task = tokio::spawn(post_xrd_collect_owned(
+        h.router.clone(),
+        without_port,
+        key.clone(),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .expect("controlled Subscribe request started");
+    (h, canonical, key, started, release, task)
+}
+
+fn schema_binding_config() -> bonsai::config::SchemaBindingConfig {
+    bonsai::config::SchemaBindingConfig {
+        mode: "schema_bound".into(),
+        schema_id: "schema".into(),
+        snapshot_id: 1,
+        evidence_fingerprint: "evidence".into(),
+        plan_id: "plan".into(),
+        binding_fingerprint: "binding".into(),
+        approval_revision: 1,
+        approved_by: "test".into(),
+        approved_at_ns: 1,
+        ..Default::default()
+    }
+}
+
+fn activate_fixed_schema_authority(h: &Harness, address: &str) {
+    let current = h
+        .registry
+        .get_device(address)
+        .expect("lookup current schema target")
+        .expect("current schema target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&current);
+    let mut bound = current.clone();
+    bound.acquisition = bonsai::config::AcquisitionMode::Explicit;
+    bound.selected_paths = vec![xrd_fixed_selected()];
+    bound.schema_binding = Some(schema_binding_config());
+    let now = bonsai::graph::common::now_ns();
+    let record = bonsai::sqlite_store::SchemaBindingRecord {
+        device_key: canonical,
+        device_address: bound.address.clone(),
+        mode: "schema_bound".into(),
+        policy_json: "{}".into(),
+        approved_plan_json: Some(
+            serde_json::json!({"selected_paths": bound.selected_paths}).to_string(),
+        ),
+        approval_revision: 1,
+        approval_fingerprint: Some("approval".into()),
+        state: "active".into(),
+        approved_by: Some("test".into()),
+        approved_at_ns: Some(now),
+        revoked_by: None,
+        revoked_at_ns: None,
+        revoke_reason: None,
+        created_at_ns: now,
+        updated_at_ns: now,
+    };
+    h.registry
+        .activate_schema_binding(
+            bound,
+            record,
+            0,
+            current.updated_at_ns,
+            "bn02404-test",
+            "test_activate_schema_binding",
+            None,
+        )
+        .expect("activate schema-bound authority");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn xrd_openconfig_inflight_effective_authority_fencing_is_exact() {
+    let (h, canonical, _key, _started, release, task) = setup_inflight_xrd_collect("drop").await;
+    let address = h
+        .registry
+        .list_all_targets()
+        .expect("targets")
+        .first()
+        .expect("target")
+        .address
+        .clone();
+    h.registry
+        .add_override(bonsai::registry::PathOverride {
+            scope: bonsai::registry::OverrideScope::Device(address.clone()),
+            path: "/interfaces/interface[name=*]".into(),
+            action: bonsai::registry::OverrideAction::Drop,
+            sample_interval_s: None,
+            optional: None,
+            created_at_ns: 1,
+            created_by: "bn02404-test".into(),
+        })
+        .expect("drop fixed path in flight");
+    release.notify_one();
+    let (status, body) = task.await.expect("collect task");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "authorization_denied", "{body}");
+    assert!(
+        body["capture"]["failure_detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("effective acquisition authority"),
+        "{body}"
+    );
+    assert_eq!(
+        body["capture"]["typed_facts"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let host = address.rsplit_once(':').map(|(v, _)| v).unwrap_or(&address);
+    let (status, retained) = request(
+        &h.router,
+        "GET",
+        &format!("/api/devices/{host}/native-interfaces/xrd-openconfig"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retained}");
+    assert_eq!(
+        retained["state"], "no_usable_retained_evidence",
+        "{retained}"
+    );
+    assert!(retained["evidence"].is_null(), "{retained}");
+    assert_eq!(
+        retained["latest_attempt"]["capture"]["outcome"], "authorization_denied",
+        "{retained}"
+    );
+    assert_eq!(
+        retained["latest_attempt"]["device_id"], canonical,
+        "{retained}"
+    );
+
+    // Unrelated authority-surface churn does not alter the fixed-path witness
+    // fingerprint and therefore must not invalidate an otherwise authorized
+    // capture. Run it after the first controlled capture has fully released
+    // its admission permit: the production non-queueing global bound is two,
+    // and concurrent held captures would be artificial test interference.
+    let (h, _canonical, _key, _started, release, task) =
+        setup_inflight_xrd_collect("unrelated").await;
+    let address = h
+        .registry
+        .list_all_targets()
+        .expect("targets")
+        .first()
+        .expect("target")
+        .address
+        .clone();
+    h.registry
+        .add_override(bonsai::registry::PathOverride {
+            scope: bonsai::registry::OverrideScope::Device(address.clone()),
+            path: "/system".into(),
+            action: bonsai::registry::OverrideAction::Add,
+            sample_interval_s: Some(10),
+            optional: Some(true),
+            created_at_ns: 1,
+            created_by: "bn02404-test".into(),
+        })
+        .expect("add unrelated path in flight");
+    release.notify_one();
+    let (status, body) = task.await.expect("collect task");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["capture"]["outcome"], "completed_within_scope",
+        "unrelated override churn must not invalidate the fixed-path witness fingerprint: {body}"
+    );
+
+    // Schema approval is part of the same effective authority snapshot. Hold
+    // the controlled Subscribe stream, revoke the approval in flight, then
+    // prove the acquired bytes are not admitted as authorized usable evidence.
+    let h = harness().await;
+    let (gnmi_address, started, release, _requests) = start_held_gnmi().await;
+    let mut device = xrd_target(
+        &gnmi_address,
+        Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+    );
+    device.hostname = Some("xrd-inflight-schema".into());
+    device.external_id = Some("netbox:device:xrd-inflight-schema".into());
+    device.acquisition = bonsai::config::AcquisitionMode::Explicit;
+    device.selected_paths = vec![xrd_fixed_selected()];
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register schema in-flight target");
+    activate_fixed_schema_authority(&h, &gnmi_address);
+    let authorized = h
+        .registry
+        .get_device(&gnmi_address)
+        .expect("lookup authorized schema target")
+        .expect("authorized schema target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&authorized);
+    let key = scoped_routing_key(
+        &h.store,
+        "xrd-inflight-schema",
+        &format!("routing:write:speaker={canonical}"),
+    )
+    .await;
+    let without_port = gnmi_address
+        .rsplit_once(':')
+        .map(|(host, _)| host.to_string())
+        .unwrap_or_else(|| gnmi_address.clone());
+    let task = tokio::spawn(post_xrd_collect_owned(h.router.clone(), without_port, key));
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .expect("schema-controlled Subscribe request started");
+    h.registry
+        .revoke_schema_binding(
+            &gnmi_address,
+            "bn02404-test",
+            "in-flight schema revocation",
+            "test_revoke_schema_binding",
+        )
+        .expect("revoke schema authority in flight")
+        .expect("active schema authority existed");
+    release.notify_one();
+    let (status, body) = task.await.expect("schema collect task");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "authorization_denied", "{body}");
+    assert_eq!(
+        body["capture"]["typed_facts"].as_array().map(Vec::len),
+        Some(0),
+        "schema-revoked transport facts must not be disclosed as authorized evidence: {body}"
+    );
+}
+
 #[tokio::test]
 async fn xrd_openconfig_collect_follows_inventory_acquisition_authority() {
     let h = harness().await;
@@ -2431,6 +2816,136 @@ async fn xrd_openconfig_collect_follows_inventory_acquisition_authority() {
             .unwrap_or_default()
             .contains("disabled"),
         "revoked approval must not retain Subscribe authority: {body}"
+    );
+}
+
+#[tokio::test]
+async fn xrd_openconfig_legitimate_failed_attempts_remain_retrievable() {
+    let scenarios = [
+        ("disabled", "authorization_denied"),
+        ("explicit-excludes-fixed-path", "authorization_denied"),
+        ("missing-artifact", "unsupported_profile"),
+        ("contradictory-platform", "unsupported_profile"),
+    ];
+    for (index, (scenario, expected_outcome)) in scenarios.iter().enumerate() {
+        let h = harness().await;
+        let host_octet = 40 + index;
+        let address = format!("198.51.100.{host_octet}");
+        let name = format!("xrd-failed-{scenario}");
+        let mut device = xrd_target(
+            &format!("{address}:57400"),
+            Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+        );
+        device.hostname = Some(name.clone());
+        device.external_id = Some(format!("netbox:device:{name}"));
+        match *scenario {
+            "disabled" => {
+                device.acquisition = bonsai::config::AcquisitionMode::Disabled;
+            }
+            "explicit-excludes-fixed-path" => {
+                device.acquisition = bonsai::config::AcquisitionMode::Explicit;
+                device.selected_paths = vec![xrd_selected("/system", "openconfig-system")];
+            }
+            "missing-artifact" => {
+                device.software_build = None;
+            }
+            "contradictory-platform" => {
+                device.vendor = Some("arista-eos".into());
+                device.inventory_platform = Some("eos".into());
+            }
+            _ => unreachable!(),
+        }
+        h.registry
+            .add_device_with_audit(device, "bn02404-test", "test_add")
+            .expect("register failed-attempt target");
+        let operator = token(&h.store, "bn024-operator", "operator").await;
+        let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+        let base = format!("/api/devices/{address}/native-interfaces/xrd-openconfig");
+        let (status, body) = request(
+            &h.router,
+            "POST",
+            &format!("{base}/collect"),
+            Some(&operator),
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{scenario}: {body}");
+        assert_eq!(
+            body["capture"]["outcome"], *expected_outcome,
+            "{scenario}: {body}"
+        );
+
+        let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+        assert_eq!(status, StatusCode::OK, "{scenario}: {body}");
+        assert_eq!(
+            body["state"], "no_usable_retained_evidence",
+            "{scenario}: {body}"
+        );
+        assert!(body["evidence"].is_null(), "{scenario}: {body}");
+        assert_eq!(
+            body["latest_attempt"]["capture"]["outcome"], *expected_outcome,
+            "{scenario}: {body}"
+        );
+        assert!(
+            body["latest_attempt"]["capture"]["failure_detail"]
+                .as_str()
+                .is_some_and(|detail| !detail.is_empty()),
+            "{scenario} must preserve an explicit failure reason: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn xrd_openconfig_prior_usable_evidence_survives_newer_failed_attempt_retrieval() {
+    let h = harness().await;
+    let address = "198.51.100.49";
+    let mut device = xrd_target(
+        &format!("{address}:57400"),
+        Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+    );
+    device.hostname = Some("xrd-prior-usable".into());
+    device.external_id = Some("netbox:device:xrd-prior-usable".into());
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register prior-usable target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&device);
+    let capture = xrd_capture("xrd-prior-usable-cap", "completed_within_scope", &canonical);
+    bonsai::xrd_interface_acquisition::persist_capture_evidence(&h.store, &capture)
+        .await
+        .expect("persist prior usable xrd evidence");
+
+    device.acquisition = bonsai::config::AcquisitionMode::Disabled;
+    h.registry
+        .update_device_with_audit(device, "bn02404-test", "disable acquisition")
+        .expect("disable acquisition");
+    let operator = token(&h.store, "bn024-operator", "operator").await;
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let base = format!("/api/devices/{address}/native-interfaces/xrd-openconfig");
+    let (status, body) = request(
+        &h.router,
+        "POST",
+        &format!("{base}/collect"),
+        Some(&operator),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "authorization_denied");
+
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "available", "{body}");
+    assert_eq!(
+        body["evidence"]["latest_capture"]["capture_id"],
+        "xrd-prior-usable-cap"
+    );
+    assert_eq!(
+        body["latest_attempt"]["capture"]["outcome"],
+        "authorization_denied"
+    );
+    assert_eq!(
+        body["current_eligibility"]["state"], "disabled_acquisition",
+        "{body}"
     );
 }
 

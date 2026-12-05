@@ -370,11 +370,17 @@ fn map_transport_outcome(
 /// use bare gNMI path elements plus the Path.origin field.
 pub const XRD_SUBSCRIPTION_GNMI_PATH: &str = "/interfaces/interface[name=*]";
 
-fn selected_plan_covers_fixed_path(
+/// Canonical authority witnesses whose configured observation scope covers the
+/// fixed XRd feature path. This is deliberately narrower than the complete
+/// effective plan: unrelated additions/removals do not alter the fingerprint,
+/// while replacing or removing the path that actually authorized the feature
+/// does. Returned keys are structured gNMI identities, not provenance strings.
+pub(crate) fn fixed_path_authorization_witnesses(
     selected: &[crate::config::SelectedSubscriptionPath],
-) -> Result<bool, String> {
+) -> Result<Vec<String>, String> {
     let fixed = crate::gnmi_path::parse_path("openconfig-interfaces", XRD_SUBSCRIPTION_GNMI_PATH)
         .map_err(|e| format!("fixed XRd acquisition path is invalid: {e}"))?;
+    let mut witnesses = Vec::new();
     for path in selected {
         let parsed = crate::gnmi_path::parse_path(&path.origin, &path.path).map_err(|e| {
             format!(
@@ -383,10 +389,18 @@ fn selected_plan_covers_fixed_path(
             )
         })?;
         if crate::gnmi_path::observation_covers(&parsed, &fixed) {
-            return Ok(true);
+            witnesses.push(crate::gnmi_path::canonical_key(&parsed));
         }
     }
-    Ok(false)
+    witnesses.sort();
+    witnesses.dedup();
+    Ok(witnesses)
+}
+
+fn selected_plan_covers_fixed_path(
+    selected: &[crate::config::SelectedSubscriptionPath],
+) -> Result<bool, String> {
+    Ok(!fixed_path_authorization_witnesses(selected)?.is_empty())
 }
 
 /// Evaluate the existing inventory acquisition authority for the fixed manual

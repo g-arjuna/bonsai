@@ -483,6 +483,10 @@
       const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/xrd-openconfig');
       if (generation !== xrdIfaceLoadGeneration || requestedAddress !== address) return;
       const text = await r.text();
+      // Response-body processing is asynchronous too: a device switch while
+      // the body is being read must make this entire response stale, not merely
+      // the initial fetch headers.
+      if (generation !== xrdIfaceLoadGeneration || requestedAddress !== address) return;
       let d = null;
       try { d = JSON.parse(text); } catch { d = null; }
       if (r.status === 401 || r.status === 403) {
@@ -491,6 +495,9 @@
       } else if (!r.ok) {
         xrdIfaceEvidenceResponse = null;
         xrdIfaceError = nativeErrorText(text, 'XRd interface evidence request failed.');
+      } else if (!validXrdRetrievalResponse(d)) {
+        xrdIfaceEvidenceResponse = null;
+        xrdIfaceError = 'XRd interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred.';
       } else {
         xrdIfaceEvidenceResponse = d;
         if (!d.evidence) xrdIfaceError = d.state === 'no_usable_retained_evidence'
@@ -509,6 +516,70 @@
   function canonicalXrdDeviceId() {
     if (device?.external_id) return device.external_id;
     return String(address || '').replace(/:\d+$/, '').toLowerCase();
+  }
+
+  function isPlainObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function validXrdCaptureRetrieval(capture, usable) {
+    const outcomes = new Set([
+      'admission_rejected', 'unsupported_profile', 'missing_schema_prerequisites',
+      'authorization_denied', 'connecting', 'acquiring', 'initial_sync_received',
+      'completed_within_scope', 'partial', 'truncated', 'malformed', 'timed_out',
+      'cancelled', 'transport_failed', 'persistence_failed'
+    ]);
+    if (!isPlainObject(capture)
+      || capture.device_id !== canonicalXrdDeviceId()
+      || typeof capture.capture_id !== 'string' || !capture.capture_id
+      || typeof capture.collector_id !== 'string' || !capture.collector_id
+      || capture.profile !== 'xrd-openconfig-interfaces-subscribe-once'
+      || capture.acquisition_contract !== 'xrd_openconfig_gnmi_subscribe_once_interfaces'
+      || capture.subscription_path !== '/openconfig-interfaces:interfaces/interface[name=*]'
+      || capture.shadow_only !== true
+      || !outcomes.has(capture.outcome)
+      || !Array.isArray(capture.typed_facts)
+      || typeof capture.started_at_ns !== 'number'
+      || typeof capture.completed_at_ns !== 'number'
+      || capture.started_at_ns <= 0
+      || capture.completed_at_ns < capture.started_at_ns) return false;
+    if (capture.failure_detail !== null && capture.failure_detail !== undefined
+      && (typeof capture.failure_detail !== 'string' || [...capture.failure_detail].length > 512)) return false;
+    if (capture.outcome !== 'completed_within_scope') return !usable;
+    return capture.exact_artifact === true
+      && typeof capture.capture_sha256 === 'string'
+      && /^[0-9a-fA-F]{64}$/.test(capture.capture_sha256)
+      && typeof capture.sync_at === 'string'
+      && typeof capture.transport_completed_at_ns === 'number'
+      && isPlainObject(capture.normalization)
+      && isPlainObject(capture.completeness)
+      && capture.completeness.scoped_synchronization === 'established'
+      && capture.completeness.latest_usable_evidence === 'usable_within_shadow_scope';
+  }
+
+  function validXrdStoredRecord(record, idKey, captureKey) {
+    return isPlainObject(record)
+      && typeof record[idKey] === 'string'
+      && record.device_id === canonicalXrdDeviceId()
+      && record.network_namespace === 'default'
+      && typeof record.updated_at_ns === 'number'
+      && validXrdCaptureRetrieval(record[captureKey], false);
+  }
+
+  function validXrdRetrievalResponse(d) {
+    if (!isPlainObject(d)
+      || !['available', 'no_usable_retained_evidence', 'evidence_unavailable'].includes(d.state)
+      || !isPlainObject(d.support)
+      || !isPlainObject(d.current_eligibility)
+      || typeof d.current_eligibility.state !== 'string'
+      || d.promotion !== 'shadow_only'
+      || d.authoritative_projection !== 'none') return false;
+    if (d.latest_attempt !== null && !validXrdStoredRecord(d.latest_attempt, 'attempt_id', 'capture')) return false;
+    if (d.state === 'evidence_unavailable') return d.evidence === null && d.latest_attempt === null;
+    if (d.state === 'no_usable_retained_evidence') return d.evidence === null && d.latest_attempt !== null;
+    return isPlainObject(d.evidence)
+      && validXrdStoredRecord(d.evidence, 'observation_id', 'latest_capture')
+      && validXrdCaptureRetrieval(d.evidence.latest_capture, true);
   }
 
   function validXrdCollectionResponse(d) {
@@ -573,8 +644,9 @@
       xrdIfaceRequestedFor = '';
       await loadXrdInterfaces(true);
       if (generation === xrdIfaceCollectGeneration && requestedAddress === address) {
-        xrdIfaceError = outcomeError;
-        xrdIfaceMessage = outcomeMessage;
+        const refreshError = xrdIfaceEvidenceResponse === null ? xrdIfaceError : '';
+        xrdIfaceError = outcomeError || refreshError;
+        xrdIfaceMessage = outcomeError || refreshError ? '' : outcomeMessage;
       }
     } catch {
       if (generation === xrdIfaceCollectGeneration && requestedAddress === address) xrdIfaceError = 'XRd interface collection request failed.';

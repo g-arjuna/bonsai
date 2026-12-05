@@ -36,16 +36,16 @@ function capture(outcome = 'completed_within_scope', facts = [xrdFact('MgmtEth0/
     capture_id: 'xrd-browser-cap', device_id: 'netbox:device:xrd1', device_address: `${DEVICE_ADDR}:57400`,
     collector_id: 'bonsai-local', execution_generation: 1,
     profile: 'xrd-openconfig-interfaces-subscribe-once',
-    acquisition_contract: 'xrd_openconfig_subscribe_once_v1',
+    acquisition_contract: 'xrd_openconfig_gnmi_subscribe_once_interfaces',
     subscription_path: '/openconfig-interfaces:interfaces/interface[name=*]',
     outcome, failure_detail: outcome === 'completed_within_scope' ? null : 'transport terminated before initial synchronization',
     started_at: '2026-01-01T00:00:00Z', started_at_ns: 1, connected_at: '2026-01-01T00:00:00Z',
     sync_at: outcome === 'completed_within_scope' ? '2026-01-01T00:00:01Z' : null,
     completed_at: '2026-01-01T00:00:01Z', completed_at_ns: Date.now() * 1000000,
-    response_count: 9, update_count: 8, capture_bytes: 3000, capture_sha256: 'abc',
+    response_count: 9, update_count: 8, capture_bytes: 3000, capture_sha256: 'a'.repeat(64), transport_completed_at_ns: 2,
     exact_artifact: true, qualification_disposition: 'experimental_exact_inventory_artifact_shadow',
     model_revisions: { 'openconfig-interfaces': '3.0.0' },
-    normalization: facts.length === 0 ? { payload_state: 'empty' } : null,
+    normalization: { payload_state: facts.length === 0 ? 'empty' : 'known' },
     completeness: outcome === 'completed_within_scope' ? {
       transport_completion: 'complete', scoped_synchronization: 'established', normalization_outcome: 'complete',
       population_completeness: facts.length === 0 ? 'positively_empty' : 'complete', field_coverage: 'complete',
@@ -115,8 +115,17 @@ async function install(page, state = {}) {
     return route.fulfill({ status: failed ? 409 : 200, json: payload });
   });
   await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/xrd-openconfig`, (route) => {
-    if (state.denied) return route.fulfill({ status: 403, json: { error: 'routing_scope_violation' } });
-    return route.fulfill({ json: body(state) });
+    state.evidenceGets = (state.evidenceGets || 0) + 1;
+    if (state.denied || (state.denySecondGet && state.evidenceGets > 1)) {
+      return route.fulfill({ status: 403, json: { error: 'routing_scope_violation' } });
+    }
+    if (state.malformedGet) return route.fulfill({ json: { state: 'available' } });
+    const payload = body(state);
+    if (state.mismatchedGet && payload.evidence) {
+      payload.evidence.device_id = 'netbox:device:other';
+      payload.evidence.latest_capture.device_id = 'netbox:device:other';
+    }
+    return route.fulfill({ json: payload });
   });
 }
 
@@ -300,6 +309,32 @@ test('display limit is disclosed as presentation-only when retained facts exceed
   const panel = await openPanel(page);
   await expect(panel).toContainText('Presentation limited to 64 of 65 retained typed facts');
   await expect(panel).toContainText('display limit, not the interface population size');
+});
+
+test('malformed successful retrieval response is a contract error, not empty evidence', async ({ page }) => {
+  await install(page, { role: 'operator', malformedGet: true });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('malformed or mismatched success response');
+  await expect(panel).not.toContainText('No retained XRd interface evidence yet');
+  await expect(panel).not.toContainText('positively established an empty interface population');
+});
+
+test('mismatched retained device identity is rejected rather than rendered', async ({ page }) => {
+  await install(page, { role: 'operator', mismatchedGet: true });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('malformed or mismatched success response');
+  await expect(panel).not.toContainText('MgmtEth0/RP0/CPU0/0');
+});
+
+test('denied post-collection refresh clears prior evidence and suppresses the success claim', async ({ page }) => {
+  const state = { role: 'operator', denySecondGet: true };
+  await install(page, state);
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('MgmtEth0/RP0/CPU0/0');
+  await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+  await expect(panel).toContainText('denied for this scope or role');
+  await expect(panel).not.toContainText('Capture completed within scope');
+  await expect(panel).not.toContainText('MgmtEth0/RP0/CPU0/0');
 });
 
 test('current eligibility suppression is server-driven and distinct from retained evidence', async ({ page }) => {

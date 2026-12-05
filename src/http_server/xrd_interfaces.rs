@@ -95,6 +95,90 @@ fn authority_changed(
         || credentials_changed
 }
 
+/// Narrow effective authority snapshot for this fixed feature. The complete
+/// override population is intentionally not authoritative: unrelated plan
+/// entries do not invalidate a capture, while the exact structured witness
+/// covering the fixed feature path, acquisition mode and schema-binding
+/// identity do. Registry overrides have no independent revision/generation in
+/// the existing contract, so the post-acquisition fence recomputes this
+/// snapshot from the current authority surface rather than inventing a second
+/// authority database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EffectiveAcquisitionAuthoritySnapshot {
+    acquisition: crate::config::AcquisitionMode,
+    schema_binding: Option<crate::config::SchemaBindingConfig>,
+    fixed_path_witnesses: Vec<String>,
+    witness_resolution_error: bool,
+}
+
+fn effective_acquisition_authority_snapshot(
+    target: &crate::config::TargetConfig,
+    effective_selected_paths: &[crate::config::SelectedSubscriptionPath],
+) -> EffectiveAcquisitionAuthoritySnapshot {
+    let (fixed_path_witnesses, witness_resolution_error) =
+        if target.acquisition == crate::config::AcquisitionMode::Explicit {
+            match xrd::fixed_path_authorization_witnesses(effective_selected_paths) {
+                Ok(witnesses) => (witnesses, false),
+                Err(_) => (Vec::new(), true),
+            }
+        } else {
+            (Vec::new(), false)
+        };
+    EffectiveAcquisitionAuthoritySnapshot {
+        acquisition: target.acquisition,
+        schema_binding: target.schema_binding.clone(),
+        fixed_path_witnesses,
+        witness_resolution_error,
+    }
+}
+
+fn resolve_effective_selected_paths_from_result(
+    target: &crate::config::TargetConfig,
+    overrides_result: Result<Vec<crate::registry::PathOverride>, String>,
+) -> Result<Vec<crate::config::SelectedSubscriptionPath>, String> {
+    let overrides = overrides_result.map_err(|detail| {
+        format!("acquisition override authority is unavailable or malformed: {detail}")
+    })?;
+    Ok(crate::discovery::resolve_subscription_paths(target, &overrides).0)
+}
+
+fn resolve_effective_selected_paths(
+    state: &AppState,
+    target: &crate::config::TargetConfig,
+) -> Result<Vec<crate::config::SelectedSubscriptionPath>, String> {
+    resolve_effective_selected_paths_from_result(
+        target,
+        state
+            .registry
+            .list_overrides()
+            .map_err(|e| format!("{e:#}")),
+    )
+}
+
+fn acquisition_authority_unavailable_error() -> ApiError {
+    api_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "acquisition_authority_unavailable",
+        "effective acquisition override authority is unavailable; acquisition fails closed",
+    )
+}
+
+fn revalidate_effective_acquisition_authority(
+    state: &AppState,
+    post_target: &crate::config::TargetConfig,
+    admitted: &EffectiveAcquisitionAuthoritySnapshot,
+) -> Result<(), String> {
+    let post_paths = resolve_effective_selected_paths(state, post_target)?;
+    let post_snapshot = effective_acquisition_authority_snapshot(post_target, &post_paths);
+    if post_snapshot != *admitted {
+        return Err(
+            "effective acquisition authority changed during acquisition; result not admitted as current evidence"
+                .into(),
+        );
+    }
+    xrd::fixed_manual_snapshot_authorization(post_target, Some(post_paths.as_slice()))
+}
+
 fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::TargetConfig, ApiError> {
     let targets = state.registry.list_all_targets().map_err(|_| {
         api_error(
@@ -176,7 +260,8 @@ fn validate_capture_contract(
         "transport_failed",
         "persistence_failed",
     ];
-    let valid = capture.device_id == expected_device
+    let outcome = capture.outcome.as_str();
+    let valid_identity = capture.device_id == expected_device
         && !capture.capture_id.trim().is_empty()
         && !capture.collector_id.trim().is_empty()
         && capture.profile == xrd::XRD_INTERFACE_PROFILE
@@ -184,40 +269,95 @@ fn validate_capture_contract(
             == crate::xrd_openconfig_interfaces::XRD_OC_ACQUISITION_CONTRACT
         && capture.subscription_path == xrd::XRD_SUBSCRIPTION_PATH
         && capture.shadow_only
-        && capture.exact_artifact
-        && KNOWN_OUTCOMES.contains(&capture.outcome.as_str())
+        && KNOWN_OUTCOMES.contains(&outcome)
         && capture
             .failure_detail
             .as_deref()
             .is_none_or(|detail| detail.chars().count() <= 512)
         && capture.completed_at_ns >= capture.started_at_ns
-        && capture.started_at_ns > 0
-        && (!capture.capture_sha256.is_empty() || capture.outcome != "completed_within_scope")
-        && (capture.outcome != "completed_within_scope"
-            || (capture.capture_sha256.len() == 64
-                && capture
-                    .capture_sha256
-                    .chars()
-                    .all(|ch| ch.is_ascii_hexdigit())));
-    if !valid {
+        && capture.started_at_ns > 0;
+    if !valid_identity {
         return Err(evidence_integrity_error());
     }
-    if observation_record {
-        // A latest-usable observation is only usable when scoped transport
-        // synchronization and normalization both completed within the approved
-        // contract. A failed/truncated attempt may be retained in the attempt
-        // record, but never represented as usable observation evidence.
-        if capture.outcome != "completed_within_scope"
-            || capture.sync_at.is_none()
-            || capture.transport_completed_at_ns.is_none()
-            || capture.normalization.is_none()
-        {
+
+    // Artifact qualification is outcome-sensitive. Legitimate attempts can
+    // fail before artifact admission (disabled authority, explicit-plan
+    // denial, missing/contradictory inventory artifact) and therefore carry
+    // `exact_artifact=false`. Once the outcome or retained transport evidence
+    // shows that acquisition crossed artifact admission, the exact-artifact
+    // marker remains mandatory integrity evidence.
+    let post_artifact_outcome = matches!(
+        outcome,
+        "missing_schema_prerequisites"
+            | "connecting"
+            | "acquiring"
+            | "initial_sync_received"
+            | "completed_within_scope"
+            | "partial"
+            | "truncated"
+            | "malformed"
+            | "timed_out"
+            | "cancelled"
+            | "transport_failed"
+            | "persistence_failed"
+    );
+    let crossed_transport_boundary = capture.connected_at.is_some()
+        || capture.sync_at.is_some()
+        || capture.transport_completed_at_ns.is_some()
+        || capture.response_count > 0
+        || capture.update_count > 0;
+    if (post_artifact_outcome || crossed_transport_boundary) && !capture.exact_artifact {
+        return Err(evidence_integrity_error());
+    }
+
+    if outcome == "completed_within_scope" {
+        // A successful capture — whether read from latest-attempt or from the
+        // latest-usable observation — must carry the complete successful
+        // artifact, synchronization, normalization, identity and shadow
+        // qualification chain. Failed attempts are not required to fabricate
+        // this evidence, but success can never be read without it.
+        let normalization_valid = capture.normalization.as_ref().is_some_and(|n| {
+            n.normalizer_id
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty())
+                && n.parser_revision
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty())
+                && n.dispatch_profile_id
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty())
+                && n.dispatch_profile_fingerprint
+                    .as_deref()
+                    .is_some_and(|v| !v.trim().is_empty())
+        });
+        let completeness = &capture.completeness;
+        let population_valid = matches!(
+            completeness.population_completeness.as_str(),
+            "complete" | "positively_empty"
+        );
+        let successful_integrity = capture.exact_artifact
+            && capture.qualification_disposition == "experimental_exact_inventory_artifact_shadow"
+            && capture.capture_sha256.len() == 64
+            && capture
+                .capture_sha256
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit())
+            && capture.sync_at.is_some()
+            && capture.transport_completed_at_ns.is_some()
+            && normalization_valid
+            && completeness.transport_completion == "complete"
+            && completeness.scoped_synchronization == "established"
+            && completeness.normalization_outcome == "complete"
+            && population_valid
+            && completeness.field_coverage == "complete"
+            && completeness.latest_usable_evidence == "usable_within_shadow_scope";
+        if !successful_integrity {
             return Err(evidence_integrity_error());
         }
     }
-    if capture.outcome == "completed_within_scope"
-        && (capture.sync_at.is_none() || capture.normalization.is_none())
-    {
+    if observation_record && outcome != "completed_within_scope" {
+        // A failed/truncated attempt may be retained in the attempt record,
+        // but never represented as usable observation evidence.
         return Err(evidence_integrity_error());
     }
     Ok(())
@@ -352,14 +492,29 @@ fn support_json(target: &crate::config::TargetConfig) -> Value {
     })
 }
 
-fn current_eligibility_json(
-    state: &AppState,
+fn current_eligibility_json_from_overrides(
     target: &crate::config::TargetConfig,
     local_collector: &str,
+    overrides_result: Result<Vec<crate::registry::PathOverride>, String>,
 ) -> Value {
-    let overrides = state.registry.list_overrides().unwrap_or_default();
-    let (effective_selected_paths, _) =
-        crate::discovery::resolve_subscription_paths(target, &overrides);
+    let effective_selected_paths = match resolve_effective_selected_paths_from_result(
+        target,
+        overrides_result,
+    ) {
+        Ok(paths) => paths,
+        Err(_) => {
+            return json!({
+                "state": "authority_unavailable",
+                "reason": "effective acquisition override authority is unavailable or malformed; current eligibility cannot be established",
+                "exact_artifact_supported": target.software_build.as_deref() == Some(xrd::XRD_EXACT_ARTIFACT),
+                "remote_collector_capture": "unknown_while_authority_unavailable",
+                "acquisition_mode": target.acquisition.as_str(),
+                "inventory_revision_ns": target.updated_at_ns,
+                "execution_generation": Value::Null,
+                "authority_note": "authority resolution failure is explicit and is never treated as an empty override population"
+            });
+        }
+    };
     let plan_result =
         xrd::fixed_manual_snapshot_authorization(target, Some(effective_selected_paths.as_slice()));
     let artifact_supported = target.software_build.as_deref() == Some(xrd::XRD_EXACT_ARTIFACT);
@@ -413,6 +568,21 @@ fn current_eligibility_json(
         "execution_generation": Value::Null,
         "authority_note": "current eligibility is distinct from retained historical shadow evidence and time-based freshness; no collector execution generation is claimed for the local manual snapshot"
     })
+}
+
+fn current_eligibility_json(
+    state: &AppState,
+    target: &crate::config::TargetConfig,
+    local_collector: &str,
+) -> Value {
+    current_eligibility_json_from_overrides(
+        target,
+        local_collector,
+        state
+            .registry
+            .list_overrides()
+            .map_err(|e| format!("{e:#}")),
+    )
 }
 
 pub(super) async fn latest(
@@ -541,6 +711,7 @@ async fn execute_owned_xrd_capture(
     capture_id: String,
     authority_revision: i64,
     effective_selected_paths: Vec<crate::config::SelectedSubscriptionPath>,
+    authority_snapshot: EffectiveAcquisitionAuthoritySnapshot,
     cancellation: tokio::sync::watch::Receiver<bool>,
     admission: crate::enrichment::frr_interfaces::NativeCaptureAdmission,
 ) -> OwnedCaptureResult {
@@ -576,13 +747,23 @@ async fn execute_owned_xrd_capture(
         &capture.device_id,
         credentials_changed,
     );
+    let effective_authority_error = if stale_authority {
+        None
+    } else {
+        revalidate_effective_acquisition_authority(&state, &post_target, &authority_snapshot).err()
+    };
     let mut capture = capture;
-    if stale_authority {
+    if stale_authority || effective_authority_error.is_some() {
         capture.outcome = xrd::XrdCaptureOutcome::AuthorizationDenied.as_str().into();
-        capture.failure_detail = Some(
+        capture.failure_detail = Some(if stale_authority {
             "inventory or collector authority changed during acquisition; result not admitted as current evidence"
-                .into(),
-        );
+                .into()
+        } else {
+            format!(
+                "effective acquisition authority invalid at publication: {}",
+                effective_authority_error.expect("checked")
+            )
+        });
         // Stale-authority transport content is not usable evidence. Retain only
         // the bounded security-relevant attempt disposition, not the normalized
         // device population acquired under invalidated authority.
@@ -665,9 +846,12 @@ pub(super) async fn collect(
     })?;
     let (username, password) = resolve_credentials(&target, state.credentials.as_ref())?;
     let capture_id = format!("xrd-ifcap-{}-{}", authority_revision, uuid::Uuid::new_v4());
-    let overrides = state.registry.list_overrides().unwrap_or_default();
-    let (effective_selected_paths, _) =
-        crate::discovery::resolve_subscription_paths(&target, &overrides);
+    let effective_selected_paths = match resolve_effective_selected_paths(&state, &target) {
+        Ok(paths) => paths,
+        Err(_) => return Err(acquisition_authority_unavailable_error()),
+    };
+    let authority_snapshot =
+        effective_acquisition_authority_snapshot(&target, &effective_selected_paths);
     let (cancellation_guard, cancellation) = CaptureCancellationGuard::new();
     let worker = tokio::spawn(execute_owned_xrd_capture(
         state.clone(),
@@ -680,6 +864,7 @@ pub(super) async fn collect(
         capture_id,
         authority_revision,
         effective_selected_paths,
+        authority_snapshot,
         cancellation,
         admission,
     ));
@@ -724,7 +909,10 @@ pub(super) async fn collect(
 
 #[cfg(test)]
 mod tests {
-    use super::authority_changed;
+    use super::{
+        authority_changed, current_eligibility_json_from_overrides,
+        effective_acquisition_authority_snapshot, resolve_effective_selected_paths_from_result,
+    };
 
     fn target() -> crate::config::TargetConfig {
         crate::config::TargetConfig {
@@ -770,6 +958,57 @@ mod tests {
         done_rx.await.expect("worker completion");
         crate::enrichment::frr_interfaces::try_acquire_capture_admission(device)
             .expect("admission available only after actual owned work completes");
+    }
+
+    fn selected(path: &str, origin: &str) -> crate::config::SelectedSubscriptionPath {
+        crate::config::SelectedSubscriptionPath {
+            path: path.into(),
+            origin: origin.into(),
+            provenance: "unit".into(),
+            mode: "on_change".into(),
+            sample_interval_ns: 0,
+            rationale: "unit".into(),
+            optional: false,
+        }
+    }
+
+    #[test]
+    fn override_authority_unavailable_is_explicit_in_eligibility_and_resolution() {
+        let mut admitted = target();
+        admitted.acquisition = crate::config::AcquisitionMode::Explicit;
+        admitted.selected_paths = vec![selected(
+            "/interfaces/interface[name=*]",
+            "openconfig-interfaces",
+        )];
+        let eligibility = current_eligibility_json_from_overrides(
+            &admitted,
+            "bonsai-local",
+            Err("registry lock poisoned".into()),
+        );
+        assert_eq!(eligibility["state"], "authority_unavailable");
+        assert_ne!(eligibility["state"], "eligible");
+        assert!(
+            resolve_effective_selected_paths_from_result(
+                &admitted,
+                Err("registry lock poisoned".into())
+            )
+            .is_err(),
+            "failed override retrieval must never become an empty authority population"
+        );
+    }
+
+    #[test]
+    fn fixed_path_witness_fingerprint_ignores_unrelated_override_churn() {
+        let mut admitted = target();
+        admitted.acquisition = crate::config::AcquisitionMode::Explicit;
+        let fixed = selected("/interfaces/interface[name=*]", "openconfig-interfaces");
+        let before = effective_acquisition_authority_snapshot(&admitted, &[fixed.clone()]);
+        let unrelated = selected("/system", "openconfig-system");
+        let after_unrelated =
+            effective_acquisition_authority_snapshot(&admitted, &[fixed.clone(), unrelated]);
+        assert_eq!(before, after_unrelated);
+        let after_removed = effective_acquisition_authority_snapshot(&admitted, &[]);
+        assert_ne!(before, after_removed);
     }
 
     #[test]

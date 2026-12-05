@@ -32,6 +32,22 @@ capability/profile-derived local acquisition semantics and authorizes only this 
 snapshot, distinctly from continuous subscription approval. A missing, malformed or revoked schema-bound
 approval fails closed when such a binding is present.
 
+Before admission the API resolves the complete effective override-adjusted selected-path plan. Failure to
+retrieve that authority surface is explicit `acquisition_authority_unavailable`/authority-unavailable
+eligibility, never an empty override population. The worker carries a narrow effective authority snapshot:
+acquisition mode, schema-binding identity/approval shape, and the canonical structured path witness or
+witnesses that cover this fixed feature path. After bounded acquisition and before durable usable
+publication it recomputes the current effective plan and re-evaluates the same authorization. Removal or
+replacement of the covering witness, acquisition-mode change, schema-binding change/revocation, malformed
+path authority or unavailable override authority invalidates the result; newly acquired facts are stripped
+and only the bounded denied attempt disposition is retained. Unrelated override additions/removals do not
+alter this witness fingerprint and therefore do not invalidate an otherwise authorized capture. Overrides
+have no independent atomic generation in the existing registry contract, so one narrow publication-time race
+remains: a covering override can theoretically be removed and identically restored between admission and
+the post-acquisition fence, leaving the final fingerprint unchanged. This implementation does not claim a
+global transactional authorization redesign; it documents that narrow shadow-evidence race rather than
+inventing a parallel authority database.
+
 ## 3. Transport ownership
 
 The implementation uses the existing Bonsai gNMI connection, credential and TLS security contracts. It
@@ -124,6 +140,17 @@ usable complete observation, and serialized concurrent publication keeps the det
 attempt. Evidence is never promoted into authoritative graph state in this batch. A persistence failure is
 represented explicitly rather than presenting volatile results as durable.
 
+Retrieval validation is outcome-sensitive. A latest usable observation must be a `completed_within_scope`
+capture with exact-artifact qualification, scoped synchronization, transport completion, digest,
+normalizer/parser/dispatch identity, complete normalization and population/field coverage, and
+`usable_within_shadow_scope` disposition. A latest acquisition attempt may instead be a legitimate
+pre-artifact failure — disabled acquisition, explicit-plan denial, missing/contradictory inventory artifact
+or another failure before artifact admission — without fabricating artifact evidence. Once an outcome or
+retained timing/count fields show that artifact admission or the transport boundary was crossed, exact
+artifact qualification remains mandatory integrity evidence. Canonical device identity, record version,
+network namespace, profile, subscription path, shadow-only marker, foreign-evidence rejection and bounded
+failure-detail validation are invariant for successful and failed records.
+
 ## 9. Cancellation and resource bounds
 
 Acquisition is bounded by explicit per-phase ceilings plus an end-to-end acquisition deadline and by
@@ -143,8 +170,13 @@ Read access exposes retained evidence and outcome; collection requires operator 
 denied, unavailable, partial, malformed, stale and shadow-only states remain explicit. DeviceDrawer reuses
 existing native-interface contextual patterns and displays support prerequisites, capture lifecycle,
 retention/freshness/completeness and typed fields distinctly. No green support status is manufactured.
-MCP is not expanded unless a concrete read-only workflow is added with the complete policy registration
-chain; this increment currently does not add one.
+The drawer validates successful retrieval responses before assigning them to evidence state: available,
+no-usable and unavailable states are distinct; malformed success bodies and mismatched canonical device
+identity are explicit contract errors rather than empty evidence. Asynchronous generation checks are
+repeated after response-body processing, and a denied or failed refresh after collection clears previously
+presented evidence instead of continuing to present it as currently authorized. MCP is not expanded unless
+a concrete read-only workflow is added with the complete policy registration chain; this increment
+currently does not add one.
 
 ## 11. Exact qualification boundary
 
