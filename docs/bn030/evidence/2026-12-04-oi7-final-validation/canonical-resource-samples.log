@@ -1,0 +1,714 @@
+--- 2026-12-04T23:47:47+05:30 ---
+bonsai-ci-gates-128295 mem=478.3MiB / 24GiB memperc=1.95% cpu=361.11% pids=78
+MemTotal:       48951960 kB MemAvailable:   36124540 kB SwapTotal:       8388604 kB SwapFree:        4116780 kB 
+--- 2026-12-04T23:47:58+05:30 ---
+bonsai-ci-gates-128295 mem=772.2MiB / 24GiB memperc=3.14% cpu=377.13% pids=80
+MemTotal:       48951960 kB MemAvailable:   35795888 kB SwapTotal:       8388604 kB SwapFree:        4116784 kB 
+--- 2026-12-04T23:48:09+05:30 ---
+bonsai-ci-gates-128295 mem=876.9MiB / 24GiB memperc=3.57% cpu=339.72% pids=79
+MemTotal:       48951960 kB MemAvailable:   35621536 kB SwapTotal:       8388604 kB SwapFree:        4116824 kB 
+--- 2026-12-04T23:48:20+05:30 ---
+bonsai-ci-gates-128295 mem=948MiB / 24GiB memperc=3.86% cpu=401.14% pids=58
+MemTotal:       48951960 kB MemAvailable:   36376436 kB SwapTotal:       8388604 kB SwapFree:        4118480 kB 
+--- 2026-12-04T23:48:31+05:30 ---
+bonsai-ci-gates-128295 mem=903MiB / 24GiB memperc=3.67% cpu=383.62% pids=69
+MemTotal:       48951960 kB MemAvailable:   36254656 kB SwapTotal:       8388604 kB SwapFree:        4118552 kB 
+--- 2026-12-04T23:48:43+05:30 ---
+bonsai-ci-gates-128295 mem=784.6MiB / 24GiB memperc=3.19% cpu=391.81% pids=54
+MemTotal:       48951960 kB MemAvailable:   36463872 kB SwapTotal:       8388604 kB SwapFree:        4118552 kB 
+--- 2026-12-04T23:48:54+05:30 ---
+bonsai-ci-gates-128295 mem=740.6MiB / 24GiB memperc=3.01% cpu=386.08% pids=80
+MemTotal:       48951960 kB MemAvailable:   36412092 kB SwapTotal:       8388604 kB SwapFree:        4118552 kB 
+--- 2026-12-04T23:49:05+05:30 ---
+bonsai-ci-gates-128295 mem=6.179GiB / 24GiB memperc=25.75% cpu=397.51% pids=72
+MemTotal:       48951960 kB MemAvailable:   30549376 kB SwapTotal:       8388604 kB SwapFree:        4118552 kB 
+--- 2026-12-04T23:49:16+05:30 ---
+bonsai-ci-gates-128295 mem=642.3MiB / 24GiB memperc=2.61% cpu=201.92% pids=58
+MemTotal:       48951960 kB MemAvailable:   36534792 kB SwapTotal:       8388604 kB SwapFree:        4056148 kB 
+--- 2026-12-04T23:49:27+05:30 ---
+bonsai-ci-gates-128295 mem=691.7MiB / 24GiB memperc=2.81% cpu=201.53% pids=57
+MemTotal:       48951960 kB MemAvailable:   36454820 kB SwapTotal:       8388604 kB SwapFree:        4056148 kB 
+--- 2026-12-04T23:49:38+05:30 ---
+bonsai-ci-gates-128295 mem=950.7MiB / 24GiB memperc=3.87% cpu=401.37% pids=53
+MemTotal:       48951960 kB MemAvailable:   36208884 kB SwapTotal:       8388604 kB SwapFree:        4056152 kB 
+--- 2026-12-04T23:49:49+05:30 ---
+bonsai-ci-gates-128295 mem=1007MiB / 24GiB memperc=4.10% cpu=404.05% pids=53
+MemTotal:       48951960 kB MemAvailable:   36180612 kB SwapTotal:       8388604 kB SwapFree:        4056168 kB 
+--- 2026-12-04T23:50:00+05:30 ---
+bonsai-ci-gates-128295 mem=613.5MiB / 24GiB memperc=2.50% cpu=396.05% pids=66
+MemTotal:       48951960 kB MemAvailable:   36436484 kB SwapTotal:       8388604 kB SwapFree:        4057900 kB 
+--- 2026-12-04T23:50:11+05:30 ---
+bonsai-ci-gates-128295 mem=790.9MiB / 24GiB memperc=3.22% cpu=83.29% pids=53
+MemTotal:       48951960 kB MemAvailable:   36506432 kB SwapTotal:       8388604 kB SwapFree:        4057900 kB 
+--- 2026-12-04T23:50:23+05:30 ---
+bonsai-ci-gates-128295 mem=1.785GiB / 24GiB memperc=7.44% cpu=96.79% pids=39
+MemTotal:       48951960 kB MemAvailable:   35313600 kB SwapTotal:       8388604 kB SwapFree:        4057900 kB 
+--- 2026-12-04T23:50:34+05:30 ---
+bonsai-ci-gates-128295 mem=1.948GiB / 24GiB memperc=8.12% cpu=99.91% pids=39
+MemTotal:       48951960 kB MemAvailable:   35146264 kB SwapTotal:       8388604 kB SwapFree:        4057900 kB 
+--- 2026-12-04T23:50:45+05:30 ---
+bonsai-ci-gates-128295 mem=2.251GiB / 24GiB memperc=9.38% cpu=101.32% pids=39
+MemTotal:       48951960 kB MemAvailable:   34947976 kB SwapTotal:       8388604 kB SwapFree:        4057904 kB 
+--- 2026-12-04T23:50:56+05:30 ---
+bonsai-ci-gates-128295 mem=2.441GiB / 24GiB memperc=10.17% cpu=100.96% pids=39
+MemTotal:       48951960 kB MemAvailable:   34611152 kB SwapTotal:       8388604 kB SwapFree:        4057904 kB 
+--- 2026-12-04T23:51:07+05:30 ---
+bonsai-ci-gates-128295 mem=2.666GiB / 24GiB memperc=11.11% cpu=101.05% pids=39
+MemTotal:       48951960 kB MemAvailable:   34246524 kB SwapTotal:       8388604 kB SwapFree:        4057904 kB 
+--- 2026-12-04T23:51:18+05:30 ---
+bonsai-ci-gates-128295 mem=3.028GiB / 24GiB memperc=12.62% cpu=99.77% pids=39
+MemTotal:       48951960 kB MemAvailable:   33911816 kB SwapTotal:       8388604 kB SwapFree:        4057904 kB 
+--- 2026-12-04T23:51:29+05:30 ---
+bonsai-ci-gates-128295 mem=3.373GiB / 24GiB memperc=14.05% cpu=101.34% pids=39
+MemTotal:       48951960 kB MemAvailable:   33370380 kB SwapTotal:       8388604 kB SwapFree:        4057904 kB 
+--- 2026-12-04T23:51:40+05:30 ---
+bonsai-ci-gates-128295 mem=3.728GiB / 24GiB memperc=15.53% cpu=100.44% pids=39
+MemTotal:       48951960 kB MemAvailable:   32946116 kB SwapTotal:       8388604 kB SwapFree:        4057908 kB 
+--- 2026-12-04T23:51:51+05:30 ---
+bonsai-ci-gates-128295 mem=3.986GiB / 24GiB memperc=16.61% cpu=100.71% pids=39
+MemTotal:       48951960 kB MemAvailable:   33308620 kB SwapTotal:       8388604 kB SwapFree:        4059660 kB 
+--- 2026-12-04T23:52:02+05:30 ---
+bonsai-ci-gates-128295 mem=4.298GiB / 24GiB memperc=17.91% cpu=101.28% pids=39
+MemTotal:       48951960 kB MemAvailable:   33004552 kB SwapTotal:       8388604 kB SwapFree:        4059660 kB 
+--- 2026-12-04T23:52:13+05:30 ---
+bonsai-ci-gates-128295 mem=4.454GiB / 24GiB memperc=18.56% cpu=100.54% pids=39
+MemTotal:       48951960 kB MemAvailable:   32947028 kB SwapTotal:       8388604 kB SwapFree:        4059660 kB 
+--- 2026-12-04T23:52:24+05:30 ---
+bonsai-ci-gates-128295 mem=5.015GiB / 24GiB memperc=20.89% cpu=200.73% pids=42
+MemTotal:       48951960 kB MemAvailable:   32250052 kB SwapTotal:       8388604 kB SwapFree:        4059668 kB 
+--- 2026-12-04T23:52:35+05:30 ---
+bonsai-ci-gates-128295 mem=5.593GiB / 24GiB memperc=23.30% cpu=402.04% pids=45
+MemTotal:       48951960 kB MemAvailable:   31478744 kB SwapTotal:       8388604 kB SwapFree:        4059668 kB 
+--- 2026-12-04T23:52:46+05:30 ---
+bonsai-ci-gates-128295 mem=5.763GiB / 24GiB memperc=24.01% cpu=384.89% pids=45
+MemTotal:       48951960 kB MemAvailable:   31519480 kB SwapTotal:       8388604 kB SwapFree:        4059668 kB 
+--- 2026-12-04T23:52:58+05:30 ---
+bonsai-ci-gates-128295 mem=5.531GiB / 24GiB memperc=23.04% cpu=334.08% pids=43
+MemTotal:       48951960 kB MemAvailable:   31699684 kB SwapTotal:       8388604 kB SwapFree:        4059668 kB 
+--- 2026-12-04T23:53:09+05:30 ---
+bonsai-ci-gates-128295 mem=5.681GiB / 24GiB memperc=23.67% cpu=403.10% pids=45
+MemTotal:       48951960 kB MemAvailable:   31502136 kB SwapTotal:       8388604 kB SwapFree:        4059672 kB 
+--- 2026-12-04T23:53:20+05:30 ---
+bonsai-ci-gates-128295 mem=5.78GiB / 24GiB memperc=24.08% cpu=399.90% pids=45
+MemTotal:       48951960 kB MemAvailable:   31505620 kB SwapTotal:       8388604 kB SwapFree:        4059672 kB 
+--- 2026-12-04T23:53:31+05:30 ---
+bonsai-ci-gates-128295 mem=5.851GiB / 24GiB memperc=24.38% cpu=398.18% pids=44
+MemTotal:       48951960 kB MemAvailable:   31272048 kB SwapTotal:       8388604 kB SwapFree:        4059672 kB 
+--- 2026-12-04T23:53:42+05:30 ---
+bonsai-ci-gates-128295 mem=5.541GiB / 24GiB memperc=23.09% cpu=390.78% pids=45
+MemTotal:       48951960 kB MemAvailable:   31661496 kB SwapTotal:       8388604 kB SwapFree:        4059672 kB 
+--- 2026-12-04T23:53:53+05:30 ---
+bonsai-ci-gates-128295 mem=5.692GiB / 24GiB memperc=23.72% cpu=399.88% pids=45
+MemTotal:       48951960 kB MemAvailable:   31539432 kB SwapTotal:       8388604 kB SwapFree:        4059672 kB 
+--- 2026-12-04T23:54:04+05:30 ---
+bonsai-ci-gates-128295 mem=5.872GiB / 24GiB memperc=24.47% cpu=390.56% pids=45
+MemTotal:       48951960 kB MemAvailable:   31275956 kB SwapTotal:       8388604 kB SwapFree:        4059672 kB 
+--- 2026-12-04T23:54:16+05:30 ---
+bonsai-ci-gates-128295 mem=5.736GiB / 24GiB memperc=23.90% cpu=402.44% pids=45
+MemTotal:       48951960 kB MemAvailable:   31430592 kB SwapTotal:       8388604 kB SwapFree:        4059676 kB 
+--- 2026-12-04T23:54:27+05:30 ---
+bonsai-ci-gates-128295 mem=5.834GiB / 24GiB memperc=24.31% cpu=396.52% pids=45
+MemTotal:       48951960 kB MemAvailable:   31413384 kB SwapTotal:       8388604 kB SwapFree:        4059676 kB 
+--- 2026-12-04T23:54:38+05:30 ---
+bonsai-ci-gates-128295 mem=4.37GiB / 24GiB memperc=18.21% cpu=300.33% pids=44
+MemTotal:       48951960 kB MemAvailable:   32870032 kB SwapTotal:       8388604 kB SwapFree:        4059684 kB 
+--- 2026-12-04T23:54:49+05:30 ---
+bonsai-ci-gates-128295 mem=2.326GiB / 24GiB memperc=9.69% cpu=401.97% pids=45
+MemTotal:       48951960 kB MemAvailable:   35063352 kB SwapTotal:       8388604 kB SwapFree:        4059684 kB 
+--- 2026-12-04T23:55:00+05:30 ---
+bonsai-ci-gates-128295 mem=2.256GiB / 24GiB memperc=9.40% cpu=386.18% pids=45
+MemTotal:       48951960 kB MemAvailable:   35033396 kB SwapTotal:       8388604 kB SwapFree:        4059684 kB 
+--- 2026-12-04T23:55:11+05:30 ---
+bonsai-ci-gates-128295 mem=2.14GiB / 24GiB memperc=8.92% cpu=334.76% pids=45
+MemTotal:       48951960 kB MemAvailable:   35228716 kB SwapTotal:       8388604 kB SwapFree:        4059684 kB 
+--- 2026-12-04T23:55:22+05:30 ---
+bonsai-ci-gates-128295 mem=2.293GiB / 24GiB memperc=9.55% cpu=401.21% pids=45
+MemTotal:       48951960 kB MemAvailable:   34996884 kB SwapTotal:       8388604 kB SwapFree:        4059684 kB 
+--- 2026-12-04T23:55:34+05:30 ---
+bonsai-ci-gates-128295 mem=2.235GiB / 24GiB memperc=9.31% cpu=391.79% pids=45
+MemTotal:       48951960 kB MemAvailable:   35089852 kB SwapTotal:       8388604 kB SwapFree:        4059692 kB 
+--- 2026-12-04T23:55:45+05:30 ---
+bonsai-ci-gates-128295 mem=2.34GiB / 24GiB memperc=9.75% cpu=397.21% pids=45
+MemTotal:       48951960 kB MemAvailable:   34951160 kB SwapTotal:       8388604 kB SwapFree:        4059692 kB 
+--- 2026-12-04T23:55:56+05:30 ---
+bonsai-ci-gates-128295 mem=2.412GiB / 24GiB memperc=10.05% cpu=400.29% pids=45
+MemTotal:       48951960 kB MemAvailable:   34933872 kB SwapTotal:       8388604 kB SwapFree:        4059692 kB 
+--- 2026-12-04T23:56:07+05:30 ---
+bonsai-ci-gates-128295 mem=2.201GiB / 24GiB memperc=9.17% cpu=399.75% pids=45
+MemTotal:       48951960 kB MemAvailable:   35166404 kB SwapTotal:       8388604 kB SwapFree:        4059692 kB 
+--- 2026-12-04T23:56:18+05:30 ---
+bonsai-ci-gates-128295 mem=2.304GiB / 24GiB memperc=9.60% cpu=399.60% pids=45
+MemTotal:       48951960 kB MemAvailable:   35095972 kB SwapTotal:       8388604 kB SwapFree:        4059708 kB 
+--- 2026-12-04T23:56:29+05:30 ---
+bonsai-ci-gates-128295 mem=2.269GiB / 24GiB memperc=9.45% cpu=401.55% pids=45
+MemTotal:       48951960 kB MemAvailable:   35183824 kB SwapTotal:       8388604 kB SwapFree:        4059708 kB 
+--- 2026-12-04T23:56:40+05:30 ---
+bonsai-ci-gates-128295 mem=2.287GiB / 24GiB memperc=9.53% cpu=403.24% pids=45
+MemTotal:       48951960 kB MemAvailable:   35111060 kB SwapTotal:       8388604 kB SwapFree:        4059712 kB 
+--- 2026-12-04T23:56:51+05:30 ---
+bonsai-ci-gates-128295 mem=2.316GiB / 24GiB memperc=9.65% cpu=391.67% pids=45
+MemTotal:       48951960 kB MemAvailable:   35000244 kB SwapTotal:       8388604 kB SwapFree:        4059712 kB 
+--- 2026-12-04T23:57:03+05:30 ---
+bonsai-ci-gates-128295 mem=2.317GiB / 24GiB memperc=9.65% cpu=400.76% pids=45
+MemTotal:       48951960 kB MemAvailable:   34934388 kB SwapTotal:       8388604 kB SwapFree:        4059712 kB 
+--- 2026-12-04T23:57:14+05:30 ---
+bonsai-ci-gates-128295 mem=2.623GiB / 24GiB memperc=10.93% cpu=352.28% pids=45
+MemTotal:       48951960 kB MemAvailable:   34742872 kB SwapTotal:       8388604 kB SwapFree:        4059712 kB 
+--- 2026-12-04T23:57:25+05:30 ---
+bonsai-ci-gates-128295 mem=2.69GiB / 24GiB memperc=11.21% cpu=401.14% pids=45
+MemTotal:       48951960 kB MemAvailable:   34704448 kB SwapTotal:       8388604 kB SwapFree:        4059716 kB 
+--- 2026-12-04T23:57:36+05:30 ---
+bonsai-ci-gates-128295 mem=2.553GiB / 24GiB memperc=10.64% cpu=401.34% pids=45
+MemTotal:       48951960 kB MemAvailable:   34698280 kB SwapTotal:       8388604 kB SwapFree:        4059724 kB 
+--- 2026-12-04T23:57:47+05:30 ---
+bonsai-ci-gates-128295 mem=2.105GiB / 24GiB memperc=8.77% cpu=345.43% pids=44
+MemTotal:       48951960 kB MemAvailable:   35290092 kB SwapTotal:       8388604 kB SwapFree:        4059724 kB 
+--- 2026-12-04T23:57:58+05:30 ---
+bonsai-ci-gates-128295 mem=1.526GiB / 24GiB memperc=6.36% cpu=202.55% pids=43
+MemTotal:       48951960 kB MemAvailable:   35908876 kB SwapTotal:       8388604 kB SwapFree:        4059724 kB 
+--- 2026-12-04T23:58:09+05:30 ---
+bonsai-ci-gates-128295 mem=1.501GiB / 24GiB memperc=6.25% cpu=100.81% pids=42
+MemTotal:       48951960 kB MemAvailable:   35939528 kB SwapTotal:       8388604 kB SwapFree:        4059724 kB 
+--- 2026-12-04T23:58:20+05:30 ---
+bonsai-ci-gates-128295 mem=732.1MiB / 24GiB memperc=2.98% cpu=13.48% pids=32
+MemTotal:       48951960 kB MemAvailable:   36817180 kB SwapTotal:       8388604 kB SwapFree:        4059724 kB 
+--- 2026-12-04T23:58:31+05:30 ---
+bonsai-ci-gates-128295 mem=1.185GiB / 24GiB memperc=4.94% cpu=199.29% pids=32
+MemTotal:       48951960 kB MemAvailable:   36062008 kB SwapTotal:       8388604 kB SwapFree:        4059724 kB 
+--- 2026-12-04T23:58:42+05:30 ---
+bonsai-ci-gates-128295 mem=1.802GiB / 24GiB memperc=7.51% cpu=58.04% pids=40
+MemTotal:       48951960 kB MemAvailable:   35089396 kB SwapTotal:       8388604 kB SwapFree:        4059736 kB 
+--- 2026-12-04T23:58:53+05:30 ---
+bonsai-ci-gates-128295 mem=2.566GiB / 24GiB memperc=10.69% cpu=104.35% pids=42
+MemTotal:       48951960 kB MemAvailable:   34635428 kB SwapTotal:       8388604 kB SwapFree:        4059736 kB 
+--- 2026-12-04T23:59:05+05:30 ---
+bonsai-ci-gates-128295 mem=3.079GiB / 24GiB memperc=12.83% cpu=66.78% pids=42
+MemTotal:       48951960 kB MemAvailable:   33955048 kB SwapTotal:       8388604 kB SwapFree:        4059736 kB 
+--- 2026-12-04T23:59:16+05:30 ---
+bonsai-ci-gates-128295 mem=4.37GiB / 24GiB memperc=18.21% cpu=90.47% pids=45
+MemTotal:       48951960 kB MemAvailable:   32602092 kB SwapTotal:       8388604 kB SwapFree:        4059736 kB 
+--- 2026-12-04T23:59:27+05:30 ---
+bonsai-ci-gates-128295 mem=4.341GiB / 24GiB memperc=18.09% cpu=76.06% pids=42
+MemTotal:       48951960 kB MemAvailable:   32577748 kB SwapTotal:       8388604 kB SwapFree:        4059736 kB 
+--- 2026-12-04T23:59:38+05:30 ---
+bonsai-ci-gates-128295 mem=4.235GiB / 24GiB memperc=17.65% cpu=85.73% pids=42
+MemTotal:       48951960 kB MemAvailable:   32815588 kB SwapTotal:       8388604 kB SwapFree:        4059736 kB 
+--- 2026-12-04T23:59:49+05:30 ---
+bonsai-ci-gates-128295 mem=4.51GiB / 24GiB memperc=18.79% cpu=30.82% pids=42
+MemTotal:       48951960 kB MemAvailable:   32535956 kB SwapTotal:       8388604 kB SwapFree:        4059740 kB 
+--- 2026-12-05T00:00:00+05:30 ---
+bonsai-ci-gates-128295 mem=4.817GiB / 24GiB memperc=20.07% cpu=20.20% pids=42
+MemTotal:       48951960 kB MemAvailable:   32247116 kB SwapTotal:       8388604 kB SwapFree:        4059740 kB 
+--- 2026-12-05T00:00:11+05:30 ---
+bonsai-ci-gates-128295 mem=4.624GiB / 24GiB memperc=19.27% cpu=12.15% pids=22
+MemTotal:       48951960 kB MemAvailable:   32487996 kB SwapTotal:       8388604 kB SwapFree:        4059740 kB 
+--- 2026-12-05T00:00:22+05:30 ---
+bonsai-ci-gates-128295 mem=5.423GiB / 24GiB memperc=22.60% cpu=194.24% pids=19
+MemTotal:       48951960 kB MemAvailable:   31689544 kB SwapTotal:       8388604 kB SwapFree:        4059748 kB 
+--- 2026-12-05T00:00:33+05:30 ---
+bonsai-ci-gates-128295 mem=4.622GiB / 24GiB memperc=19.26% cpu=11.24% pids=20
+MemTotal:       48951960 kB MemAvailable:   31822020 kB SwapTotal:       8388604 kB SwapFree:        4059748 kB 
+--- 2026-12-05T00:00:44+05:30 ---
+bonsai-ci-gates-128295 mem=4.241GiB / 24GiB memperc=17.67% cpu=8.19% pids=14
+MemTotal:       48951960 kB MemAvailable:   32542536 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:00:55+05:30 ---
+bonsai-ci-gates-128295 mem=4.242GiB / 24GiB memperc=17.68% cpu=103.75% pids=12
+MemTotal:       48951960 kB MemAvailable:   32779836 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:01:06+05:30 ---
+bonsai-ci-gates-128295 mem=4.242GiB / 24GiB memperc=17.68% cpu=5.77% pids=12
+MemTotal:       48951960 kB MemAvailable:   32920908 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:01:17+05:30 ---
+bonsai-ci-gates-128295 mem=4.314GiB / 24GiB memperc=17.98% cpu=14.03% pids=18
+MemTotal:       48951960 kB MemAvailable:   32947704 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:01:28+05:30 ---
+bonsai-ci-gates-128295 mem=4.677GiB / 24GiB memperc=19.49% cpu=31.92% pids=20
+MemTotal:       48951960 kB MemAvailable:   32558508 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:01:39+05:30 ---
+bonsai-ci-gates-128295 mem=5.012GiB / 24GiB memperc=20.88% cpu=29.58% pids=22
+MemTotal:       48951960 kB MemAvailable:   32142956 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:01:50+05:30 ---
+bonsai-ci-gates-128295 mem=5.099GiB / 24GiB memperc=21.25% cpu=23.57% pids=21
+MemTotal:       48951960 kB MemAvailable:   32138200 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:02:01+05:30 ---
+bonsai-ci-gates-128295 mem=937.5MiB / 24GiB memperc=3.81% cpu=402.35% pids=73
+MemTotal:       48951960 kB MemAvailable:   36403692 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:02:12+05:30 ---
+bonsai-ci-gates-128295 mem=1.014GiB / 24GiB memperc=4.23% cpu=400.94% pids=62
+MemTotal:       48951960 kB MemAvailable:   36417356 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:02:23+05:30 ---
+bonsai-ci-gates-128295 mem=896.1MiB / 24GiB memperc=3.65% cpu=355.31% pids=79
+MemTotal:       48951960 kB MemAvailable:   36598912 kB SwapTotal:       8388604 kB SwapFree:        4059760 kB 
+--- 2026-12-05T00:02:34+05:30 ---
+bonsai-ci-gates-128295 mem=912.4MiB / 24GiB memperc=3.71% cpu=399.94% pids=81
+MemTotal:       48951960 kB MemAvailable:   36404172 kB SwapTotal:       8388604 kB SwapFree:        4059816 kB 
+--- 2026-12-05T00:02:46+05:30 ---
+bonsai-ci-gates-128295 mem=1019MiB / 24GiB memperc=4.15% cpu=293.11% pids=99
+MemTotal:       48951960 kB MemAvailable:   36442808 kB SwapTotal:       8388604 kB SwapFree:        4059820 kB 
+--- 2026-12-05T00:02:57+05:30 ---
+bonsai-ci-gates-128295 mem=989.7MiB / 24GiB memperc=4.03% cpu=279.75% pids=104
+MemTotal:       48951960 kB MemAvailable:   36519560 kB SwapTotal:       8388604 kB SwapFree:        4059820 kB 
+--- 2026-12-05T00:03:08+05:30 ---
+bonsai-ci-gates-128295 mem=1.055GiB / 24GiB memperc=4.40% cpu=402.49% pids=88
+MemTotal:       48951960 kB MemAvailable:   36359040 kB SwapTotal:       8388604 kB SwapFree:        4059824 kB 
+--- 2026-12-05T00:03:19+05:30 ---
+bonsai-ci-gates-128295 mem=1.151GiB / 24GiB memperc=4.80% cpu=416.58% pids=72
+MemTotal:       48951960 kB MemAvailable:   36391144 kB SwapTotal:       8388604 kB SwapFree:        4059824 kB 
+--- 2026-12-05T00:03:30+05:30 ---
+bonsai-ci-gates-128295 mem=1.022GiB / 24GiB memperc=4.26% cpu=394.79% pids=60
+MemTotal:       48951960 kB MemAvailable:   36350600 kB SwapTotal:       8388604 kB SwapFree:        4059824 kB 
+--- 2026-12-05T00:03:41+05:30 ---
+bonsai-ci-gates-128295 mem=1.137GiB / 24GiB memperc=4.74% cpu=369.57% pids=59
+MemTotal:       48951960 kB MemAvailable:   36342488 kB SwapTotal:       8388604 kB SwapFree:        4059824 kB 
+--- 2026-12-05T00:03:52+05:30 ---
+bonsai-ci-gates-128295 mem=992.1MiB / 24GiB memperc=4.04% cpu=101.27% pids=42
+MemTotal:       48951960 kB MemAvailable:   36490696 kB SwapTotal:       8388604 kB SwapFree:        4059824 kB 
+--- 2026-12-05T00:04:03+05:30 ---
+bonsai-ci-gates-128295 mem=1.14GiB / 24GiB memperc=4.75% cpu=100.18% pids=83
+MemTotal:       48951960 kB MemAvailable:   35647800 kB SwapTotal:       8388604 kB SwapFree:        4059828 kB 
+--- 2026-12-05T00:04:14+05:30 ---
+bonsai-ci-gates-128295 mem=2.093GiB / 24GiB memperc=8.72% cpu=100.27% pids=39
+MemTotal:       48951960 kB MemAvailable:   34953636 kB SwapTotal:       8388604 kB SwapFree:        4059828 kB 
+--- 2026-12-05T00:04:25+05:30 ---
+bonsai-ci-gates-128295 mem=2.442GiB / 24GiB memperc=10.17% cpu=99.42% pids=39
+MemTotal:       48951960 kB MemAvailable:   34704540 kB SwapTotal:       8388604 kB SwapFree:        4059828 kB 
+--- 2026-12-05T00:04:36+05:30 ---
+bonsai-ci-gates-128295 mem=2.849GiB / 24GiB memperc=11.87% cpu=100.63% pids=39
+MemTotal:       48951960 kB MemAvailable:   34430632 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:04:47+05:30 ---
+bonsai-ci-gates-128295 mem=3.414GiB / 24GiB memperc=14.22% cpu=100.30% pids=39
+MemTotal:       48951960 kB MemAvailable:   33965272 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:04:58+05:30 ---
+bonsai-ci-gates-128295 mem=3.769GiB / 24GiB memperc=15.70% cpu=100.08% pids=39
+MemTotal:       48951960 kB MemAvailable:   33621240 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:05:09+05:30 ---
+bonsai-ci-gates-128295 mem=4.257GiB / 24GiB memperc=17.74% cpu=100.83% pids=39
+MemTotal:       48951960 kB MemAvailable:   33043972 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:05:20+05:30 ---
+bonsai-ci-gates-128295 mem=5.325GiB / 24GiB memperc=22.19% cpu=402.98% pids=45
+MemTotal:       48951960 kB MemAvailable:   31956372 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:05:31+05:30 ---
+bonsai-ci-gates-128295 mem=5.373GiB / 24GiB memperc=22.39% cpu=403.27% pids=44
+MemTotal:       48951960 kB MemAvailable:   31734300 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:05:43+05:30 ---
+bonsai-ci-gates-128295 mem=5.306GiB / 24GiB memperc=22.11% cpu=404.36% pids=45
+MemTotal:       48951960 kB MemAvailable:   31878360 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:05:54+05:30 ---
+bonsai-ci-gates-128295 mem=5.401GiB / 24GiB memperc=22.50% cpu=403.51% pids=45
+MemTotal:       48951960 kB MemAvailable:   31853468 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:06:05+05:30 ---
+bonsai-ci-gates-128295 mem=5.534GiB / 24GiB memperc=23.06% cpu=404.59% pids=45
+MemTotal:       48951960 kB MemAvailable:   31689184 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:06:16+05:30 ---
+bonsai-ci-gates-128295 mem=5.477GiB / 24GiB memperc=22.82% cpu=403.92% pids=45
+MemTotal:       48951960 kB MemAvailable:   31748504 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:06:27+05:30 ---
+bonsai-ci-gates-128295 mem=5.573GiB / 24GiB memperc=23.22% cpu=403.98% pids=45
+MemTotal:       48951960 kB MemAvailable:   31736812 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:06:38+05:30 ---
+bonsai-ci-gates-128295 mem=1.919GiB / 24GiB memperc=8.00% cpu=144.84% pids=45
+MemTotal:       48951960 kB MemAvailable:   35557140 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:06:49+05:30 ---
+bonsai-ci-gates-128295 mem=2.857GiB / 24GiB memperc=11.90% cpu=402.93% pids=45
+MemTotal:       48951960 kB MemAvailable:   34522924 kB SwapTotal:       8388604 kB SwapFree:        4059836 kB 
+--- 2026-12-05T00:07:00+05:30 ---
+bonsai-ci-gates-128295 mem=2.712GiB / 24GiB memperc=11.30% cpu=404.31% pids=45
+MemTotal:       48951960 kB MemAvailable:   34507024 kB SwapTotal:       8388604 kB SwapFree:        4059840 kB 
+--- 2026-12-05T00:07:11+05:30 ---
+bonsai-ci-gates-128295 mem=3.204GiB / 24GiB memperc=13.35% cpu=403.32% pids=45
+MemTotal:       48951960 kB MemAvailable:   34192524 kB SwapTotal:       8388604 kB SwapFree:        4059852 kB 
+--- 2026-12-05T00:07:22+05:30 ---
+bonsai-ci-gates-128295 mem=3.009GiB / 24GiB memperc=12.54% cpu=382.41% pids=45
+MemTotal:       48951960 kB MemAvailable:   34372252 kB SwapTotal:       8388604 kB SwapFree:        4059852 kB 
+--- 2026-12-05T00:07:33+05:30 ---
+bonsai-ci-gates-128295 mem=2.723GiB / 24GiB memperc=11.35% cpu=403.54% pids=45
+MemTotal:       48951960 kB MemAvailable:   34593740 kB SwapTotal:       8388604 kB SwapFree:        4059856 kB 
+--- 2026-12-05T00:07:45+05:30 ---
+bonsai-ci-gates-128295 mem=2.725GiB / 24GiB memperc=11.35% cpu=402.33% pids=45
+MemTotal:       48951960 kB MemAvailable:   34668412 kB SwapTotal:       8388604 kB SwapFree:        4059856 kB 
+--- 2026-12-05T00:07:56+05:30 ---
+bonsai-ci-gates-128295 mem=2.786GiB / 24GiB memperc=11.61% cpu=401.75% pids=45
+MemTotal:       48951960 kB MemAvailable:   34535956 kB SwapTotal:       8388604 kB SwapFree:        4059856 kB 
+--- 2026-12-05T00:08:07+05:30 ---
+bonsai-ci-gates-128295 mem=2.844GiB / 24GiB memperc=11.85% cpu=402.07% pids=45
+MemTotal:       48951960 kB MemAvailable:   34492976 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:08:18+05:30 ---
+bonsai-ci-gates-128295 mem=2.665GiB / 24GiB memperc=11.10% cpu=402.94% pids=45
+MemTotal:       48951960 kB MemAvailable:   34820236 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:08:29+05:30 ---
+bonsai-ci-gates-128295 mem=2.626GiB / 24GiB memperc=10.94% cpu=404.74% pids=45
+MemTotal:       48951960 kB MemAvailable:   34701880 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:08:40+05:30 ---
+bonsai-ci-gates-128295 mem=2.597GiB / 24GiB memperc=10.82% cpu=404.02% pids=45
+MemTotal:       48951960 kB MemAvailable:   34789452 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:08:51+05:30 ---
+bonsai-ci-gates-128295 mem=2.626GiB / 24GiB memperc=10.94% cpu=404.02% pids=45
+MemTotal:       48951960 kB MemAvailable:   34819484 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:09:02+05:30 ---
+bonsai-ci-gates-128295 mem=1.97GiB / 24GiB memperc=8.21% cpu=202.39% pids=43
+MemTotal:       48951960 kB MemAvailable:   35549972 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:09:13+05:30 ---
+bonsai-ci-gates-128295 mem=1.281GiB / 24GiB memperc=5.34% cpu=407.34% pids=62
+MemTotal:       48951960 kB MemAvailable:   36273384 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:09:24+05:30 ---
+bonsai-ci-gates-128295 mem=1.199GiB / 24GiB memperc=5.00% cpu=203.02% pids=53
+MemTotal:       48951960 kB MemAvailable:   36175828 kB SwapTotal:       8388604 kB SwapFree:        4059860 kB 
+--- 2026-12-05T00:09:35+05:30 ---
+bonsai-ci-gates-128295 mem=1.201GiB / 24GiB memperc=5.01% cpu=201.55% pids=53
+MemTotal:       48951960 kB MemAvailable:   35453196 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:09:46+05:30 ---
+bonsai-ci-gates-128295 mem=1.345GiB / 24GiB memperc=5.60% cpu=401.37% pids=56
+MemTotal:       48951960 kB MemAvailable:   36198004 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:09:57+05:30 ---
+bonsai-ci-gates-128295 mem=1.424GiB / 24GiB memperc=5.93% cpu=414.72% pids=67
+MemTotal:       48951960 kB MemAvailable:   36227040 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:10:09+05:30 ---
+bonsai-ci-gates-128295 mem=1.077GiB / 24GiB memperc=4.49% cpu=323.53% pids=53
+MemTotal:       48951960 kB MemAvailable:   36011356 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:10:20+05:30 ---
+bonsai-ci-gates-128295 mem=1.235GiB / 24GiB memperc=5.15% cpu=322.53% pids=59
+MemTotal:       48951960 kB MemAvailable:   36334284 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:10:31+05:30 ---
+bonsai-ci-gates-128295 mem=1.014GiB / 24GiB memperc=4.23% cpu=389.63% pids=52
+MemTotal:       48951960 kB MemAvailable:   36436340 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:10:42+05:30 ---
+bonsai-ci-gates-128295 mem=1.21GiB / 24GiB memperc=5.04% cpu=401.60% pids=61
+MemTotal:       48951960 kB MemAvailable:   35822736 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:10:53+05:30 ---
+bonsai-ci-gates-128295 mem=1.079GiB / 24GiB memperc=4.49% cpu=402.13% pids=59
+MemTotal:       48951960 kB MemAvailable:   36466260 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:11:04+05:30 ---
+bonsai-ci-gates-128295 mem=1.153GiB / 24GiB memperc=4.80% cpu=294.59% pids=53
+MemTotal:       48951960 kB MemAvailable:   36066168 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:11:15+05:30 ---
+bonsai-ci-gates-128295 mem=1.334GiB / 24GiB memperc=5.56% cpu=406.47% pids=54
+MemTotal:       48951960 kB MemAvailable:   35623268 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:11:26+05:30 ---
+bonsai-ci-gates-128295 mem=1.899GiB / 24GiB memperc=7.91% cpu=402.80% pids=59
+MemTotal:       48951960 kB MemAvailable:   35509384 kB SwapTotal:       8388604 kB SwapFree:        4059868 kB 
+--- 2026-12-05T00:11:37+05:30 ---
+bonsai-ci-gates-128295 mem=1.745GiB / 24GiB memperc=7.27% cpu=408.81% pids=55
+MemTotal:       48951960 kB MemAvailable:   35283652 kB SwapTotal:       8388604 kB SwapFree:        4059872 kB 
+--- 2026-12-05T00:11:48+05:30 ---
+bonsai-ci-gates-128295 mem=1.947GiB / 24GiB memperc=8.11% cpu=401.28% pids=62
+MemTotal:       48951960 kB MemAvailable:   35396404 kB SwapTotal:       8388604 kB SwapFree:        4059872 kB 
+--- 2026-12-05T00:11:59+05:30 ---
+bonsai-ci-gates-128295 mem=1.892GiB / 24GiB memperc=7.88% cpu=400.43% pids=59
+MemTotal:       48951960 kB MemAvailable:   35580708 kB SwapTotal:       8388604 kB SwapFree:        4059872 kB 
+--- 2026-12-05T00:12:10+05:30 ---
+bonsai-ci-gates-128295 mem=1.967GiB / 24GiB memperc=8.20% cpu=400.64% pids=62
+MemTotal:       48951960 kB MemAvailable:   35667208 kB SwapTotal:       8388604 kB SwapFree:        4059872 kB 
+--- 2026-12-05T00:12:21+05:30 ---
+bonsai-ci-gates-128295 mem=1.826GiB / 24GiB memperc=7.61% cpu=399.97% pids=59
+MemTotal:       48951960 kB MemAvailable:   35779152 kB SwapTotal:       8388604 kB SwapFree:        4059872 kB 
+--- 2026-12-05T00:12:33+05:30 ---
+bonsai-ci-gates-128295 mem=1.379GiB / 24GiB memperc=5.75% cpu=404.11% pids=59
+MemTotal:       48951960 kB MemAvailable:   35843532 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:12:44+05:30 ---
+bonsai-ci-gates-128295 mem=1.363GiB / 24GiB memperc=5.68% cpu=406.01% pids=58
+MemTotal:       48951960 kB MemAvailable:   36088760 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:12:55+05:30 ---
+bonsai-ci-gates-128295 mem=1.351GiB / 24GiB memperc=5.63% cpu=336.84% pids=50
+MemTotal:       48951960 kB MemAvailable:   36281224 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:13:06+05:30 ---
+bonsai-ci-gates-128295 mem=1.533GiB / 24GiB memperc=6.39% cpu=404.46% pids=56
+MemTotal:       48951960 kB MemAvailable:   35835160 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:13:17+05:30 ---
+bonsai-ci-gates-128295 mem=1.623GiB / 24GiB memperc=6.76% cpu=405.39% pids=56
+MemTotal:       48951960 kB MemAvailable:   35865988 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:13:28+05:30 ---
+bonsai-ci-gates-128295 mem=1.786GiB / 24GiB memperc=7.44% cpu=405.85% pids=62
+MemTotal:       48951960 kB MemAvailable:   35805172 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:13:39+05:30 ---
+bonsai-ci-gates-128295 mem=1.575GiB / 24GiB memperc=6.56% cpu=404.84% pids=56
+MemTotal:       48951960 kB MemAvailable:   36247116 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:13:50+05:30 ---
+bonsai-ci-gates-128295 mem=1.692GiB / 24GiB memperc=7.05% cpu=90.29% pids=56
+MemTotal:       48951960 kB MemAvailable:   35830196 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:14:01+05:30 ---
+bonsai-ci-gates-128295 mem=2.803GiB / 24GiB memperc=11.68% cpu=70.31% pids=40
+MemTotal:       48951960 kB MemAvailable:   34853912 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:14:12+05:30 ---
+bonsai-ci-gates-128295 mem=3.557GiB / 24GiB memperc=14.82% cpu=248.60% pids=63
+MemTotal:       48951960 kB MemAvailable:   33025916 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:14:23+05:30 ---
+bonsai-ci-gates-128295 mem=1.059GiB / 24GiB memperc=4.41% cpu=11.56% pids=32
+MemTotal:       48951960 kB MemAvailable:   35151008 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:14:34+05:30 ---
+bonsai-ci-gates-128295 mem=2.081GiB / 24GiB memperc=8.67% cpu=46.97% pids=34
+MemTotal:       48951960 kB MemAvailable:   35125128 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:14:45+05:30 ---
+bonsai-ci-gates-128295 mem=1.075GiB / 24GiB memperc=4.48% cpu=8.87% pids=34
+MemTotal:       48951960 kB MemAvailable:   36213184 kB SwapTotal:       8388604 kB SwapFree:        4059876 kB 
+--- 2026-12-05T00:14:56+05:30 ---
+bonsai-ci-gates-128295 mem=2.827GiB / 24GiB memperc=11.78% cpu=35.14% pids=40
+MemTotal:       48951960 kB MemAvailable:   34754008 kB SwapTotal:       8388604 kB SwapFree:        4059880 kB 
+--- 2026-12-05T00:15:07+05:30 ---
+bonsai-ci-gates-128295 mem=3.055GiB / 24GiB memperc=12.73% cpu=26.41% pids=40
+MemTotal:       48951960 kB MemAvailable:   34430104 kB SwapTotal:       8388604 kB SwapFree:        4059880 kB 
+--- 2026-12-05T00:15:18+05:30 ---
+bonsai-ci-gates-128295 mem=3.05GiB / 24GiB memperc=12.71% cpu=15.59% pids=40
+MemTotal:       48951960 kB MemAvailable:   34639984 kB SwapTotal:       8388604 kB SwapFree:        4059888 kB 
+--- 2026-12-05T00:15:29+05:30 ---
+bonsai-ci-gates-128295 mem=3.101GiB / 24GiB memperc=12.92% cpu=14.93% pids=40
+MemTotal:       48951960 kB MemAvailable:   34514052 kB SwapTotal:       8388604 kB SwapFree:        4059888 kB 
+--- 2026-12-05T00:15:41+05:30 ---
+bonsai-ci-gates-128295 mem=2.995GiB / 24GiB memperc=12.48% cpu=30.30% pids=40
+MemTotal:       48951960 kB MemAvailable:   34718072 kB SwapTotal:       8388604 kB SwapFree:        4059888 kB 
+--- 2026-12-05T00:15:52+05:30 ---
+bonsai-ci-gates-128295 mem=3.324GiB / 24GiB memperc=13.85% cpu=8.23% pids=40
+MemTotal:       48951960 kB MemAvailable:   34269744 kB SwapTotal:       8388604 kB SwapFree:        4059888 kB 
+--- 2026-12-05T00:16:03+05:30 ---
+bonsai-ci-gates-128295 mem=2.912GiB / 24GiB memperc=12.13% cpu=18.88% pids=39
+MemTotal:       48951960 kB MemAvailable:   34582956 kB SwapTotal:       8388604 kB SwapFree:        4059888 kB 
+--- 2026-12-05T00:16:14+05:30 ---
+bonsai-ci-gates-128295 mem=2.664GiB / 24GiB memperc=11.10% cpu=250.20% pids=34
+MemTotal:       48951960 kB MemAvailable:   35109404 kB SwapTotal:       8388604 kB SwapFree:        4059912 kB 
+--- 2026-12-05T00:16:25+05:30 ---
+bonsai-ci-gates-128295 mem=3.894GiB / 24GiB memperc=16.22% cpu=276.94% pids=37
+MemTotal:       48951960 kB MemAvailable:   33471296 kB SwapTotal:       8388604 kB SwapFree:        4059920 kB 
+--- 2026-12-05T00:16:36+05:30 ---
+bonsai-ci-gates-128295 mem=4.301GiB / 24GiB memperc=17.92% cpu=337.23% pids=36
+MemTotal:       48951960 kB MemAvailable:   32441584 kB SwapTotal:       8388604 kB SwapFree:        4059920 kB 
+--- 2026-12-05T00:16:47+05:30 ---
+bonsai-ci-gates-128295 mem=2.703GiB / 24GiB memperc=11.26% cpu=295.58% pids=40
+MemTotal:       48951960 kB MemAvailable:   33424376 kB SwapTotal:       8388604 kB SwapFree:        4059944 kB 
+--- 2026-12-05T00:16:58+05:30 ---
+bonsai-ci-gates-128295 mem=5.019GiB / 24GiB memperc=20.91% cpu=393.89% pids=43
+MemTotal:       48951960 kB MemAvailable:   32615744 kB SwapTotal:       8388604 kB SwapFree:        4059948 kB 
+--- 2026-12-05T00:17:09+05:30 ---
+bonsai-ci-gates-128295 mem=3.861GiB / 24GiB memperc=16.09% cpu=325.09% pids=39
+MemTotal:       48951960 kB MemAvailable:   32873152 kB SwapTotal:       8388604 kB SwapFree:        4059952 kB 
+--- 2026-12-05T00:17:20+05:30 ---
+bonsai-ci-gates-128295 mem=4.842GiB / 24GiB memperc=20.18% cpu=380.61% pids=41
+MemTotal:       48951960 kB MemAvailable:   32263884 kB SwapTotal:       8388604 kB SwapFree:        4059960 kB 
+--- 2026-12-05T00:17:31+05:30 ---
+bonsai-ci-gates-128295 mem=3.246GiB / 24GiB memperc=13.52% cpu=343.43% pids=41
+MemTotal:       48951960 kB MemAvailable:   33268376 kB SwapTotal:       8388604 kB SwapFree:        4059960 kB 
+--- 2026-12-05T00:17:42+05:30 ---
+bonsai-ci-gates-128295 mem=2.9GiB / 24GiB memperc=12.08% cpu=300.81% pids=31
+MemTotal:       48951960 kB MemAvailable:   33966540 kB SwapTotal:       8388604 kB SwapFree:        4059964 kB 
+--- 2026-12-05T00:17:53+05:30 ---
+bonsai-ci-gates-128295 mem=2.349GiB / 24GiB memperc=9.79% cpu=82.60% pids=29
+MemTotal:       48951960 kB MemAvailable:   34662276 kB SwapTotal:       8388604 kB SwapFree:        4059972 kB 
+--- 2026-12-05T00:18:04+05:30 ---
+bonsai-ci-gates-128295 mem=2.225GiB / 24GiB memperc=9.27% cpu=100.71% pids=29
+MemTotal:       48951960 kB MemAvailable:   35055312 kB SwapTotal:       8388604 kB SwapFree:        4059972 kB 
+--- 2026-12-05T00:18:15+05:30 ---
+bonsai-ci-gates-128295 mem=3.052GiB / 24GiB memperc=12.72% cpu=100.49% pids=29
+MemTotal:       48951960 kB MemAvailable:   34445096 kB SwapTotal:       8388604 kB SwapFree:        4059976 kB 
+--- 2026-12-05T00:18:26+05:30 ---
+bonsai-ci-gates-128295 mem=3.052GiB / 24GiB memperc=12.72% cpu=100.84% pids=29
+MemTotal:       48951960 kB MemAvailable:   34651764 kB SwapTotal:       8388604 kB SwapFree:        4059976 kB 
+--- 2026-12-05T00:18:37+05:30 ---
+bonsai-ci-gates-128295 mem=2.551GiB / 24GiB memperc=10.63% cpu=100.71% pids=29
+MemTotal:       48951960 kB MemAvailable:   34344812 kB SwapTotal:       8388604 kB SwapFree:        4059976 kB 
+--- 2026-12-05T00:18:48+05:30 ---
+bonsai-ci-gates-128295 mem=3.052GiB / 24GiB memperc=12.72% cpu=100.71% pids=29
+MemTotal:       48951960 kB MemAvailable:   34167344 kB SwapTotal:       8388604 kB SwapFree:        4059976 kB 
+--- 2026-12-05T00:18:59+05:30 ---
+bonsai-ci-gates-128295 mem=3.052GiB / 24GiB memperc=12.72% cpu=99.86% pids=29
+MemTotal:       48951960 kB MemAvailable:   34192936 kB SwapTotal:       8388604 kB SwapFree:        4059976 kB 
+--- 2026-12-05T00:19:11+05:30 ---
+bonsai-ci-gates-128295 mem=4.931GiB / 24GiB memperc=20.54% cpu=346.90% pids=44
+MemTotal:       48951960 kB MemAvailable:   31594564 kB SwapTotal:       8388604 kB SwapFree:        4059980 kB 
+--- 2026-12-05T00:19:22+05:30 ---
+bonsai-ci-gates-128295 mem=3.561GiB / 24GiB memperc=14.84% cpu=97.48% pids=32
+MemTotal:       48951960 kB MemAvailable:   33262588 kB SwapTotal:       8388604 kB SwapFree:        4059984 kB 
+--- 2026-12-05T00:19:33+05:30 ---
+bonsai-ci-gates-128295 mem=3.766GiB / 24GiB memperc=15.69% cpu=282.46% pids=44
+MemTotal:       48951960 kB MemAvailable:   32828124 kB SwapTotal:       8388604 kB SwapFree:        4059996 kB 
+--- 2026-12-05T00:19:44+05:30 ---
+bonsai-ci-gates-128295 mem=4.102GiB / 24GiB memperc=17.09% cpu=398.56% pids=45
+MemTotal:       48951960 kB MemAvailable:   32392492 kB SwapTotal:       8388604 kB SwapFree:        4060000 kB 
+--- 2026-12-05T00:19:55+05:30 ---
+bonsai-ci-gates-128295 mem=5.863GiB / 24GiB memperc=24.43% cpu=401.47% pids=45
+MemTotal:       48951960 kB MemAvailable:   31349116 kB SwapTotal:       8388604 kB SwapFree:        4060000 kB 
+--- 2026-12-05T00:20:06+05:30 ---
+bonsai-ci-gates-128295 mem=4.465GiB / 24GiB memperc=18.60% cpu=329.97% pids=44
+MemTotal:       48951960 kB MemAvailable:   32131728 kB SwapTotal:       8388604 kB SwapFree:        4060000 kB 
+--- 2026-12-05T00:20:17+05:30 ---
+bonsai-ci-gates-128295 mem=4.099GiB / 24GiB memperc=17.08% cpu=298.71% pids=36
+MemTotal:       48951960 kB MemAvailable:   32861620 kB SwapTotal:       8388604 kB SwapFree:        4060008 kB 
+--- 2026-12-05T00:20:28+05:30 ---
+bonsai-ci-gates-128295 mem=2.806GiB / 24GiB memperc=11.69% cpu=33.76% pids=40
+MemTotal:       48951960 kB MemAvailable:   34747096 kB SwapTotal:       8388604 kB SwapFree:        4060008 kB 
+--- 2026-12-05T00:20:39+05:30 ---
+bonsai-ci-gates-128295 mem=4.995GiB / 24GiB memperc=20.81% cpu=263.03% pids=47
+MemTotal:       48951960 kB MemAvailable:   31828204 kB SwapTotal:       8388604 kB SwapFree:        4060008 kB 
+--- 2026-12-05T00:20:50+05:30 ---
+bonsai-ci-gates-128295 mem=3.291GiB / 24GiB memperc=13.71% cpu=93.85% pids=44
+MemTotal:       48951960 kB MemAvailable:   33969384 kB SwapTotal:       8388604 kB SwapFree:        4060012 kB 
+--- 2026-12-05T00:21:01+05:30 ---
+bonsai-ci-gates-128295 mem=3.021GiB / 24GiB memperc=12.59% cpu=145.51% pids=35
+MemTotal:       48951960 kB MemAvailable:   34262456 kB SwapTotal:       8388604 kB SwapFree:        4060012 kB 
+--- 2026-12-05T00:21:12+05:30 ---
+bonsai-ci-gates-128295 mem=2.609GiB / 24GiB memperc=10.87% cpu=267.26% pids=56
+MemTotal:       48951960 kB MemAvailable:   33089160 kB SwapTotal:       8388604 kB SwapFree:        4060020 kB 
+--- 2026-12-05T00:21:23+05:30 ---
+bonsai-ci-gates-128295 mem=4.696GiB / 24GiB memperc=19.57% cpu=267.43% pids=61
+MemTotal:       48951960 kB MemAvailable:   32053788 kB SwapTotal:       8388604 kB SwapFree:        4060020 kB 
+--- 2026-12-05T00:21:34+05:30 ---
+bonsai-ci-gates-128295 mem=3.849GiB / 24GiB memperc=16.04% cpu=189.82% pids=46
+MemTotal:       48951960 kB MemAvailable:   32753188 kB SwapTotal:       8388604 kB SwapFree:        4060020 kB 
+--- 2026-12-05T00:21:45+05:30 ---
+bonsai-ci-gates-128295 mem=1.774GiB / 24GiB memperc=7.39% cpu=39.12% pids=43
+MemTotal:       48951960 kB MemAvailable:   35080796 kB SwapTotal:       8388604 kB SwapFree:        4060020 kB 
+--- 2026-12-05T00:21:56+05:30 ---
+bonsai-ci-gates-128295 mem=1.628GiB / 24GiB memperc=6.78% cpu=36.53% pids=34
+MemTotal:       48951960 kB MemAvailable:   35971876 kB SwapTotal:       8388604 kB SwapFree:        4060020 kB 
+--- 2026-12-05T00:22:07+05:30 ---
+bonsai-ci-gates-128295 mem=2.355GiB / 24GiB memperc=9.81% cpu=98.06% pids=33
+MemTotal:       48951960 kB MemAvailable:   34389252 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:22:18+05:30 ---
+bonsai-ci-gates-128295 mem=2.526GiB / 24GiB memperc=10.52% cpu=90.26% pids=40
+MemTotal:       48951960 kB MemAvailable:   34758896 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:22:29+05:30 ---
+bonsai-ci-gates-128295 mem=1.127GiB / 24GiB memperc=4.70% cpu=82.83% pids=33
+MemTotal:       48951960 kB MemAvailable:   35824836 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:22:40+05:30 ---
+bonsai-ci-gates-128295 mem=3.211GiB / 24GiB memperc=13.38% cpu=72.19% pids=48
+MemTotal:       48951960 kB MemAvailable:   34451676 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:22:52+05:30 ---
+bonsai-ci-gates-128295 mem=2.552GiB / 24GiB memperc=10.63% cpu=79.91% pids=48
+MemTotal:       48951960 kB MemAvailable:   34716376 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:23:03+05:30 ---
+bonsai-ci-gates-128295 mem=3.26GiB / 24GiB memperc=13.58% cpu=24.50% pids=44
+MemTotal:       48951960 kB MemAvailable:   34128740 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:23:14+05:30 ---
+bonsai-ci-gates-128295 mem=1.244GiB / 24GiB memperc=5.18% cpu=406.16% pids=56
+MemTotal:       48951960 kB MemAvailable:   36335900 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:23:25+05:30 ---
+bonsai-ci-gates-128295 mem=1.522GiB / 24GiB memperc=6.34% cpu=353.62% pids=64
+MemTotal:       48951960 kB MemAvailable:   36015136 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:23:36+05:30 ---
+bonsai-ci-gates-128295 mem=1.329GiB / 24GiB memperc=5.54% cpu=200.71% pids=53
+MemTotal:       48951960 kB MemAvailable:   36462556 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:23:47+05:30 ---
+bonsai-ci-gates-128295 mem=1.368GiB / 24GiB memperc=5.70% cpu=282.06% pids=53
+MemTotal:       48951960 kB MemAvailable:   36060760 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:23:58+05:30 ---
+bonsai-ci-gates-128295 mem=1.329GiB / 24GiB memperc=5.54% cpu=229.20% pids=56
+MemTotal:       48951960 kB MemAvailable:   36168708 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:24:09+05:30 ---
+bonsai-ci-gates-128295 mem=1.54GiB / 24GiB memperc=6.42% cpu=201.27% pids=56
+MemTotal:       48951960 kB MemAvailable:   36073332 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:24:20+05:30 ---
+bonsai-ci-gates-128295 mem=1.658GiB / 24GiB memperc=6.91% cpu=399.22% pids=56
+MemTotal:       48951960 kB MemAvailable:   35599520 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:24:31+05:30 ---
+bonsai-ci-gates-128295 mem=1.692GiB / 24GiB memperc=7.05% cpu=361.65% pids=62
+MemTotal:       48951960 kB MemAvailable:   35947400 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:24:42+05:30 ---
+bonsai-ci-gates-128295 mem=1.566GiB / 24GiB memperc=6.53% cpu=403.47% pids=45
+MemTotal:       48951960 kB MemAvailable:   36099708 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:24:53+05:30 ---
+bonsai-ci-gates-128295 mem=3.428GiB / 24GiB memperc=14.28% cpu=188.87% pids=36
+MemTotal:       48951960 kB MemAvailable:   34209152 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:25:04+05:30 ---
+bonsai-ci-gates-128295 mem=2.633GiB / 24GiB memperc=10.97% cpu=100.99% pids=32
+MemTotal:       48951960 kB MemAvailable:   33978484 kB SwapTotal:       8388604 kB SwapFree:        4060024 kB 
+--- 2026-12-05T00:25:15+05:30 ---
+bonsai-ci-gates-128295 mem=1.657GiB / 24GiB memperc=6.91% cpu=79.79% pids=40
+MemTotal:       48951960 kB MemAvailable:   35514392 kB SwapTotal:       8388604 kB SwapFree:        4060028 kB 
+--- 2026-12-05T00:25:26+05:30 ---
+bonsai-ci-gates-128295 mem=3.085GiB / 24GiB memperc=12.85% cpu=90.58% pids=33
+MemTotal:       48951960 kB MemAvailable:   33204552 kB SwapTotal:       8388604 kB SwapFree:        4060028 kB 
+--- 2026-12-05T00:25:37+05:30 ---
+bonsai-ci-gates-128295 mem=1.222GiB / 24GiB memperc=5.09% cpu=52.89% pids=31
+MemTotal:       48951960 kB MemAvailable:   36262984 kB SwapTotal:       8388604 kB SwapFree:        4060028 kB 
+--- 2026-12-05T00:25:48+05:30 ---
+bonsai-ci-gates-128295 mem=1.965GiB / 24GiB memperc=8.19% cpu=23.91% pids=34
+MemTotal:       48951960 kB MemAvailable:   35348728 kB SwapTotal:       8388604 kB SwapFree:        4060028 kB 
+--- 2026-12-05T00:25:59+05:30 ---
+bonsai-ci-gates-128295 mem=2.154GiB / 24GiB memperc=8.98% cpu=50.41% pids=35
+MemTotal:       48951960 kB MemAvailable:   34724652 kB SwapTotal:       8388604 kB SwapFree:        4060032 kB 
+--- 2026-12-05T00:26:10+05:30 ---
+bonsai-ci-gates-128295 mem=1.817GiB / 24GiB memperc=7.57% cpu=100.45% pids=36
+MemTotal:       48951960 kB MemAvailable:   35040188 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:26:22+05:30 ---
+bonsai-ci-gates-128295 mem=1.612GiB / 24GiB memperc=6.71% cpu=76.87% pids=34
+MemTotal:       48951960 kB MemAvailable:   35226528 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:26:33+05:30 ---
+bonsai-ci-gates-128295 mem=2.795GiB / 24GiB memperc=11.65% cpu=100.42% pids=36
+MemTotal:       48951960 kB MemAvailable:   34494460 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:26:44+05:30 ---
+bonsai-ci-gates-128295 mem=2.544GiB / 24GiB memperc=10.60% cpu=100.20% pids=36
+MemTotal:       48951960 kB MemAvailable:   34207256 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:26:55+05:30 ---
+bonsai-ci-gates-128295 mem=2.896GiB / 24GiB memperc=12.07% cpu=100.45% pids=36
+MemTotal:       48951960 kB MemAvailable:   33670328 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:27:06+05:30 ---
+bonsai-ci-gates-128295 mem=2.186GiB / 24GiB memperc=9.11% cpu=99.01% pids=36
+MemTotal:       48951960 kB MemAvailable:   34861088 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:27:17+05:30 ---
+bonsai-ci-gates-128295 mem=2.294GiB / 24GiB memperc=9.56% cpu=89.80% pids=36
+MemTotal:       48951960 kB MemAvailable:   34517392 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:27:28+05:30 ---
+bonsai-ci-gates-128295 mem=2.717GiB / 24GiB memperc=11.32% cpu=100.45% pids=36
+MemTotal:       48951960 kB MemAvailable:   34232400 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:27:39+05:30 ---
+bonsai-ci-gates-128295 mem=2.876GiB / 24GiB memperc=11.98% cpu=100.23% pids=36
+MemTotal:       48951960 kB MemAvailable:   33753960 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:27:50+05:30 ---
+bonsai-ci-gates-128295 mem=1.86GiB / 24GiB memperc=7.75% cpu=24.95% pids=35
+MemTotal:       48951960 kB MemAvailable:   34532128 kB SwapTotal:       8388604 kB SwapFree:        4060048 kB 
+--- 2026-12-05T00:28:01+05:30 ---
+bonsai-ci-gates-128295 mem=2.237GiB / 24GiB memperc=9.32% cpu=37.93% pids=33
+MemTotal:       48951960 kB MemAvailable:   34839632 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:28:12+05:30 ---
+bonsai-ci-gates-128295 mem=1.524GiB / 24GiB memperc=6.35% cpu=16.06% pids=31
+MemTotal:       48951960 kB MemAvailable:   35686888 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:28:23+05:30 ---
+bonsai-ci-gates-128295 mem=1.394GiB / 24GiB memperc=5.81% cpu=55.18% pids=33
+MemTotal:       48951960 kB MemAvailable:   36343060 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:28:34+05:30 ---
+bonsai-ci-gates-128295 mem=2.132GiB / 24GiB memperc=8.88% cpu=203.83% pids=155
+MemTotal:       48951960 kB MemAvailable:   35155444 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:28:45+05:30 ---
+bonsai-ci-gates-128295 mem=2.921GiB / 24GiB memperc=12.17% cpu=92.01% pids=40
+MemTotal:       48951960 kB MemAvailable:   34946576 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:28:56+05:30 ---
+bonsai-ci-gates-128295 mem=3.517GiB / 24GiB memperc=14.66% cpu=25.65% pids=41
+MemTotal:       48951960 kB MemAvailable:   33529816 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:29:07+05:30 ---
+bonsai-ci-gates-128295 mem=3.528GiB / 24GiB memperc=14.70% cpu=0.02% pids=39
+MemTotal:       48951960 kB MemAvailable:   33764972 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:29:18+05:30 ---
+bonsai-ci-gates-128295 mem=3.497GiB / 24GiB memperc=14.57% cpu=0.01% pids=33
+MemTotal:       48951960 kB MemAvailable:   34161156 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:29:29+05:30 ---
+bonsai-ci-gates-128295 mem=3.499GiB / 24GiB memperc=14.58% cpu=0.01% pids=34
+MemTotal:       48951960 kB MemAvailable:   34233160 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:29:40+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.03% pids=33
+MemTotal:       48951960 kB MemAvailable:   34313488 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:29:51+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.01% pids=33
+MemTotal:       48951960 kB MemAvailable:   34264020 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:30:02+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.01% pids=33
+MemTotal:       48951960 kB MemAvailable:   34239056 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:30:13+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.01% pids=33
+MemTotal:       48951960 kB MemAvailable:   34259208 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:30:24+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.01% pids=33
+MemTotal:       48951960 kB MemAvailable:   34299204 kB SwapTotal:       8388604 kB SwapFree:        4060056 kB 
+--- 2026-12-05T00:30:35+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.01% pids=33
+MemTotal:       48951960 kB MemAvailable:   34172924 kB SwapTotal:       8388604 kB SwapFree:        4060064 kB 
+--- 2026-12-05T00:30:46+05:30 ---
+bonsai-ci-gates-128295 mem=3.501GiB / 24GiB memperc=14.59% cpu=0.02% pids=33
+MemTotal:       48951960 kB MemAvailable:   34310496 kB SwapTotal:       8388604 kB SwapFree:        4060116 kB 
+--- 2026-12-05T00:30:57+05:30 ---
+bonsai-ci-gates-128295 mem=1.273GiB / 24GiB memperc=5.30% cpu=66.64% pids=35
+MemTotal:       48951960 kB MemAvailable:   36644444 kB SwapTotal:       8388604 kB SwapFree:        4060116 kB 
+--- 2026-12-05T00:31:08+05:30 ---
+bonsai-ci-gates-128295 mem=2.29GiB / 24GiB memperc=9.54% cpu=100.46% pids=32
+MemTotal:       48951960 kB MemAvailable:   35264560 kB SwapTotal:       8388604 kB SwapFree:        4060116 kB 
+--- 2026-12-05T00:31:20+05:30 ---
+bonsai-ci-gates-128295 mem=1.262GiB / 24GiB memperc=5.26% cpu=142.26% pids=35
+MemTotal:       48951960 kB MemAvailable:   36505788 kB SwapTotal:       8388604 kB SwapFree:        4060116 kB 
+--- 2026-12-05T00:31:31+05:30 ---
+bonsai-ci-gates-128295 mem=1.328GiB / 24GiB memperc=5.53% cpu=1.12% pids=42
+MemTotal:       48951960 kB MemAvailable:   36434228 kB SwapTotal:       8388604 kB SwapFree:        4060116 kB 
