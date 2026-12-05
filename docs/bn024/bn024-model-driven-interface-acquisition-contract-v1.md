@@ -7,11 +7,13 @@ Evidence level: production wiring plus controlled-gNMI/fixture validation only; 
 ## 1. Acquisition request identity
 
 A capture request is the tuple of canonical inventory device identity, acquisition feature/profile
-`xrd-openconfig-interfaces-subscribe-once`, approved schema path set, credentials reference,
-transport-security mode, collector authority identity, execution/assignment generation and server-issued
-capture id. Management addresses are routing material only and never canonical identity. Capture identity
-is unique per accepted acquisition attempt; replay of the same raw capture is deterministic but does not
-forge a new observation time.
+`xrd-openconfig-interfaces-subscribe-once`, effective applicable acquisition-plan authority, credentials
+reference, transport-security mode, collector assignment identity, inventory authority revision and
+server-issued capture id. Management addresses are routing material only and never canonical identity.
+Inventory revision is not collector execution-generation authority; the local manual snapshot records
+`execution_generation=null` rather than fabricating collector authority. Capture identity is unique per
+accepted acquisition attempt; replay of the same raw capture is deterministic but does not forge a new
+observation time.
 
 ## 2. Inventory and credential authority
 
@@ -20,10 +22,15 @@ eligible. The API entry point resolves the route address through the existing ca
 mechanism. Credentials are resolved transiently for the connection and are never serialized in evidence,
 API responses or logs. Unsupported tenant/VRF ownership combinations fail closed. A collector or inventory
 authority revision/generation captured at admission fences stale completion; a changed assignment, revoked
-credential, stale generation or explicit inventory acquisition disablement yields
-`stale_authority`/`authorization_denied` rather than promoting stale results or emitting a bypass Subscribe
-RPC. The fixed XRd shadow snapshot is not an arbitrary schema-plan execution API and does not derive user-
-selected paths from schema-binding approval; its path remains compile-time fixed by this contract.
+credential, inventory revision, collector assignment or explicit inventory acquisition disablement yields
+`authorization_denied` rather than promoting stale results or emitting a bypass Subscribe RPC. The fixed
+XRd shadow snapshot is not an arbitrary schema-plan execution API and does not execute user-selected paths;
+its wire path remains compile-time fixed by this contract. In `explicit` acquisition mode the effective
+applicable selected-path plan is the complete desired acquisition plan, so an exact or ancestor approval
+covering the fixed path is required before any Subscribe RPC. `automatic` mode retains the established
+capability/profile-derived local acquisition semantics and authorizes only this narrow manual read-only
+snapshot, distinctly from continuous subscription approval. A missing, malformed or revoked schema-bound
+approval fails closed when such a binding is present.
 
 ## 3. Transport ownership
 
@@ -63,17 +70,22 @@ No arbitrary gNMI path execution interface is exposed.
 
 ## 5. Capture completeness
 
-Capture admission state is distinct from transport, synchronization, normalization and persistence states.
-Canonical outcomes are: `admission_rejected`, `unsupported_profile`, `missing_schema_prerequisites`,
+Capture admission state is distinct from transport, synchronization, normalization, population completeness,
+field-level coverage, durable publication and latest-usable-evidence states. The persisted/API completeness
+structure carries those axes categorically; no aggregate quality percentage is invented. Canonical outcomes are: `admission_rejected`, `unsupported_profile`, `missing_schema_prerequisites`,
 `authorization_denied`, `connecting`, `acquiring`, `initial_sync_received`, `completed_within_scope`,
 `partial`, `truncated`, `malformed`, `timed_out`, `cancelled`, `transport_failed`, `persistence_failed`.
 
 A Subscribe RPC that opens or closes cleanly is not completeness. Completeness requires all of: bounded
 typed protobuf response acceptance, content within requested scope, valid notification/update shape,
 terminal `sync_response`, absence of truncation/resource exhaustion, normalizer acceptance or explicit
-record-level failure accounting, and durable persistence. Non-atomic subtree notifications may merge into
-records only with ordering/timestamps/conflicts preserved. Deletes are unsupported in this slice. A partial
-capture is never promoted as complete because the stream ended.
+record-level failure accounting, and durable persistence. Population completeness additionally accounts for
+entities omitted, output facts omitted, rejected/invalid records, address omissions and conflicting field
+observations; output-budget exhaustion is truncation, not complete success. Non-atomic subtree notifications
+may merge into records only with ordering/timestamps/conflicts preserved. Deletes are unsupported in this
+slice. A partial capture is never promoted as complete because the stream ended. The accepted production
+transport boundary is the first terminal `sync_response` required by ONCE semantics; post-sync content is
+outside the accepted capture boundary and is neither consumed nor claimed as validated.
 
 ## 6. Observation time semantics
 
@@ -114,11 +126,15 @@ represented explicitly rather than presenting volatile results as durable.
 
 ## 9. Cancellation and resource bounds
 
-Acquisition is bounded by explicit deadlines and cancellation-safe task ownership. Controls include bounded
-concurrent captures, per-device duplicate suppression, connect/acquire deadlines, maximum responses,
-individual update bytes, aggregate capture bytes, interface count, normalizer input/output fact budgets,
-persistence bytes and API response bytes. Cancellation/timeout terminates the RPC receiver and does not
-spawn detached unbounded work. No arbitrary request queue is created.
+Acquisition is bounded by explicit per-phase ceilings plus an end-to-end acquisition deadline and by
+cancellation-safe owned-worker admission. Controls include bounded concurrent captures, per-device duplicate
+suppression, connect/RPC/stream deadlines, maximum responses, maximum decoded update entries, individual
+response bytes, aggregate capture-envelope bytes, interface count, normalizer input/output fact budgets,
+persistence bytes and API response bytes. Dropping the HTTP request signals cancellation to the transport,
+but the admission permit is owned by the worker performing acquisition/persistence. Once durable compare/
+write publication has been dispatched, that bounded write completes under admission ownership instead of
+being silently half-cancelled; this is not an uncontrolled queue and does not permit persistence to outlive
+its resource accounting.
 
 ## 10. Authenticated exposure
 

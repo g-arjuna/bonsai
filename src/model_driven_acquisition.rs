@@ -71,9 +71,19 @@ pub(crate) struct ModelDrivenOnceProfile {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OnceTransportLimits {
+    /// Per-connection/RPC initiation ceiling. Each phase uses the smaller of
+    /// this value and the remaining overall deadline.
     pub(crate) connect_timeout: Duration,
+    /// Stream-consumption ceiling after Subscribe initiation. The complete
+    /// operation is still bounded by `overall_deadline`.
     pub(crate) acquire_timeout: Duration,
+    /// End-to-end deadline covering connection, capability discovery,
+    /// Subscribe initiation, stream consumption and terminal conversion.
+    pub(crate) overall_deadline: Duration,
     pub(crate) max_responses: usize,
+    /// Transport-enforced ceiling on decoded gNMI update entries before any
+    /// normalizer work. This is distinct from output-fact budget enforcement.
+    pub(crate) max_updates: usize,
     pub(crate) max_response_bytes: usize,
     pub(crate) max_aggregate_capture_bytes: usize,
 }
@@ -83,7 +93,9 @@ impl Default for OnceTransportLimits {
         Self {
             connect_timeout: Duration::from_secs(10),
             acquire_timeout: Duration::from_secs(20),
+            overall_deadline: Duration::from_secs(20),
             max_responses: 1024,
+            max_updates: 4096,
             max_response_bytes: 4 * 1024 * 1024,
             max_aggregate_capture_bytes: 8 * 1024 * 1024,
         }
@@ -112,6 +124,12 @@ pub(crate) struct OnceTransportCapture {
     pub(crate) last_response_received_at_ns: Option<u64>,
     pub(crate) response_count: usize,
     pub(crate) update_count: usize,
+    /// Encoded typed-protobuf message bytes observed before JSON conversion.
+    pub(crate) protobuf_message_bytes: usize,
+    /// Conservative capture-envelope accounting used by transport admission:
+    /// decoded JSON-IETF representation plus protobuf input size and response
+    /// framing overhead. This is distinct from final serialized capture bytes.
+    pub(crate) capture_envelope_bytes: usize,
     pub(crate) capture_json: String,
     pub(crate) capture_bytes: usize,
     pub(crate) capture_sha256: String,
@@ -310,11 +328,26 @@ fn model_revisions(
     }
     let mut revisions = BTreeMap::new();
     for (name, expected) in &profile.required_models {
-        let Some(model) = caps.supported_models.iter().find(|m| m.name == *name) else {
+        let matching = caps
+            .supported_models
+            .iter()
+            .filter(|m| m.name == *name)
+            .collect::<Vec<_>>();
+        if matching.is_empty() {
             return Err(format!(
                 "required model '{name}' is absent from capabilities"
             ));
-        };
+        }
+        if matching.len() > 1 {
+            // A duplicate advertisement is contradictory capability evidence,
+            // not a choice the client may silently resolve. This remains a
+            // prerequisite check only: exact advertisement is not independent
+            // effective-YANG conformance proof.
+            return Err(format!(
+                "required model '{name}' has conflicting duplicate capability advertisements"
+            ));
+        }
+        let model = matching[0];
         if model.version != *expected {
             return Err(format!(
                 "model '{name}' revision/version '{}' does not equal qualified '{expected}'",
@@ -331,6 +364,63 @@ fn empty_capture_json() -> String {
         .to_string()
 }
 
+const MAX_FAILURE_DETAIL_CHARS: usize = 512;
+
+/// Device-generated diagnostic text is untrusted. Keep it bounded and control-
+/// character free. RPC server messages are generally not persisted at all;
+/// this sanitizer is a second layer for local/model diagnostics that are
+/// useful to operators.
+fn sanitize_failure_detail(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if out.chars().count() >= MAX_FAILURE_DETAIL_CHARS {
+            out.push_str("…[truncated]");
+            break;
+        }
+        if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn remaining_deadline(started: tokio::time::Instant, deadline: Duration) -> Option<Duration> {
+    let elapsed = started.elapsed();
+    (elapsed < deadline).then_some(deadline - elapsed)
+}
+
+fn phase_timeout(
+    started: tokio::time::Instant,
+    limits: &OnceTransportLimits,
+    phase: Duration,
+) -> Option<Duration> {
+    remaining_deadline(started, limits.overall_deadline).map(|remaining| remaining.min(phase))
+}
+
+async fn cancellation_observed(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            // Loss of the cancellation authority is fail-closed for this
+            // experimental acquisition path: do not continue an orphaned
+            // network operation outside the owned request lifecycle.
+            return;
+        }
+    }
+}
+
 fn finish_capture(
     outcome: OnceTransportOutcome,
     failure_detail: Option<String>,
@@ -345,7 +435,7 @@ fn finish_capture(
     let capture_sha256 = hex::encode(Sha256::digest(capture_json.as_bytes()));
     OnceTransportCapture {
         outcome,
-        failure_detail,
+        failure_detail: failure_detail.map(|detail| sanitize_failure_detail(&detail)),
         capabilities,
         model_revisions,
         connected_at_ns,
@@ -355,6 +445,8 @@ fn finish_capture(
         last_response_received_at_ns: None,
         response_count,
         update_count,
+        protobuf_message_bytes: 0,
+        capture_envelope_bytes: 0,
         capture_bytes: capture_json.len(),
         capture_json,
         capture_sha256,
@@ -362,8 +454,13 @@ fn finish_capture(
 }
 
 /// Execute the fixed approved profile as one bounded typed-protobuf ONCE
-/// acquisition. Cancellation closes the client RPC by dropping the streaming
-/// future; no helper task or detached blocking worker is created here.
+/// acquisition. The approved capture boundary is the first terminal
+/// `sync_response` required by gNMI ONCE semantics. Responses before that
+/// marker are typed-protobuf decoded, bounded and converted; content after
+/// terminal synchronization is intentionally outside the accepted capture
+/// boundary and is neither consumed nor claimed as validated. Cancellation
+/// closes the client RPC by dropping the streaming future; no helper task or
+/// detached blocking worker is created here.
 pub(crate) async fn subscribe_once_capture(
     profile: &ModelDrivenOnceProfile,
     mut request: OnceTransportRequest,
@@ -385,8 +482,8 @@ pub(crate) async fn subscribe_once_capture(
             empty,
         );
     }
-    let mut cancellation_signalled = request.cancellation.as_ref().is_some_and(|rx| *rx.borrow());
-    if cancellation_signalled {
+    let operation_started = tokio::time::Instant::now();
+    if request.cancellation.as_ref().is_some_and(|rx| *rx.borrow()) {
         return finish_capture(
             OnceTransportOutcome::Cancelled,
             Some("capture cancelled before transport connect".into()),
@@ -400,18 +497,55 @@ pub(crate) async fn subscribe_once_capture(
         );
     }
 
-    let channel = match connect_channel(
+    let Some(connect_timeout) = phase_timeout(
+        operation_started,
+        &request.limits,
+        request.limits.connect_timeout,
+    ) else {
+        return finish_capture(
+            OnceTransportOutcome::TimedOut,
+            Some("overall acquisition deadline elapsed before transport connect".into()),
+            None,
+            BTreeMap::new(),
+            None,
+            None,
+            0,
+            0,
+            empty,
+        );
+    };
+    let connect_op = connect_channel(
         &request.conn_security,
         &request.target_address,
-        request.limits.connect_timeout,
-    )
-    .await
-    {
-        Ok(channel) => channel,
-        Err(e) => {
+        connect_timeout,
+    );
+    let connect_result = if let Some(cancel) = request.cancellation.as_mut() {
+        tokio::select! {
+            _ = cancellation_observed(cancel) => None,
+            result = connect_op => Some(result),
+        }
+    } else {
+        Some(connect_op.await)
+    };
+    let channel = match connect_result {
+        Some(Ok(channel)) => channel,
+        Some(Err(e)) => {
             return finish_capture(
                 OnceTransportOutcome::TransportFailed,
                 Some(format!("{e:#}")),
+                None,
+                BTreeMap::new(),
+                None,
+                None,
+                0,
+                0,
+                empty,
+            );
+        }
+        None => {
+            return finish_capture(
+                OnceTransportOutcome::Cancelled,
+                Some("capture cancelled during transport connect".into()),
                 None,
                 BTreeMap::new(),
                 None,
@@ -445,17 +579,41 @@ pub(crate) async fn subscribe_once_capture(
             );
         }
     };
-    let caps = match tokio::time::timeout(
+    let Some(capability_timeout) = phase_timeout(
+        operation_started,
+        &request.limits,
         request.limits.connect_timeout,
-        client.capabilities(caps_request),
-    )
-    .await
-    {
-        Ok(Ok(response)) => response.into_inner(),
-        Ok(Err(e)) => {
+    ) else {
+        return finish_capture(
+            OnceTransportOutcome::TimedOut,
+            Some("overall acquisition deadline elapsed before capabilities RPC".into()),
+            None,
+            BTreeMap::new(),
+            connected_at_ns,
+            None,
+            0,
+            0,
+            empty,
+        );
+    };
+    let caps_op = tokio::time::timeout(capability_timeout, client.capabilities(caps_request));
+    let caps_result = if let Some(cancel) = request.cancellation.as_mut() {
+        tokio::select! {
+            _ = cancellation_observed(cancel) => None,
+            result = caps_op => Some(result),
+        }
+    } else {
+        Some(caps_op.await)
+    };
+    let caps = match caps_result {
+        Some(Ok(Ok(response))) => response.into_inner(),
+        Some(Ok(Err(e))) => {
             return finish_capture(
                 rpc_failure_outcome("capabilities", &e.code()),
-                Some(format!("capabilities probe failed: {e}")),
+                Some(format!(
+                    "capabilities RPC failed with typed gRPC status {:?}; untrusted server diagnostic omitted",
+                    e.code()
+                )),
                 None,
                 BTreeMap::new(),
                 connected_at_ns,
@@ -465,10 +623,23 @@ pub(crate) async fn subscribe_once_capture(
                 empty,
             );
         }
-        Err(_) => {
+        Some(Err(_)) => {
             return finish_capture(
                 OnceTransportOutcome::TimedOut,
                 Some("capabilities RPC deadline elapsed".into()),
+                None,
+                BTreeMap::new(),
+                connected_at_ns,
+                None,
+                0,
+                0,
+                empty,
+            );
+        }
+        None => {
+            return finish_capture(
+                OnceTransportOutcome::Cancelled,
+                Some("capture cancelled during capability discovery".into()),
                 None,
                 BTreeMap::new(),
                 connected_at_ns,
@@ -532,72 +703,121 @@ pub(crate) async fn subscribe_once_capture(
             );
         }
     };
-    let mut inbound =
-        match tokio::time::timeout(request.limits.connect_timeout, client.subscribe(sub_req)).await
-        {
-            Ok(Ok(response)) => response.into_inner(),
-            Ok(Err(e)) => {
-                return finish_capture(
-                    rpc_failure_outcome("subscribe", &e.code()),
-                    Some(format!("subscribe RPC failed: {e}")),
-                    Some(caps),
-                    revisions,
-                    connected_at_ns,
-                    None,
-                    0,
-                    0,
-                    empty,
-                );
-            }
-            Err(_) => {
-                return finish_capture(
-                    OnceTransportOutcome::TimedOut,
-                    Some("subscribe RPC initiation deadline elapsed".into()),
-                    Some(caps),
-                    revisions,
-                    connected_at_ns,
-                    None,
-                    0,
-                    0,
-                    empty,
-                );
-            }
-        };
+    let Some(subscribe_timeout) = phase_timeout(
+        operation_started,
+        &request.limits,
+        request.limits.connect_timeout,
+    ) else {
+        return finish_capture(
+            OnceTransportOutcome::TimedOut,
+            Some("overall acquisition deadline elapsed before Subscribe initiation".into()),
+            Some(caps),
+            revisions,
+            connected_at_ns,
+            None,
+            0,
+            0,
+            empty,
+        );
+    };
+    let subscribe_op = tokio::time::timeout(subscribe_timeout, client.subscribe(sub_req));
+    let subscribe_result = if let Some(cancel) = request.cancellation.as_mut() {
+        tokio::select! {
+            _ = cancellation_observed(cancel) => None,
+            result = subscribe_op => Some(result),
+        }
+    } else {
+        Some(subscribe_op.await)
+    };
+    let mut inbound = match subscribe_result {
+        Some(Ok(Ok(response))) => response.into_inner(),
+        Some(Ok(Err(e))) => {
+            return finish_capture(
+                rpc_failure_outcome("subscribe", &e.code()),
+                Some(format!(
+                    "subscribe RPC failed with typed gRPC status {:?}; untrusted server diagnostic omitted",
+                    e.code()
+                )),
+                Some(caps),
+                revisions,
+                connected_at_ns,
+                None,
+                0,
+                0,
+                empty,
+            );
+        }
+        Some(Err(_)) => {
+            return finish_capture(
+                OnceTransportOutcome::TimedOut,
+                Some("subscribe RPC initiation deadline elapsed".into()),
+                Some(caps),
+                revisions,
+                connected_at_ns,
+                None,
+                0,
+                0,
+                empty,
+            );
+        }
+        None => {
+            return finish_capture(
+                OnceTransportOutcome::Cancelled,
+                Some("capture cancelled during Subscribe initiation".into()),
+                Some(caps),
+                revisions,
+                connected_at_ns,
+                None,
+                0,
+                0,
+                empty,
+            );
+        }
+    };
 
     let mut responses = Vec::new();
     let mut sync_seen = false;
     let mut sync_at_ns = None;
     let mut first_response_received_at_ns = None::<u64>;
     let mut last_response_received_at_ns = None::<u64>;
-    let mut aggregate_bytes = 0usize;
+    // Envelope accounting starts with a conservative fixed object/framing
+    // allowance. Every accepted response then contributes its protobuf input
+    // size, decoded JSON representation size, and array separator overhead.
+    let mut aggregate_envelope_bytes = 128usize;
+    let mut protobuf_message_bytes = 0usize;
     let mut update_count = 0usize;
     let mut terminal_detail = None::<String>;
-    let read_result = tokio::time::timeout(request.limits.acquire_timeout, async {
+    let Some(stream_timeout) =
+        remaining_deadline(operation_started, request.limits.overall_deadline)
+            .map(|remaining| remaining.min(request.limits.acquire_timeout))
+    else {
+        return finish_capture(
+            OnceTransportOutcome::TimedOut,
+            Some("overall acquisition deadline elapsed before stream consumption".into()),
+            Some(caps),
+            revisions,
+            connected_at_ns,
+            None,
+            0,
+            0,
+            empty,
+        );
+    };
+    let read_result = tokio::time::timeout(stream_timeout, async {
         loop {
             if request
                 .cancellation
                 .as_ref()
                 .is_some_and(|rx| *rx.borrow())
             {
-                cancellation_signalled = true;
                 terminal_detail = Some("capture cancelled by authorized execution owner".into());
                 return OnceTransportOutcome::Cancelled;
             }
             let message = if let Some(cancel) = request.cancellation.as_mut() {
                 tokio::select! {
-                    changed = cancel.changed() => {
-                        match changed {
-                            Ok(()) if *cancel.borrow() => {
-                                cancellation_signalled = true;
-                                terminal_detail = Some("capture cancelled by authorized execution owner".into());
-                                return OnceTransportOutcome::Cancelled;
-                            }
-                            Ok(()) => continue,
-                            Err(_) => {
-                                terminal_detail = Some("capture cancellation authority closed before completion".into());
-                                return OnceTransportOutcome::Cancelled;
-                            }
-                        }
+                    _ = cancellation_observed(cancel) => {
+                        terminal_detail = Some("capture cancelled by authorized execution owner".into());
+                        return OnceTransportOutcome::Cancelled;
                     }
                     message = inbound.message() => message,
                 }
@@ -618,6 +838,19 @@ pub(crate) async fn subscribe_once_capture(
                         ));
                         return OnceTransportOutcome::Truncated;
                     }
+                    let response_updates = if let Some(subscribe_response::Response::Update(ref n)) = response.response {
+                        n.update.len()
+                    } else {
+                        0
+                    };
+                    if update_count.saturating_add(response_updates) > request.limits.max_updates {
+                        terminal_detail = Some(format!(
+                            "update count exceeded {}",
+                            request.limits.max_updates
+                        ));
+                        return OnceTransportOutcome::Truncated;
+                    }
+                    let protobuf_bytes = prost::Message::encoded_len(&response);
                     let capture_json = match response_to_capture_json(&response, received_at_ns) {
                         Ok(v) => v,
                         Err(e) => {
@@ -633,17 +866,19 @@ pub(crate) async fn subscribe_once_capture(
                         ));
                         return OnceTransportOutcome::Truncated;
                     }
-                    aggregate_bytes = aggregate_bytes.saturating_add(encoded.len());
-                    if aggregate_bytes > request.limits.max_aggregate_capture_bytes {
+                    protobuf_message_bytes = protobuf_message_bytes.saturating_add(protobuf_bytes);
+                    aggregate_envelope_bytes = aggregate_envelope_bytes
+                        .saturating_add(encoded.len())
+                        .saturating_add(protobuf_bytes)
+                        .saturating_add(1);
+                    if aggregate_envelope_bytes > request.limits.max_aggregate_capture_bytes {
                         terminal_detail = Some(format!(
-                            "aggregate capture bytes exceeded {}",
+                            "aggregate capture envelope bytes exceeded {}",
                             request.limits.max_aggregate_capture_bytes
                         ));
                         return OnceTransportOutcome::Truncated;
                     }
-                    if let Some(subscribe_response::Response::Update(ref n)) = response.response {
-                        update_count = update_count.saturating_add(n.update.len());
-                    }
+                    update_count = update_count.saturating_add(response_updates);
                     if matches!(
                         response.response,
                         Some(subscribe_response::Response::SyncResponse(true))
@@ -666,7 +901,10 @@ pub(crate) async fn subscribe_once_capture(
                     };
                 }
                 Err(e) => {
-                    terminal_detail = Some(format!("subscribe stream error: {e}"));
+                    terminal_detail = Some(format!(
+                        "subscribe stream failed with typed gRPC status {:?}; untrusted server diagnostic omitted",
+                        e.code()
+                    ));
                     return OnceTransportOutcome::TransportFailed;
                 }
             }
@@ -677,8 +915,11 @@ pub(crate) async fn subscribe_once_capture(
         Ok(outcome) => outcome,
         Err(_) => {
             terminal_detail = Some(format!(
-                "acquisition deadline {:?} elapsed",
-                request.limits.acquire_timeout
+                "overall/stream acquisition deadline {:?} elapsed",
+                request
+                    .limits
+                    .overall_deadline
+                    .min(request.limits.acquire_timeout)
             ));
             OnceTransportOutcome::TimedOut
         }
@@ -703,6 +944,8 @@ pub(crate) async fn subscribe_once_capture(
     );
     finished.first_response_received_at_ns = first_response_received_at_ns;
     finished.last_response_received_at_ns = last_response_received_at_ns;
+    finished.protobuf_message_bytes = protobuf_message_bytes;
+    finished.capture_envelope_bytes = aggregate_envelope_bytes;
     finished
 }
 
@@ -923,6 +1166,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn duplicate_required_model_advertisement_is_rejected() {
+        let mut profile = test_profile();
+        profile.required_models = vec![("openconfig-interfaces", "3.0.0")];
+        let model = || crate::proto::gnmi::ModelData {
+            name: "openconfig-interfaces".into(),
+            organization: "test".into(),
+            version: "3.0.0".into(),
+        };
+        let caps = CapabilityResponse {
+            supported_models: vec![model(), model()],
+            supported_encodings: vec![Encoding::JsonIetf as i32],
+            g_nmi_version: "0.10.0".into(),
+            ..Default::default()
+        };
+        let err = model_revisions(&profile, &caps).expect_err("duplicate advertisements");
+        assert!(err.contains("conflicting duplicate"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn terminal_sync_is_the_accepted_once_capture_boundary() {
+        let sync = SubscribeResponse {
+            response: Some(subscribe_response::Response::SyncResponse(true)),
+            extension: Vec::new(),
+        };
+        // Malformed/non-JSON content after terminal synchronization is outside
+        // the accepted ONCE capture boundary. The transport completes at sync
+        // and does not claim to validate post-sync behavior.
+        let address =
+            start_controlled(vec![sync, update_response(b"not-json".to_vec())], false).await;
+        let capture = subscribe_once_capture(
+            &test_profile(),
+            transport_request(address, OnceTransportLimits::default()),
+        )
+        .await;
+        assert_eq!(capture.outcome, OnceTransportOutcome::CompletedWithinScope);
+        assert_eq!(capture.response_count, 1);
+        assert!(capture.sync_at_ns.is_some());
+    }
+
     #[tokio::test]
     async fn aggregate_capture_ceiling_is_truncated_not_success() {
         let payload = vec![b'x'; 100 * 1024];
@@ -944,7 +1227,7 @@ mod tests {
             capture
                 .failure_detail
                 .as_deref()
-                .is_some_and(|d| d.contains("aggregate capture bytes"))
+                .is_some_and(|d| d.contains("aggregate capture envelope bytes"))
         );
     }
 }

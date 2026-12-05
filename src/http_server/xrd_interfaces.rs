@@ -2,7 +2,7 @@
 
 use super::{
     AppState,
-    auth::{Role, RoutingAccessScope},
+    auth::{OriginalRoutingAccessScope, Role, RoutingAccessScope},
 };
 use axum::{
     Json,
@@ -60,10 +60,23 @@ fn native_scope_allows(extensions: &Extensions, target: &crate::config::TargetCo
     if !scope_allows(extensions, target) {
         return false;
     }
-    let scope = extensions.get::<RoutingAccessScope>();
-    let mode = extensions.get::<crate::graph::ownership::OwnershipAccessMode>();
-    mode == Some(&crate::graph::ownership::OwnershipAccessMode::AuditOnly)
-        || scope.is_none_or(|s| s.tenant_id.is_none() && s.vrf_rd.is_none())
+    // XRd native-interface acquisition has no tenant or route-distinguisher
+    // ownership dimension. Audit-only compatibility deliberately strips
+    // unsupported tenant axes from the EFFECTIVE scope, but that stripping is
+    // compatibility metadata — it must not widen the original grant into
+    // unrestricted native device access. Follow the established OI-6 fail-
+    // closed pattern: any tenant/VRF constraint in either the original or
+    // effective restricted grant denies this narrow native interface surface.
+    let original_restricted = extensions
+        .get::<OriginalRoutingAccessScope>()
+        .map(|original| &original.0);
+    let effective = extensions.get::<RoutingAccessScope>();
+    for scope in [original_restricted, effective].into_iter().flatten() {
+        if scope.tenant_id.is_some() || scope.vrf_rd.is_some() {
+            return false;
+        }
+    }
+    true
 }
 
 fn collector_id() -> String {
@@ -110,25 +123,153 @@ fn lookup_target(state: &AppState, address: &str) -> Result<crate::config::Targe
     Ok(target)
 }
 
+fn evidence_integrity_error() -> ApiError {
+    // Deliberately generic: diagnostics must not disclose foreign device,
+    // namespace or capture identity embedded in a malformed retained record.
+    api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "stored_xrd_evidence_invalid",
+        "retained XRd interface evidence failed integrity validation",
+    )
+}
+
+fn validate_item_envelope(
+    item: &crate::graph::ConfigItemRecord,
+    expected_id: &str,
+    expected_class: &str,
+    expected_device: &str,
+) -> Result<bool, ApiError> {
+    if !item.enabled {
+        return Ok(false);
+    }
+    if item.id != expected_id
+        || item.config_class != expected_class
+        || item.vendor != "xrd"
+        || item.name != expected_device
+        || item.version != "1"
+        || item.created_by != "xrd-openconfig-interface-acquisition"
+    {
+        return Err(evidence_integrity_error());
+    }
+    Ok(true)
+}
+
+fn validate_capture_contract(
+    capture: &xrd::XrdCaptureResult,
+    expected_device: &str,
+    observation_record: bool,
+) -> Result<(), ApiError> {
+    const KNOWN_OUTCOMES: &[&str] = &[
+        "admission_rejected",
+        "unsupported_profile",
+        "missing_schema_prerequisites",
+        "authorization_denied",
+        "connecting",
+        "acquiring",
+        "initial_sync_received",
+        "completed_within_scope",
+        "partial",
+        "truncated",
+        "malformed",
+        "timed_out",
+        "cancelled",
+        "transport_failed",
+        "persistence_failed",
+    ];
+    let valid = capture.device_id == expected_device
+        && !capture.capture_id.trim().is_empty()
+        && !capture.collector_id.trim().is_empty()
+        && capture.profile == xrd::XRD_INTERFACE_PROFILE
+        && capture.acquisition_contract
+            == crate::xrd_openconfig_interfaces::XRD_OC_ACQUISITION_CONTRACT
+        && capture.subscription_path == xrd::XRD_SUBSCRIPTION_PATH
+        && capture.shadow_only
+        && capture.exact_artifact
+        && KNOWN_OUTCOMES.contains(&capture.outcome.as_str())
+        && capture
+            .failure_detail
+            .as_deref()
+            .is_none_or(|detail| detail.chars().count() <= 512)
+        && capture.completed_at_ns >= capture.started_at_ns
+        && capture.started_at_ns > 0
+        && (!capture.capture_sha256.is_empty() || capture.outcome != "completed_within_scope")
+        && (capture.outcome != "completed_within_scope"
+            || (capture.capture_sha256.len() == 64
+                && capture
+                    .capture_sha256
+                    .chars()
+                    .all(|ch| ch.is_ascii_hexdigit())));
+    if !valid {
+        return Err(evidence_integrity_error());
+    }
+    if observation_record {
+        // A latest-usable observation is only usable when scoped transport
+        // synchronization and normalization both completed within the approved
+        // contract. A failed/truncated attempt may be retained in the attempt
+        // record, but never represented as usable observation evidence.
+        if capture.outcome != "completed_within_scope"
+            || capture.sync_at.is_none()
+            || capture.transport_completed_at_ns.is_none()
+            || capture.normalization.is_none()
+        {
+            return Err(evidence_integrity_error());
+        }
+    }
+    if capture.outcome == "completed_within_scope"
+        && (capture.sync_at.is_none() || capture.normalization.is_none())
+    {
+        return Err(evidence_integrity_error());
+    }
+    Ok(())
+}
+
+fn validate_observation_record(
+    observation: &StoredXrdInterfaceObservation,
+    expected_id: &str,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> Result<(), ApiError> {
+    if observation.observation_id != expected_id
+        || observation.device_id != expected_device
+        || observation.network_namespace != expected_namespace
+        || observation.updated_at_ns != observation.latest_capture.completed_at_ns
+    {
+        return Err(evidence_integrity_error());
+    }
+    validate_capture_contract(&observation.latest_capture, expected_device, true)
+}
+
+fn validate_attempt_record(
+    attempt: &StoredXrdInterfaceAttempt,
+    expected_id: &str,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> Result<(), ApiError> {
+    if attempt.attempt_id != expected_id
+        || attempt.device_id != expected_device
+        || attempt.network_namespace != expected_namespace
+        || attempt.updated_at_ns != attempt.capture.completed_at_ns
+    {
+        return Err(evidence_integrity_error());
+    }
+    validate_capture_contract(&attempt.capture, expected_device, false)
+}
+
 fn decode_item<T: serde::de::DeserializeOwned>(
     item: Option<crate::graph::ConfigItemRecord>,
+    expected_id: &str,
     expected_class: &str,
+    expected_device: &str,
 ) -> Result<Option<T>, ApiError> {
     let Some(item) = item else {
         return Ok(None);
     };
-    if !item.enabled || item.config_class != expected_class {
+    if !validate_item_envelope(&item, expected_id, expected_class, expected_device)? {
         return Ok(None);
     }
     serde_json::from_str(&item.content_json)
         .map(Some)
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "stored_xrd_evidence_invalid",
-                "retained XRd interface evidence is undecodable",
-            )
-        })
+        .map_err(|_| evidence_integrity_error())
 }
 
 async fn load_evidence(
@@ -143,9 +284,11 @@ async fn load_evidence(
 > {
     let device_id = xrd::canonical_device_id(target);
     let namespace = "default";
-    let observation_item = state
+    let observation_id = xrd::observation_id(&device_id, namespace);
+    let attempt_id = xrd::latest_attempt_id(&device_id, namespace);
+    let mut items = state
         .store
-        .get_config_item(&xrd::observation_id(&device_id, namespace))
+        .get_config_items_coherent(&[observation_id.clone(), attempt_id.clone()])
         .await
         .map_err(|_| {
             api_error(
@@ -154,19 +297,35 @@ async fn load_evidence(
                 "evidence store unavailable",
             )
         })?;
-    let attempt_item = state
-        .store
-        .get_config_item(&xrd::latest_attempt_id(&device_id, namespace))
-        .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "evidence_store_unavailable",
-                "evidence store unavailable",
-            )
-        })?;
-    let observation = decode_item(observation_item, xrd::XRD_CAPTURE_OBSERVATION_CLASS)?;
-    let attempt = decode_item(attempt_item, xrd::XRD_CAPTURE_ATTEMPT_CLASS)?;
+    let observation_item = items.remove(&observation_id).flatten();
+    let attempt_item = items.remove(&attempt_id).flatten();
+    let observation: Option<StoredXrdInterfaceObservation> = decode_item(
+        observation_item,
+        &observation_id,
+        xrd::XRD_CAPTURE_OBSERVATION_CLASS,
+        &device_id,
+    )?;
+    let attempt: Option<StoredXrdInterfaceAttempt> = decode_item(
+        attempt_item,
+        &attempt_id,
+        xrd::XRD_CAPTURE_ATTEMPT_CLASS,
+        &device_id,
+    )?;
+    if let Some(observation) = observation.as_ref() {
+        validate_observation_record(observation, &observation_id, &device_id, namespace)?;
+    }
+    if let Some(attempt) = attempt.as_ref() {
+        validate_attempt_record(attempt, &attempt_id, &device_id, namespace)?;
+    }
+    // A coherent pair must not claim that the same capture simultaneously has
+    // contradictory content in its two mutable latest-state records.
+    if let (Some(observation), Some(attempt)) = (observation.as_ref(), attempt.as_ref())
+        && observation.latest_capture.capture_id == attempt.capture.capture_id
+        && serde_json::to_value(&observation.latest_capture).ok()
+            != serde_json::to_value(&attempt.capture).ok()
+    {
+        return Err(evidence_integrity_error());
+    }
     Ok((observation, attempt))
 }
 
@@ -187,9 +346,72 @@ fn support_json(target: &crate::config::TargetConfig) -> Value {
             }
         },
         "remote_collector_capture": "unsupported_fail_closed",
-        "qualification": "inventory artifact plus live device-advertised exact model revisions; no manual version-string trust",
+        "qualification": "inventory artifact plus device-advertised capability prerequisites; advertisement is not independent effective-YANG conformance authority",
         "shadow_only": true,
         "authoritative_projection": "none"
+    })
+}
+
+fn current_eligibility_json(
+    state: &AppState,
+    target: &crate::config::TargetConfig,
+    local_collector: &str,
+) -> Value {
+    let overrides = state.registry.list_overrides().unwrap_or_default();
+    let (effective_selected_paths, _) =
+        crate::discovery::resolve_subscription_paths(target, &overrides);
+    let plan_result =
+        xrd::fixed_manual_snapshot_authorization(target, Some(effective_selected_paths.as_slice()));
+    let artifact_supported = target.software_build.as_deref() == Some(xrd::XRD_EXACT_ARTIFACT);
+    let remote_assignment = target
+        .collector_id
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .is_some_and(|assigned| assigned != local_collector);
+    let (state_name, reason) = if remote_assignment {
+        (
+            "unsupported_remote_collector",
+            "device is assigned to a remote collector; local manual snapshot is not authorized as a fallback",
+        )
+    } else if !artifact_supported {
+        (
+            "unsupported_exact_artifact",
+            "inventory does not carry the exact qualified experimental XRd artifact",
+        )
+    } else if let Err(error) = plan_result {
+        if error.contains("disabled") {
+            ("disabled_acquisition", "inventory acquisition is disabled")
+        } else if error.contains("explicit acquisition plan") {
+            (
+                "explicit_path_not_authorized",
+                "the effective explicit acquisition plan excludes the fixed feature path",
+            )
+        } else if error.contains("schema-bound") {
+            (
+                "schema_approval_unavailable",
+                "the applicable schema-bound acquisition approval is missing, revoked or malformed",
+            )
+        } else {
+            (
+                "not_eligible",
+                "fixed manual snapshot authority is not established",
+            )
+        }
+    } else {
+        (
+            "eligible",
+            "manual shadow snapshot authority is currently established",
+        )
+    };
+    json!({
+        "state": state_name,
+        "reason": reason,
+        "exact_artifact_supported": artifact_supported,
+        "remote_collector_capture": if remote_assignment { "unsupported_fail_closed" } else { "not_remote_assigned" },
+        "acquisition_mode": target.acquisition.as_str(),
+        "inventory_revision_ns": target.updated_at_ns,
+        "execution_generation": Value::Null,
+        "authority_note": "current eligibility is distinct from retained historical shadow evidence and time-based freshness; no collector execution generation is claimed for the local manual snapshot"
     })
 }
 
@@ -218,6 +440,7 @@ pub(super) async fn latest(
         return bounded_json(json!({
             "state": "evidence_unavailable",
             "support": support_json(&target),
+            "current_eligibility": current_eligibility_json(&state, &target, &collector_id()),
             "evidence": null,
             "latest_attempt": null,
             "promotion": "shadow_only",
@@ -228,6 +451,7 @@ pub(super) async fn latest(
         return bounded_json(json!({
             "state": "no_usable_retained_evidence",
             "support": support_json(&target),
+            "current_eligibility": current_eligibility_json(&state, &target, &collector_id()),
             "evidence": null,
             "latest_attempt": attempt,
             "promotion": "shadow_only",
@@ -243,6 +467,7 @@ pub(super) async fn latest(
     bounded_json(json!({
         "state": "available",
         "support": support_json(&target),
+        "current_eligibility": current_eligibility_json(&state, &target, &collector_id()),
         "freshness": if age_seconds > 3600 { "stale" } else { "fresh" },
         "age_seconds": age_seconds,
         "stale_after_seconds": 3600,
@@ -271,6 +496,114 @@ fn resolve_credentials(
         return Ok((Some(credential.username), Some(password)));
     }
     Ok((target.resolved_username(), target.resolved_password()))
+}
+
+struct CaptureCancellationGuard(Option<tokio::sync::watch::Sender<bool>>);
+
+impl CaptureCancellationGuard {
+    fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        (Self(Some(tx)), rx)
+    }
+}
+
+impl Drop for CaptureCancellationGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            // Dropping the HTTP future must stop the transport side of the
+            // owned worker promptly. If the worker has already crossed into
+            // the durable compare/write publication boundary, that write is
+            // a dispatched durable operation and is allowed to finish while
+            // still owning admission — it is never silently cancelled halfway.
+            let _ = tx.send(true);
+        }
+    }
+}
+
+type OwnedCaptureResult =
+    Result<(xrd::XrdCaptureResult, xrd::XrdEvidenceWriteDisposition), ApiError>;
+
+/// Owned acquisition+persistence worker. The admission permit is moved into
+/// this task, not merely held by the HTTP handler future. Therefore dropping
+/// the HTTP request cannot release per-device/global capacity while blocking
+/// persistence is still in flight. Cancellation is a transport boundary
+/// signal; once durable compare/write publication has been dispatched, the
+/// write completes under the same admission ownership rather than becoming an
+/// unaccounted detached blocking operation.
+async fn execute_owned_xrd_capture(
+    state: AppState,
+    address: String,
+    target: crate::config::TargetConfig,
+    username: Option<String>,
+    password: Option<String>,
+    conn_security: crate::gnmi_security::ConnSecurity,
+    local_collector: String,
+    capture_id: String,
+    authority_revision: i64,
+    effective_selected_paths: Vec<crate::config::SelectedSubscriptionPath>,
+    cancellation: tokio::sync::watch::Receiver<bool>,
+    admission: crate::enrichment::frr_interfaces::NativeCaptureAdmission,
+) -> OwnedCaptureResult {
+    let _admission = admission;
+    let credential_snapshot = (username.clone(), password.clone());
+    let capture = xrd::acquire_once(XrdCaptureRequest {
+        target: target.clone(),
+        username,
+        password,
+        conn_security,
+        cancellation: Some(cancellation),
+        collector_id: local_collector,
+        capture_id,
+        inventory_revision_ns: authority_revision.max(0) as u64,
+        // This is the trusted local manual snapshot path, not a collector
+        // execution. Do not masquerade the inventory revision as collector
+        // execution-generation authority.
+        execution_generation: None,
+        effective_selected_paths: Some(effective_selected_paths),
+    })
+    .await;
+
+    // Authority fence: a mutable inventory target changed during acquisition
+    // cannot be admitted as current evidence.
+    let post_target = lookup_target(&state, &address)?;
+    let credentials_changed = match resolve_credentials(&post_target, state.credentials.as_ref()) {
+        Ok(current) => current != credential_snapshot,
+        Err(_) => true,
+    };
+    let stale_authority = authority_changed(
+        &target,
+        &post_target,
+        &capture.device_id,
+        credentials_changed,
+    );
+    let mut capture = capture;
+    if stale_authority {
+        capture.outcome = xrd::XrdCaptureOutcome::AuthorizationDenied.as_str().into();
+        capture.failure_detail = Some(
+            "inventory or collector authority changed during acquisition; result not admitted as current evidence"
+                .into(),
+        );
+        // Stale-authority transport content is not usable evidence. Retain only
+        // the bounded security-relevant attempt disposition, not the normalized
+        // device population acquired under invalidated authority.
+        capture.typed_facts.clear();
+        capture.normalization = None;
+        capture.completeness.normalization_outcome = "authority_invalidated".into();
+        capture.completeness.population_completeness = "unknown".into();
+        capture.completeness.field_coverage = "unknown".into();
+        capture.completeness.latest_usable_evidence = "not_usable".into();
+    }
+
+    let disposition = xrd::persist_capture_evidence(&state.store, &capture)
+        .await
+        .map_err(|e| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "persistence_failed",
+                &format!("durable XRd shadow persistence failed: {e:#}"),
+            )
+        })?;
+    Ok((capture, disposition))
 }
 
 pub(super) async fn collect(
@@ -307,7 +640,7 @@ pub(super) async fn collect(
             ));
         }
     }
-    let _admission = crate::enrichment::frr_interfaces::try_acquire_capture_admission(
+    let admission = crate::enrichment::frr_interfaces::try_acquire_capture_admission(
         &xrd::canonical_device_id(&target),
     )
     .map_err(|e| {
@@ -331,56 +664,47 @@ pub(super) async fn collect(
         )
     })?;
     let (username, password) = resolve_credentials(&target, state.credentials.as_ref())?;
-    let credential_snapshot = (username.clone(), password.clone());
     let capture_id = format!("xrd-ifcap-{}-{}", authority_revision, uuid::Uuid::new_v4());
-    let capture = xrd::acquire_once(XrdCaptureRequest {
-        target: target.clone(),
+    let overrides = state.registry.list_overrides().unwrap_or_default();
+    let (effective_selected_paths, _) =
+        crate::discovery::resolve_subscription_paths(&target, &overrides);
+    let (cancellation_guard, cancellation) = CaptureCancellationGuard::new();
+    let worker = tokio::spawn(execute_owned_xrd_capture(
+        state.clone(),
+        address.clone(),
+        target.clone(),
         username,
         password,
         conn_security,
-        cancellation: None,
-        collector_id: local_collector,
-        capture_id: capture_id.clone(),
-        execution_generation: authority_revision.max(0) as u64,
-    })
-    .await;
-
-    // Authority fence: a mutable inventory target changed during acquisition
-    // cannot be admitted as current evidence.
-    let post_target = lookup_target(&state, &address)?;
-    let credentials_changed = match resolve_credentials(&post_target, state.credentials.as_ref()) {
-        Ok(current) => current != credential_snapshot,
-        Err(_) => true,
-    };
-    let stale_authority = authority_changed(
-        &target,
-        &post_target,
-        &capture.device_id,
-        credentials_changed,
-    );
-    let mut capture = capture;
-    if stale_authority {
-        capture.outcome = "authorization_denied".into();
-        capture.failure_detail = Some(
-            "inventory or collector authority changed during acquisition; result not admitted as current evidence"
-                .into(),
-        );
-    }
-
-    xrd::persist_capture_evidence(&state.store, &capture)
-        .await
-        .map_err(|e| {
-            api_error(
+        local_collector,
+        capture_id,
+        authority_revision,
+        effective_selected_paths,
+        cancellation,
+        admission,
+    ));
+    // Keep the guard live across the JoinHandle await. If this HTTP future is
+    // dropped, the guard signals transport cancellation; the owned worker
+    // remains admission-accounted through any already-dispatched durable write.
+    let cancellation_guard = cancellation_guard;
+    let (capture, persistence_disposition) = match worker.await {
+        Ok(result) => result?,
+        Err(_) => {
+            return Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "persistence_failed",
-                &format!("durable XRd shadow persistence failed: {e:#}"),
-            )
-        })?;
+                "capture_worker_failed",
+                "owned XRd acquisition worker terminated unexpectedly",
+            ));
+        }
+    };
+    drop(cancellation_guard);
 
     let body = json!({
         "state": if capture.outcome == "completed_within_scope" { "completed_within_scope" } else { "capture_not_completed" },
         "capture": capture,
+        "persistence_disposition": format!("{:?}", persistence_disposition),
         "support": support_json(&target),
+        "current_eligibility": current_eligibility_json(&state, &target, &collector_id()),
         "promotion": "shadow_only",
         "authoritative_projection": "none"
     });
@@ -412,6 +736,40 @@ mod tests {
             updated_at_ns: 10,
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn dropped_request_future_does_not_release_owned_capture_admission() {
+        // This is the ownership primitive used by `collect`: admission is moved
+        // into the independently spawned worker and the HTTP task merely awaits
+        // its JoinHandle. Aborting that awaiting task must not release capacity
+        // while the worker's durable boundary is still in flight. Completion is
+        // controlled by oneshot channels, not timing-sensitive sleeps.
+        let device = "bn024-owned-admission-device";
+        let admission = crate::enrichment::frr_interfaces::try_acquire_capture_admission(device)
+            .expect("initial admission");
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(async move {
+            let _admission = admission;
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            let _ = done_tx.send(());
+        });
+        let request_awaiter = tokio::spawn(async move {
+            let _ = worker.await;
+        });
+        started_rx.await.expect("worker started");
+        request_awaiter.abort();
+        assert!(
+            crate::enrichment::frr_interfaces::try_acquire_capture_admission(device).is_err(),
+            "dropping the awaiting HTTP future must not bypass the per-device bound"
+        );
+        let _ = release_tx.send(());
+        done_rx.await.expect("worker completion");
+        crate::enrichment::frr_interfaces::try_acquire_capture_admission(device)
+            .expect("admission available only after actual owned work completes");
     }
 
     #[test]

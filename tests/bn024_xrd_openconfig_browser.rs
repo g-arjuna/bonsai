@@ -345,6 +345,44 @@ async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_control
         "XRd controlled browser acceptance failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 
+    // Deterministic intercepted UI-state controls are owned by the same
+    // mandatory browser target. They are not production transport or backend
+    // authorization proof; that proof is the controlled journey above. Keeping
+    // them here prevents request-ownership, malformed-response, retry and
+    // display-limit regressions from falling outside canonical validation.
+    let intercepted_output = Command::new("npx")
+        .args([
+            "playwright",
+            "test",
+            "native_xrd_openconfig_interfaces.spec.js",
+            "--config",
+            "playwright.config.js",
+            "--reporter=line",
+            "--workers=1",
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_driver"))
+        .env("BONSAI_URL", &base)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn intercepted playwright controls");
+    let intercepted_stdout = String::from_utf8_lossy(&intercepted_output.stdout);
+    let intercepted_stderr = String::from_utf8_lossy(&intercepted_output.stderr);
+    std::fs::write(
+        evidence.join("playwright-intercepted.stdout.log"),
+        intercepted_stdout.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        evidence.join("playwright-intercepted.stderr.log"),
+        intercepted_stderr.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        intercepted_output.status.success(),
+        "XRd intercepted browser controls failed\nstdout:\n{intercepted_stdout}\nstderr:\n{intercepted_stderr}"
+    );
+
     let recorded = requests.lock().unwrap();
     assert_eq!(
         recorded.len(),

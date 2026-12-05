@@ -1,0 +1,180 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn024_xrd_openconfig_browser --offline -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+    Finished `ci` profile [optimized] target(s) in 8.27s
+     Running tests/bn024_xrd_openconfig_browser.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn024_xrd_openconfig_browser-9a1f838bf4200883)
+
+running 1 test
+test xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi has been running for over 60 seconds
+
+thread 'xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi' (2209991) panicked at tests/bn024_xrd_openconfig_browser.rs:381:5:
+XRd intercepted browser controls failed
+stdout:
+
+Running 16 tests using 1 worker
+
+[1/16] native_xrd_openconfig_interfaces.spec.js:130:1 › operator sees exact-qualified shadow evidence, typed facts, and can collect once
+[2/16] native_xrd_openconfig_interfaces.spec.js:152:1 › viewer can inspect but cannot collect
+[3/16] native_xrd_openconfig_interfaces.spec.js:160:1 › unsupported artifact is explicit and collection action is withheld
+[4/16] native_xrd_openconfig_interfaces.spec.js:168:1 › partial latest attempt is not rendered as complete healthy evidence
+[5/16] native_xrd_openconfig_interfaces.spec.js:175:1 › missing evidence remains distinct from positive empty evidence
+[6/16] native_xrd_openconfig_interfaces.spec.js:182:1 › synchronized empty scoped population is explicit and not missing evidence
+[7/16] native_xrd_openconfig_interfaces.spec.js:190:1 › duplicate collection clicks are admission-suppressed to one request
+[8/16] native_xrd_openconfig_interfaces.spec.js:200:1 › denied XRd evidence access remains explicit rather than empty or healthy
+[9/16] native_xrd_openconfig_interfaces.spec.js:208:1 › switching devices fences stale XRd facts out of the next device view
+[10/16] native_xrd_openconfig_interfaces.spec.js:231:1 › two consecutive successful collections clear busy state and issue exactly two requests
+[11/16] native_xrd_openconfig_interfaces.spec.js:244:1 › failed collection clears busy state and successful retry remains possible
+[12/16] (retries) native_xrd_openconfig_interfaces.spec.js:244:1 › failed collection clears busy state and successful retry remains possible (retry #1)
+  1) native_xrd_openconfig_interfaces.spec.js:244:1 › failed collection clears busy state and successful retry remains possible 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+    Expected substring: "XRd interface collection did not complete"
+    Received string:    "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot Capture transport failed; partial or failed evidence is not presented as complete.  shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'XRd OpenConfig interface evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+        - locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+        - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collecting…   shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+        13 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+           - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot Capture transport failed; partial or failed evidence is not presented as complete.  shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+
+
+      248 |   const button = panel.getByRole('button', { name: 'Collect XRd snapshot' });
+      249 |   await button.click();
+    > 250 |   await expect(panel).toContainText('XRd interface collection did not complete');
+          |                       ^
+      251 |   await expect(button).toBeEnabled();
+      252 |   await button.click();
+      253 |   await expect(panel).toContainText('Capture completed within scope');
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/native_xrd_openconfig_interfaces.spec.js:250:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/native_xrd_openconfig_inte-825f4-sful-retry-remains-possible/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/native_xrd_openconfig_inte-825f4-sful-retry-remains-possible/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+    Expected substring: "XRd interface collection did not complete"
+    Received string:    "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot Capture transport failed; partial or failed evidence is not presented as complete.  shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'XRd OpenConfig interface evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+        14 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+           - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot Capture transport failed; partial or failed evidence is not presented as complete.  shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+
+
+      248 |   const button = panel.getByRole('button', { name: 'Collect XRd snapshot' });
+      249 |   await button.click();
+    > 250 |   await expect(panel).toContainText('XRd interface collection did not complete');
+          |                       ^
+      251 |   await expect(button).toBeEnabled();
+      252 |   await button.click();
+      253 |   await expect(panel).toContainText('Capture completed within scope');
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/native_xrd_openconfig_interfaces.spec.js:250:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/native_xrd_openconfig_inte-825f4-sful-retry-remains-possible-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/native_xrd_openconfig_inte-825f4-sful-retry-remains-possible-retry1/error-context.md
+
+
+[13/16] native_xrd_openconfig_interfaces.spec.js:257:1 › malformed successful collection response is a contract error, not positive empty evidence
+[14/16] (retries) native_xrd_openconfig_interfaces.spec.js:257:1 › malformed successful collection response is a contract error, not positive empty evidence (retry #1)
+  2) native_xrd_openconfig_interfaces.spec.js:257:1 › malformed successful collection response is a contract error, not positive empty evidence 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+    Expected substring: "malformed or mismatched success response"
+    Received string:    "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot   shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'XRd OpenConfig interface evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+        14 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+           - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot   shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+
+
+      260 |   const panel = await openPanel(page);
+      261 |   await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+    > 262 |   await expect(panel).toContainText('malformed or mismatched success response');
+          |                       ^
+      263 |   await expect(panel).not.toContainText('Capture completed within scope: 0 typed interface facts');
+      264 |   await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toBeEnabled();
+      265 | });
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/native_xrd_openconfig_interfaces.spec.js:262:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/native_xrd_openconfig_inte-6c424-not-positive-empty-evidence/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/native_xrd_openconfig_inte-6c424-not-positive-empty-evidence/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+    Expected substring: "malformed or mismatched success response"
+    Received string:    "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot   shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'XRd OpenConfig interface evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+        14 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+           - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collect XRd snapshot   shadow only exact inventory artifact fresh 9 responses · 8 updates · 3000 bytes Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Capturecompleted_within_scope · started 2026-01-01T00:00:00Z · completed 2026-01-01T00:00:01Z Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenesstransport complete · sync established · normalization complete · population complete · fields complete   InterfaceStateType/indexMTU/speed/MACAddressing evidenceFactMgmtEth0/RP0/CPU0/0defaultoper upadmin upphysicalifindex 3mtu 15141000 Mb/s · MAC d2:72:77:bd:1d:65v4 172.100.106.21/24v6 unknown · addressing does not establish VRF attachmentMgmtEth0/RP0…partial · shadow "
+
+
+      260 |   const panel = await openPanel(page);
+      261 |   await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+    > 262 |   await expect(panel).toContainText('malformed or mismatched success response');
+          |                       ^
+      263 |   await expect(panel).not.toContainText('Capture completed within scope: 0 typed interface facts');
+      264 |   await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toBeEnabled();
+      265 | });
+        at /home/arjuna/Desktop/bonsai-oi7/tests/ui_driver/native_xrd_openconfig_interfaces.spec.js:262:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/native_xrd_openconfig_inte-6c424-not-positive-empty-evidence-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/native_xrd_openconfig_inte-6c424-not-positive-empty-evidence-retry1/error-context.md
+
+
+[15/16] native_xrd_openconfig_interfaces.spec.js:267:1 › delayed collection response cannot populate or disable the next device subject
+[16/16] native_xrd_openconfig_interfaces.spec.js:288:1 › degraded latest attempt retains prior usable evidence without claiming current completeness
+[17/16] native_xrd_openconfig_interfaces.spec.js:297:1 › display limit is disclosed as presentation-only when retained facts exceed 64
+[18/16] native_xrd_openconfig_interfaces.spec.js:305:1 › current eligibility suppression is server-driven and distinct from retained evidence
+  2 failed
+    native_xrd_openconfig_interfaces.spec.js:244:1 › failed collection clears busy state and successful retry remains possible 
+    native_xrd_openconfig_interfaces.spec.js:257:1 › malformed successful collection response is a contract error, not positive empty evidence 
+  14 passed (49.2s)
+
+stderr:
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi ... FAILED
+
+failures:
+
+failures:
+    xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 63.52s
+
+error: test failed, to rerun pass `--test bn024_xrd_openconfig_browser`

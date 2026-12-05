@@ -68,6 +68,30 @@ async fn token(store: &GraphStore, user: &str, role: &str) -> String {
     mint_jwt(user, role, store).await.expect("mint jwt")
 }
 
+async fn set_app_config(store: &GraphStore, name: &str, value: &str) {
+    store
+        .upsert_config_item(ConfigItemRecord {
+            id: format!("app-cfg-{name}"),
+            config_class: "app_config".into(),
+            vendor: String::new(),
+            name: name.into(),
+            version: "1".into(),
+            content_json: value.into(),
+            enabled: true,
+            created_by: "bn02404-test".into(),
+        })
+        .await
+        .expect("upsert app_config");
+}
+
+async fn scoped_routing_key(store: &GraphStore, name: &str, grant: &str) -> String {
+    let (_, key) = store
+        .auth_store
+        .create_api_key(name, grant, 0)
+        .expect("create scoped key");
+    key
+}
+
 async fn request(
     router: &axum::Router,
     method: &str,
@@ -1940,6 +1964,27 @@ async fn operator_collects_live_frr_shadow_evidence_through_production_api() {
     );
 }
 
+fn xrd_normalization() -> bonsai::xrd_interface_acquisition::XrdNormalizationSummary {
+    bonsai::xrd_interface_acquisition::XrdNormalizationSummary {
+        facts_emitted: 1,
+        entities_emitted: 1,
+        invalid_entities: 0,
+        entities_omitted: 0,
+        output_facts_omitted: 0,
+        addresses_omitted: 0,
+        merge_conflicts: 0,
+        payload_state: None,
+        normalizer_id: Some("xrd-openconfig-test".into()),
+        parser_revision: Some("test".into()),
+        mapping_revision: Some("test".into()),
+        dispatch_profile_id: Some("xrd-test".into()),
+        dispatch_profile_fingerprint: Some("test".into()),
+        dispatch_qualification: Some("experimental".into()),
+        qualification_limitations: Vec::new(),
+        report: serde_json::json!({"facts_emitted": 1}),
+    }
+}
+
 fn xrd_capture(
     capture_id: &str,
     outcome: &str,
@@ -1950,7 +1995,8 @@ fn xrd_capture(
         device_id: device_id.into(),
         device_address: "198.51.100.24:57400".into(),
         collector_id: "bonsai-local".into(),
-        execution_generation: 1,
+        inventory_revision_ns: 1,
+        execution_generation: None,
         profile: bonsai::xrd_interface_acquisition::XRD_INTERFACE_PROFILE.into(),
         acquisition_contract: bonsai::xrd_openconfig_interfaces::XRD_OC_ACQUISITION_CONTRACT.into(),
         subscription_path: bonsai::xrd_interface_acquisition::XRD_SUBSCRIPTION_PATH.into(),
@@ -1975,13 +2021,24 @@ fn xrd_capture(
         response_count: 2,
         update_count: 1,
         capture_bytes: 100,
-        capture_sha256: format!("api-{capture_id}"),
+        protobuf_message_bytes: 0,
+        capture_envelope_bytes: 0,
+        capture_sha256: sha256_text(capture_id),
         exact_artifact: true,
         qualification_disposition: "experimental_exact_inventory_artifact_shadow".into(),
         model_revisions: [("openconfig-interfaces".to_string(), "3.0.0".to_string())]
             .into_iter()
             .collect(),
-        normalization: None,
+        normalization: Some(xrd_normalization()),
+        completeness: bonsai::xrd_interface_acquisition::XrdCaptureCompleteness {
+            transport_completion: "complete".into(),
+            scoped_synchronization: "established".into(),
+            normalization_outcome: "complete".into(),
+            population_completeness: "complete".into(),
+            field_coverage: "complete".into(),
+            durable_publication: "not_attempted".into(),
+            latest_usable_evidence: "usable_within_shadow_scope".into(),
+        },
         typed_facts: vec![serde_json::json!({
             "fact_id": "xrd-test-fact",
             "subject": {"entity": "MgmtEth0/RP0/CPU0/0", "network_namespace": "default"},
@@ -2074,6 +2131,75 @@ async fn xrd_openconfig_api_authorization_scope_and_shadow_retrieval_are_enforce
         )
         .expect("writer");
 
+    let tenant_only = scoped_routing_key(
+        &h.store,
+        "xrd-tenant-only",
+        "routing:read:tenant_id=tenant-a",
+    )
+    .await;
+    let vrf_only =
+        scoped_routing_key(&h.store, "xrd-vrf-only", "routing:read:vrf_rd=65000:100").await;
+    let speaker_tenant = scoped_routing_key(
+        &h.store,
+        "xrd-speaker-tenant",
+        &format!("routing:read:speaker={canonical},tenant_id=tenant-a"),
+    )
+    .await;
+    let speaker_vrf = scoped_routing_key(
+        &h.store,
+        "xrd-speaker-vrf",
+        &format!("routing:read:speaker={canonical},vrf_rd=65000:100"),
+    )
+    .await;
+    let operator_speaker = scoped_routing_key(
+        &h.store,
+        "xrd-operator-speaker",
+        &format!("routing:write:speaker={canonical}"),
+    )
+    .await;
+
+    // Default ownership compatibility is audit-only. Tenant/VRF axes stripped
+    // from the effective scope must still fail closed through the original grant.
+    for (name, key) in [
+        ("tenant-only", &tenant_only),
+        ("vrf-only", &vrf_only),
+        ("speaker+tenant", &speaker_tenant),
+        ("speaker+vrf", &speaker_vrf),
+    ] {
+        let (status, body) = request(&h.router, "GET", &base, Some(key), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "audit-only {name} key must not become unrestricted native access: {body}"
+        );
+    }
+    let (status, body) = request(&h.router, "GET", &base, Some(&operator_speaker), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "speaker-only operator can read: {body}"
+    );
+
+    // Strict mode must preserve speaker-only access and continue to deny the
+    // unsupported ownership combinations rather than changing architecture.
+    set_app_config(&h.store, "ownership_access_mode", "strict").await;
+    let (status, body) = request(&h.router, "GET", &base, Some(&read_key), None).await;
+    assert_eq!(status, StatusCode::OK, "strict speaker-only read: {body}");
+    for (name, key) in [
+        ("tenant-only", &tenant_only),
+        ("vrf-only", &vrf_only),
+        ("speaker+tenant", &speaker_tenant),
+        ("speaker+vrf", &speaker_vrf),
+    ] {
+        let (status, body) = request(&h.router, "GET", &base, Some(key), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "strict {name} key must fail closed: {body}"
+        );
+    }
+    set_app_config(&h.store, "ownership_access_mode", "audit_only").await;
+
     let (status, _) = request(&h.router, "GET", &base, Some(&wrong_read_key), None).await;
     assert_eq!(
         status,
@@ -2123,6 +2249,189 @@ async fn xrd_openconfig_api_authorization_scope_and_shadow_retrieval_are_enforce
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["capture"]["outcome"], "unsupported_profile");
+}
+
+fn xrd_selected(path: &str, origin: &str) -> bonsai::config::SelectedSubscriptionPath {
+    bonsai::config::SelectedSubscriptionPath {
+        path: path.into(),
+        origin: origin.into(),
+        provenance: "bn02404-test".into(),
+        mode: "on_change".into(),
+        sample_interval_ns: 0,
+        rationale: "authority regression".into(),
+        optional: false,
+    }
+}
+
+#[tokio::test]
+async fn xrd_openconfig_collect_follows_inventory_acquisition_authority() {
+    let h = harness().await;
+    let address = "127.0.0.1";
+    let mut device = xrd_target(
+        &format!("{address}:1"),
+        Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+    );
+    device.acquisition = bonsai::config::AcquisitionMode::Disabled;
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register authority target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&device);
+    let write_key = scoped_routing_key(
+        &h.store,
+        "xrd-authority-writer",
+        &format!("routing:write:speaker={canonical}"),
+    )
+    .await;
+    let collect = format!("/api/devices/{address}/native-interfaces/xrd-openconfig/collect");
+    let post = |key: &str| {
+        let router = h.router.clone();
+        let collect = collect.clone();
+        let key = key.to_string();
+        async move {
+            request(
+                &router,
+                "POST",
+                &collect,
+                Some(&key),
+                Some(serde_json::json!({})),
+            )
+            .await
+        }
+    };
+
+    let (status, body) = post(&write_key).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "authorization_denied");
+    assert!(
+        body["capture"]["failure_detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("disabled"),
+        "{body}"
+    );
+
+    device.acquisition = bonsai::config::AcquisitionMode::Explicit;
+    device.selected_paths = vec![xrd_selected("/system", "openconfig-system")];
+    h.registry
+        .update_device_with_audit(device.clone(), "bn02404-test", "exclude fixed path")
+        .expect("exclude fixed path");
+    let (status, body) = post(&write_key).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "authorization_denied");
+    assert!(
+        body["capture"]["failure_detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("does not authorize"),
+        "{body}"
+    );
+
+    device.selected_paths = vec![xrd_selected(
+        "/interfaces/interface[name=*]",
+        "openconfig-interfaces",
+    )];
+    h.registry
+        .update_device_with_audit(device.clone(), "bn02404-test", "approve fixed path")
+        .expect("approve fixed path");
+    let (status, body) = post(&write_key).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_ne!(
+        body["capture"]["outcome"], "authorization_denied",
+        "approved explicit fixed path must reach caller-authorized acquisition rather than fail at plan admission: {body}"
+    );
+
+    // Commit and then revoke a schema-bound approval through the real
+    // registry/SQLite authority path. Corrupted authority shapes are covered
+    // by the focused library unit; this HTTP regression uses the production
+    // activation/revocation mechanism rather than weakening device-mutation
+    // invariants.
+    let current = h
+        .registry
+        .get_device(&format!("{address}:1"))
+        .expect("lookup current authority target")
+        .expect("current authority target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&current);
+    let mut bound = current.clone();
+    bound.acquisition = bonsai::config::AcquisitionMode::Explicit;
+    bound.selected_paths = vec![xrd_selected(
+        "/interfaces/interface[name=*]",
+        "openconfig-interfaces",
+    )];
+    bound.schema_binding = Some(bonsai::config::SchemaBindingConfig {
+        mode: "schema_bound".into(),
+        schema_id: "schema".into(),
+        snapshot_id: 1,
+        evidence_fingerprint: "evidence".into(),
+        plan_id: "plan".into(),
+        binding_fingerprint: "binding".into(),
+        approval_revision: 1,
+        approved_by: "test".into(),
+        approved_at_ns: 1,
+        ..Default::default()
+    });
+    let now = bonsai::graph::common::now_ns();
+    let record = bonsai::sqlite_store::SchemaBindingRecord {
+        device_key: canonical,
+        device_address: bound.address.clone(),
+        mode: "schema_bound".into(),
+        policy_json: "{}".into(),
+        approved_plan_json: Some(
+            serde_json::json!({"selected_paths": bound.selected_paths}).to_string(),
+        ),
+        approval_revision: 1,
+        approval_fingerprint: Some("approval".into()),
+        state: "active".into(),
+        approved_by: Some("test".into()),
+        approved_at_ns: Some(now),
+        revoked_by: None,
+        revoked_at_ns: None,
+        revoke_reason: None,
+        created_at_ns: now,
+        updated_at_ns: now,
+    };
+    h.registry
+        .activate_schema_binding(
+            bound,
+            record,
+            0,
+            current.updated_at_ns,
+            "bn02404-test",
+            "test_activate_schema_binding",
+            None,
+        )
+        .expect("activate schema-bound authority");
+    let (status, body) = post(&write_key).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_ne!(
+        body["capture"]["outcome"], "authorization_denied",
+        "active schema-bound approval of the fixed path must reach caller-authorized acquisition: {body}"
+    );
+
+    let revoked = h
+        .registry
+        .revoke_schema_binding(
+            &format!("{address}:1"),
+            "bn02404-test",
+            "test revocation",
+            "test_revoke_schema_binding",
+        )
+        .expect("revoke schema-bound authority")
+        .expect("binding existed");
+    assert_eq!(
+        revoked.acquisition,
+        bonsai::config::AcquisitionMode::Disabled
+    );
+    assert!(revoked.schema_binding.is_none());
+    let (status, body) = post(&write_key).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "authorization_denied");
+    assert!(
+        body["capture"]["failure_detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("disabled"),
+        "revoked approval must not retain Subscribe authority: {body}"
+    );
 }
 
 #[tokio::test]
@@ -2212,7 +2521,7 @@ async fn xrd_openconfig_malformed_retained_evidence_is_explicit_not_empty() {
             version: "1".into(),
             content_json: "{malformed".into(),
             enabled: true,
-            created_by: "bn02404-test".into(),
+            created_by: "xrd-openconfig-interface-acquisition".into(),
         })
         .await
         .expect("seed malformed evidence");
@@ -2227,4 +2536,62 @@ async fn xrd_openconfig_malformed_retained_evidence_is_explicit_not_empty() {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["reason_code"], "stored_xrd_evidence_invalid");
+}
+
+#[tokio::test]
+async fn xrd_openconfig_foreign_or_contradictory_retained_identity_fails_closed() {
+    let h = harness().await;
+    let address = "198.51.100.28";
+    let device = xrd_target(
+        &format!("{address}:57400"),
+        Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register xrd target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&device);
+    let foreign_capture = xrd_capture(
+        "xrd-foreign-cap",
+        "completed_within_scope",
+        "netbox:device:foreign",
+    );
+    let foreign = bonsai::xrd_interface_acquisition::StoredXrdInterfaceObservation {
+        observation_id: bonsai::xrd_interface_acquisition::observation_id(&canonical, "default"),
+        device_id: "netbox:device:foreign".into(),
+        network_namespace: "default".into(),
+        updated_at_ns: foreign_capture.completed_at_ns,
+        ingested_at: Some("2026-01-01T00:00:01Z".into()),
+        ingested_at_ns: Some(2),
+        last_replayed_at: None,
+        last_replayed_at_ns: None,
+        latest_capture: foreign_capture,
+    };
+    h.store
+        .upsert_config_item(ConfigItemRecord {
+            id: bonsai::xrd_interface_acquisition::observation_id(&canonical, "default"),
+            config_class: bonsai::xrd_interface_acquisition::XRD_CAPTURE_OBSERVATION_CLASS.into(),
+            vendor: "xrd".into(),
+            name: canonical.clone(),
+            version: "1".into(),
+            content_json: serde_json::to_string(&foreign).expect("serialize foreign fixture"),
+            enabled: true,
+            created_by: "xrd-openconfig-interface-acquisition".into(),
+        })
+        .await
+        .expect("seed foreign evidence");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let (status, body) = request(
+        &h.router,
+        "GET",
+        &format!("/api/devices/{address}/native-interfaces/xrd-openconfig"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["reason_code"], "stored_xrd_evidence_invalid");
+    assert!(
+        !body.to_string().contains("netbox:device:foreign"),
+        "foreign identity must not be disclosed through diagnostics: {body}"
+    );
 }

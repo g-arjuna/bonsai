@@ -5762,6 +5762,52 @@ impl GraphStore {
         .context("get_config_item task")?
     }
 
+    /// Coherent point lookup for a small explicit set of ConfigItem ids.
+    /// The reads occur inside one blocking store operation while holding the
+    /// store write lock, so a concurrent compare/write publication cannot be
+    /// observed as a mismatched pair. This is intentionally narrow: it is not
+    /// a class scan or a general snapshot API.
+    pub async fn get_config_items_coherent(
+        &self,
+        ids: &[String],
+    ) -> Result<BTreeMap<String, Option<ConfigItemRecord>>> {
+        let db = Arc::clone(&self.db);
+        let write_lock = Arc::clone(&self.write_lock);
+        let ids = ids.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let _guard = write_lock.lock().expect("write lock poisoned");
+            let conn = Connection::new(&db).context("coherent config lookup connection")?;
+            let mut out = BTreeMap::new();
+            for id in ids {
+                let mut stmt = conn.prepare(
+                    "MATCH (c:ConfigItem {id: $id}) \
+                     RETURN c.id, c.config_class, c.vendor, c.name, c.version, \
+                            c.content_json, c.enabled, c.created_by",
+                )?;
+                let row = conn
+                    .execute(&mut stmt, vec![("id", Value::String(id.clone()))])?
+                    .next()
+                    .map(|row| ConfigItemRecord {
+                        id: read_str(&row[0]),
+                        config_class: read_str(&row[1]),
+                        vendor: read_str(&row[2]),
+                        name: read_str(&row[3]),
+                        version: read_str(&row[4]),
+                        content_json: read_str(&row[5]),
+                        enabled: match &row[6] {
+                            lbug::Value::Bool(b) => *b,
+                            _ => true,
+                        },
+                        created_by: read_str(&row[7]),
+                    });
+                out.insert(id, row);
+            }
+            Ok(out)
+        })
+        .await
+        .context("get_config_items_coherent task")?
+    }
+
     /// Serialized compare-and-write transaction over a small explicit set of
     /// ConfigItem ids. The ids are point-read inside the store write lock and
     /// transaction; the caller inspects them and returns the replacement rows

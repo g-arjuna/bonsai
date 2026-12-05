@@ -1,0 +1,20 @@
+
+Running 16 tests using 1 worker
+
+[1/16] native_xrd_openconfig_interfaces.spec.js:130:1 › operator sees exact-qualified shadow evidence, typed facts, and can collect once
+[2/16] native_xrd_openconfig_interfaces.spec.js:152:1 › viewer can inspect but cannot collect
+[3/16] native_xrd_openconfig_interfaces.spec.js:160:1 › unsupported artifact is explicit and collection action is withheld
+[4/16] native_xrd_openconfig_interfaces.spec.js:168:1 › partial latest attempt is not rendered as complete healthy evidence
+[5/16] native_xrd_openconfig_interfaces.spec.js:175:1 › missing evidence remains distinct from positive empty evidence
+[6/16] native_xrd_openconfig_interfaces.spec.js:182:1 › synchronized empty scoped population is explicit and not missing evidence
+[7/16] native_xrd_openconfig_interfaces.spec.js:190:1 › duplicate collection clicks are admission-suppressed to one request
+[8/16] native_xrd_openconfig_interfaces.spec.js:200:1 › denied XRd evidence access remains explicit rather than empty or healthy
+[9/16] native_xrd_openconfig_interfaces.spec.js:208:1 › switching devices fences stale XRd facts out of the next device view
+[10/16] native_xrd_openconfig_interfaces.spec.js:231:1 › two consecutive successful collections clear busy state and issue exactly two requests
+[11/16] native_xrd_openconfig_interfaces.spec.js:244:1 › failed collection clears busy state and successful retry remains possible
+[12/16] native_xrd_openconfig_interfaces.spec.js:257:1 › malformed successful collection response is a contract error, not positive empty evidence
+[13/16] native_xrd_openconfig_interfaces.spec.js:267:1 › delayed collection response cannot populate or disable the next device subject
+[14/16] native_xrd_openconfig_interfaces.spec.js:288:1 › degraded latest attempt retains prior usable evidence without claiming current completeness
+[15/16] native_xrd_openconfig_interfaces.spec.js:297:1 › display limit is disclosed as presentation-only when retained facts exceed 64
+[16/16] native_xrd_openconfig_interfaces.spec.js:305:1 › current eligibility suppression is server-driven and distinct from retained evidence
+  16 passed (12.5s)

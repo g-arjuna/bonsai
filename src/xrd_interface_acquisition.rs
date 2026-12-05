@@ -88,7 +88,18 @@ pub struct XrdCaptureRequest {
     pub cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     pub collector_id: String,
     pub capture_id: String,
-    pub execution_generation: u64,
+    /// Inventory configuration revision fenced before/after the manual
+    /// snapshot. This is inventory authority only; it is NOT collector
+    /// execution-generation authority.
+    pub inventory_revision_ns: u64,
+    /// Per-collector execution generation when acquisition is executed by an
+    /// established collector authority. Local manual snapshots have no such
+    /// authority and therefore carry `None` rather than reusing the inventory
+    /// revision as a lookalike execution generation.
+    pub execution_generation: Option<u64>,
+    /// Effective applicable acquisition-plan paths after registry overrides.
+    /// `None` in narrow library callers means the target's stored selection.
+    pub effective_selected_paths: Option<Vec<crate::config::SelectedSubscriptionPath>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +109,10 @@ pub struct XrdNormalizationSummary {
     pub invalid_entities: usize,
     pub entities_omitted: usize,
     pub output_facts_omitted: usize,
+    #[serde(default)]
+    pub addresses_omitted: usize,
+    #[serde(default)]
+    pub merge_conflicts: usize,
     pub payload_state: Option<String>,
     #[serde(default)]
     pub normalizer_id: Option<String>,
@@ -116,13 +131,55 @@ pub struct XrdNormalizationSummary {
     pub report: Value,
 }
 
+/// Explicit acquisition completeness axes. These are deliberately categorical
+/// evidence states, not an invented aggregate quality percentage.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct XrdCaptureCompleteness {
+    /// typed-protobuf transport completion independent of synchronization.
+    pub transport_completion: String,
+    /// whether terminal initial-sync evidence established the approved ONCE scope.
+    pub scoped_synchronization: String,
+    /// normalizer execution/interpretation outcome.
+    pub normalization_outcome: String,
+    /// entity-population coverage within the approved base-interface scope.
+    pub population_completeness: String,
+    /// field-level interpretation coverage for retained population facts.
+    pub field_coverage: String,
+    /// durable publication state at the acquisition boundary. The persistence
+    /// API response carries the authoritative write disposition separately.
+    pub durable_publication: String,
+    /// whether this capture itself is usable latest evidence.
+    pub latest_usable_evidence: String,
+}
+
+impl Default for XrdCaptureCompleteness {
+    fn default() -> Self {
+        Self {
+            transport_completion: "not_completed".into(),
+            scoped_synchronization: "not_established".into(),
+            normalization_outcome: "not_attempted".into(),
+            population_completeness: "unknown".into(),
+            field_coverage: "unknown".into(),
+            durable_publication: "not_attempted".into(),
+            latest_usable_evidence: "not_usable".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct XrdCaptureResult {
     pub capture_id: String,
     pub device_id: String,
     pub device_address: String,
     pub collector_id: String,
-    pub execution_generation: u64,
+    /// Inventory configuration revision that authorized admission. This is
+    /// deliberately separate from collector execution authority.
+    #[serde(default)]
+    pub inventory_revision_ns: u64,
+    /// Established collector execution generation. `None` for the local
+    /// manual shadow snapshot path; never fabricated from inventory revision.
+    #[serde(default)]
+    pub execution_generation: Option<u64>,
     pub profile: String,
     pub acquisition_contract: String,
     pub subscription_path: String,
@@ -153,11 +210,20 @@ pub struct XrdCaptureResult {
     pub response_count: usize,
     pub update_count: usize,
     pub capture_bytes: usize,
+    /// Encoded typed-protobuf input bytes accepted before conversion.
+    #[serde(default)]
+    pub protobuf_message_bytes: usize,
+    /// Conservative transport envelope accounting used for admission,
+    /// distinct from decoded JSON capture bytes and persisted record bytes.
+    #[serde(default)]
+    pub capture_envelope_bytes: usize,
     pub capture_sha256: String,
     pub exact_artifact: bool,
     pub qualification_disposition: String,
     pub model_revisions: BTreeMap<String, String>,
     pub normalization: Option<XrdNormalizationSummary>,
+    #[serde(default)]
+    pub completeness: XrdCaptureCompleteness,
     #[serde(default)]
     pub typed_facts: Vec<Value>,
     pub shadow_only: bool,
@@ -299,6 +365,81 @@ fn map_transport_outcome(
     }
 }
 
+/// Structured wire path represented by [`XRD_SUBSCRIPTION_PATH`]. The display
+/// constant carries the OpenConfig module prefix; configured acquisition plans
+/// use bare gNMI path elements plus the Path.origin field.
+pub const XRD_SUBSCRIPTION_GNMI_PATH: &str = "/interfaces/interface[name=*]";
+
+fn selected_plan_covers_fixed_path(
+    selected: &[crate::config::SelectedSubscriptionPath],
+) -> Result<bool, String> {
+    let fixed = crate::gnmi_path::parse_path("openconfig-interfaces", XRD_SUBSCRIPTION_GNMI_PATH)
+        .map_err(|e| format!("fixed XRd acquisition path is invalid: {e}"))?;
+    for path in selected {
+        let parsed = crate::gnmi_path::parse_path(&path.origin, &path.path).map_err(|e| {
+            format!(
+                "effective acquisition plan path '{}' is malformed: {e}",
+                path.path
+            )
+        })?;
+        if crate::gnmi_path::observation_covers(&parsed, &fixed) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Evaluate the existing inventory acquisition authority for the fixed manual
+/// shadow snapshot. This does not create a parallel authority mechanism:
+///
+/// * `disabled` means no Subscribe RPC, including this manual snapshot;
+/// * `explicit` means the effective applicable selected-path plan is the
+///   complete desired acquisition plan, so it must cover the fixed feature
+///   path (a broader approved ancestor is also explicit authorization);
+/// * a schema-bound approval must be present in its active `schema_bound`
+///   shape before its manifest is trusted;
+/// * `automatic` retains the established capability/profile-derived local
+///   acquisition semantics. The operator-invoked fixed read-only profile is
+///   the approved manual snapshot capability in that mode and remains clearly
+///   separated from continuous subscription approval.
+///
+/// The function is deliberately evaluated before network access and re-fenced
+/// by the caller against inventory/collector/credential revision changes after
+/// acquisition.
+pub fn fixed_manual_snapshot_authorization(
+    target: &TargetConfig,
+    effective_selected_paths: Option<&[crate::config::SelectedSubscriptionPath]>,
+) -> Result<(), String> {
+    match target.acquisition {
+        crate::config::AcquisitionMode::Disabled => {
+            return Err(
+                "target acquisition mode is disabled; no Subscribe RPC is authorized".into(),
+            );
+        }
+        crate::config::AcquisitionMode::Automatic => {}
+        crate::config::AcquisitionMode::Explicit => {
+            let paths = effective_selected_paths.unwrap_or(&target.selected_paths);
+            if !selected_plan_covers_fixed_path(paths)? {
+                return Err(format!(
+                    "explicit acquisition plan does not authorize fixed path '{XRD_SUBSCRIPTION_PATH}'"
+                ));
+            }
+        }
+    }
+    if let Some(binding) = target.schema_binding.as_ref() {
+        if binding.mode != "schema_bound"
+            || binding.approval_revision == 0
+            || binding.plan_id.trim().is_empty()
+            || binding.binding_fingerprint.trim().is_empty()
+        {
+            return Err(
+                "applicable schema-bound acquisition approval is unavailable or malformed".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Execute one bounded typed-protobuf Subscribe ONCE acquisition through the
 /// reusable model-driven transport seam and normalize it with the XRd adapter.
 /// Network access remains caller-authorized; this function does not resolve
@@ -312,6 +453,7 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         device_id,
         device_address: req.target.address.clone(),
         collector_id: req.collector_id.clone(),
+        inventory_revision_ns: req.inventory_revision_ns,
         execution_generation: req.execution_generation,
         profile: XRD_INTERFACE_PROFILE.into(),
         acquisition_contract: XRD_OC_ACQUISITION_CONTRACT.into(),
@@ -335,11 +477,14 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         response_count: 0,
         update_count: 0,
         capture_bytes: 0,
+        protobuf_message_bytes: 0,
+        capture_envelope_bytes: 0,
         capture_sha256: String::new(),
         exact_artifact: false,
         qualification_disposition: "unqualified".into(),
         model_revisions: BTreeMap::new(),
         normalization: None,
+        completeness: XrdCaptureCompleteness::default(),
         typed_facts: Vec::new(),
         shadow_only: true,
     };
@@ -353,16 +498,15 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         };
 
     // Applied inventory acquisition authority precedes any Subscribe RPC.
-    // `Disabled` means no acquisition for the target, including this manual
-    // fixed-profile snapshot; the read-only feature must not become a bypass
-    // around an explicit inventory/plan disablement.
-    if matches!(
-        req.target.acquisition,
-        crate::config::AcquisitionMode::Disabled
-    ) {
+    // Explicit selected-path plans are complete desired acquisition plans;
+    // the manual fixed-profile snapshot must not bypass an exclusion, a
+    // disablement, or a malformed/unavailable schema-bound approval.
+    if let Err(detail) =
+        fixed_manual_snapshot_authorization(&req.target, req.effective_selected_paths.as_deref())
+    {
         finish(
             XrdCaptureOutcome::AuthorizationDenied,
-            Some("target acquisition mode is disabled; no Subscribe RPC is authorized".into()),
+            Some(detail),
             &mut result,
         );
         return result;
@@ -437,7 +581,9 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
             limits: crate::model_driven_acquisition::OnceTransportLimits {
                 connect_timeout: Duration::from_secs(CONNECT_TIMEOUT_SECS),
                 acquire_timeout: Duration::from_secs(ACQUIRE_TIMEOUT_SECS),
+                overall_deadline: Duration::from_secs(ACQUIRE_TIMEOUT_SECS),
                 max_responses: MAX_RESPONSES,
+                max_updates: 4096,
                 max_response_bytes: MAX_STORED_BYTES,
                 max_aggregate_capture_bytes: MAX_AGGREGATE_CAPTURE_BYTES,
             },
@@ -460,7 +606,15 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         result.advertised_model_revisions = caps
             .supported_models
             .iter()
-            .map(|model| (model.name.clone(), model.version.clone()))
+            .take(64)
+            .filter_map(|model| {
+                let valid = !model.name.is_empty()
+                    && model.name.chars().count() <= 128
+                    && model.version.chars().count() <= 64
+                    && !model.name.chars().any(char::is_control)
+                    && !model.version.chars().any(char::is_control);
+                valid.then(|| (model.name.clone(), model.version.clone()))
+            })
             .collect();
     }
     result.transport_completed_at_ns = Some(transport.transport_completed_at_ns);
@@ -468,8 +622,26 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
     result.response_count = transport.response_count;
     result.update_count = transport.update_count;
     result.capture_bytes = transport.capture_bytes;
+    result.protobuf_message_bytes = transport.protobuf_message_bytes;
+    result.capture_envelope_bytes = transport.capture_envelope_bytes;
     result.capture_sha256 = transport.capture_sha256.clone();
     result.model_revisions = transport.model_revisions.clone();
+    result.completeness.transport_completion = match transport_outcome {
+        XrdCaptureOutcome::CompletedWithinScope => "complete",
+        XrdCaptureOutcome::Partial => "partial",
+        XrdCaptureOutcome::Truncated => "truncated",
+        XrdCaptureOutcome::TimedOut => "timed_out",
+        XrdCaptureOutcome::Cancelled => "cancelled",
+        XrdCaptureOutcome::Malformed => "malformed",
+        XrdCaptureOutcome::TransportFailed => "failed",
+        _ => "not_completed",
+    }
+    .into();
+    result.completeness.scoped_synchronization = if transport.sync_at_ns.is_some() {
+        "established".into()
+    } else {
+        "missing".into()
+    };
     let capture = transport.capture_json;
 
     let capture_outcome = match transport_outcome {
@@ -492,7 +664,7 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
     context.platform = Some("cisco.iosxr");
     context.release_build = req.target.software_build.as_deref();
     context.session_epoch = 0;
-    context.sequence = req.execution_generation;
+    context.sequence = req.inventory_revision_ns;
     let command = crate::interface_normalizer::CommandCapture {
         output: &capture,
         outcome: capture_outcome,
@@ -560,6 +732,8 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         invalid_entities: output.report.invalid_entities,
         entities_omitted: output.report.entities_omitted,
         output_facts_omitted: output.report.output_facts_omitted,
+        addresses_omitted: output.report.addresses_omitted,
+        merge_conflicts: output.report.merge_conflicts,
         payload_state,
         normalizer_id: Some(run.normalizer_id.clone()),
         parser_revision: Some(run.normalizer_revision.clone()),
@@ -575,15 +749,70 @@ pub async fn acquire_once(req: XrdCaptureRequest) -> XrdCaptureResult {
         .facts
         .iter()
         .any(|fact| fact.payload.state == Some(PayloadState::InvalidInput));
+    let status_payload_state = output.facts.iter().find_map(|fact| fact.payload.state);
+    let positively_empty = status_payload_state == Some(PayloadState::Empty);
+    let no_usable_records = status_payload_state == Some(PayloadState::NoUsableRecords);
+    let output_budget_exhausted = status_payload_state == Some(PayloadState::OutputBudgetExhausted)
+        || output.report.output_facts_omitted > 0;
+    let population_resource_truncated =
+        output.report.entities_omitted > 0 || output_budget_exhausted;
+    let entity_or_fact_loss =
+        output.report.invalid_entities > 0 || output.report.facts_rejected > 0;
+    let field_level_loss = output.report.addresses_omitted > 0 || output.report.merge_conflicts > 0;
+
+    result.completeness.normalization_outcome = if invalid_input {
+        "malformed_input"
+    } else if population_resource_truncated {
+        "resource_truncated"
+    } else if entity_or_fact_loss || field_level_loss {
+        "partial"
+    } else if transport_outcome == XrdCaptureOutcome::CompletedWithinScope {
+        "complete"
+    } else {
+        "degraded_input"
+    }
+    .into();
+    result.completeness.population_completeness = if positively_empty {
+        "positively_empty"
+    } else if no_usable_records {
+        "no_usable_records"
+    } else if population_resource_truncated {
+        "truncated"
+    } else if entity_or_fact_loss {
+        "partial"
+    } else if transport_outcome == XrdCaptureOutcome::CompletedWithinScope {
+        "complete"
+    } else {
+        "unknown"
+    }
+    .into();
+    result.completeness.field_coverage = if field_level_loss || entity_or_fact_loss {
+        "partial"
+    } else if transport_outcome == XrdCaptureOutcome::CompletedWithinScope {
+        "complete"
+    } else {
+        "unknown"
+    }
+    .into();
+
     let final_outcome = if transport_outcome != XrdCaptureOutcome::CompletedWithinScope {
         transport_outcome
-    } else if invalid_input {
+    } else if invalid_input || no_usable_records {
         XrdCaptureOutcome::Malformed
-    } else if output.report.facts_rejected > 0 || output.report.invalid_entities > 0 {
+    } else if population_resource_truncated {
+        XrdCaptureOutcome::Truncated
+    } else if entity_or_fact_loss || field_level_loss {
         XrdCaptureOutcome::Partial
     } else {
         XrdCaptureOutcome::CompletedWithinScope
     };
+    result.completeness.latest_usable_evidence =
+        if final_outcome == XrdCaptureOutcome::CompletedWithinScope {
+            "usable_within_shadow_scope"
+        } else {
+            "not_usable"
+        }
+        .into();
     finish(final_outcome, transport.failure_detail, &mut result);
     result
 }
@@ -633,9 +862,29 @@ pub enum XrdEvidenceWriteDisposition {
     RetainedNewerCapture,
 }
 
-fn attempt_record_capture_completed_at_ns(record: &crate::graph::ConfigItemRecord) -> Result<u64> {
-    let attempt: StoredXrdInterfaceAttempt = serde_json::from_str(&record.content_json)?;
-    Ok(attempt.capture.completed_at_ns)
+fn bounded_persisted_failure_detail(raw: &str) -> String {
+    const MAX_DETAIL_CHARS: usize = 512;
+    let mut out = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if out.chars().count() >= MAX_DETAIL_CHARS {
+            out.push_str("…[truncated]");
+            break;
+        }
+        if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Persist one XRd capture through the existing compare/write config-item
@@ -648,6 +897,15 @@ pub async fn persist_capture_evidence(
     store: &crate::graph::GraphStore,
     capture: &XrdCaptureResult,
 ) -> Result<XrdEvidenceWriteDisposition> {
+    // Failure detail is device/server-influenced diagnostic text. Bound and
+    // sanitize it at the durability boundary while preserving typed outcome
+    // codes as the machine-readable failure identity.
+    let mut capture = capture.clone();
+    capture.failure_detail = capture
+        .failure_detail
+        .as_deref()
+        .map(bounded_persisted_failure_detail);
+    let capture = &capture;
     let device_id = capture.device_id.clone();
     let namespace = "default".to_string();
     let updated_at_ns = capture.completed_at_ns;
@@ -686,8 +944,6 @@ pub async fn persist_capture_evidence(
     let capture_value = serde_json::to_value(capture)?;
     let replayed_at_ns = ingested_at_ns;
     let replayed_at = ingested_at.clone();
-    let replay_attempt_template = attempt.clone();
-    let replay_observation_template = observation.clone();
     let ids = vec![
         attempt_record.id.clone(),
         observation.observation_id.clone(),
@@ -701,79 +957,111 @@ pub async fn persist_capture_evidence(
                     bail!("stored XRd evidence class conflict")
                 }
             }
-            if let Some(Some(old)) = existing.get(&attempt_record.id) {
-                let old_attempt =
-                    serde_json::from_str::<StoredXrdInterfaceAttempt>(&old.content_json).map_err(
+
+            let old_attempt = existing
+                .get(&attempt_record.id)
+                .and_then(|record| record.as_ref())
+                .map(|record| {
+                    serde_json::from_str::<StoredXrdInterfaceAttempt>(&record.content_json).map_err(
                         |_| anyhow::anyhow!("stored XRd latest-attempt evidence is undecodable"),
-                    )?;
-                if old_attempt.capture.capture_id == capture_identity {
-                    if serde_json::to_value(&old_attempt.capture)? != capture_value {
-                        bail!("contradictory content for same XRd capture identity")
-                    }
-                    // Exact replay is not a new capture and must not forge a
-                    // new observation time. Preserve first ingestion while
-                    // recording this admission check as distinct replay
-                    // metadata inside the existing mutable latest records.
-                    let mut replay_attempt = replay_attempt_template.clone();
-                    replay_attempt.ingested_at = old_attempt
-                        .ingested_at
-                        .clone()
-                        .or_else(|| replay_attempt.ingested_at.clone());
-                    replay_attempt.ingested_at_ns =
-                        old_attempt.ingested_at_ns.or(replay_attempt.ingested_at_ns);
+                    )
+                })
+                .transpose()?;
+            let old_observation = existing
+                .get(&observation.observation_id)
+                .and_then(|record| record.as_ref())
+                .map(|record| {
+                    serde_json::from_str::<StoredXrdInterfaceObservation>(&record.content_json)
+                        .map_err(|_| {
+                            anyhow::anyhow!("stored XRd shadow observation evidence is undecodable")
+                        })
+                })
+                .transpose()?;
+
+            // Replay identity is validated against BOTH mutable latest-state
+            // records. A successful capture can remain latest-usable even when
+            // a newer failed capture occupies latest-attempt; replaying that
+            // successful capture is therefore still identity-visible here.
+            let attempt_same_identity = old_attempt
+                .as_ref()
+                .is_some_and(|old| old.capture.capture_id == capture_identity);
+            let observation_same_identity = old_observation
+                .as_ref()
+                .is_some_and(|old| old.latest_capture.capture_id == capture_identity);
+            if attempt_same_identity || observation_same_identity {
+                if attempt_same_identity
+                    && serde_json::to_value(&old_attempt.as_ref().expect("same attempt").capture)?
+                        != capture_value
+                {
+                    bail!("contradictory content for same XRd capture identity")
+                }
+                if observation_same_identity
+                    && serde_json::to_value(
+                        &old_observation
+                            .as_ref()
+                            .expect("same observation")
+                            .latest_capture,
+                    )? != capture_value
+                {
+                    bail!("contradictory content for same XRd capture identity")
+                }
+
+                // Exact replay is an admission check, never a new capture and
+                // never a freshness/observation-time forge. Update replay
+                // metadata only on records that already carry this exact
+                // identity; do not displace an unrelated newer latest-attempt.
+                let mut writes = Vec::new();
+                if attempt_same_identity {
+                    let mut replay_attempt = old_attempt.expect("same attempt");
                     replay_attempt.last_replayed_at = replayed_at.clone();
                     replay_attempt.last_replayed_at_ns = Some(replayed_at_ns);
-                    let mut writes = vec![attempt_item(&replay_attempt)?];
-                    if let Some(record) = observation_record.clone() {
-                        let mut replay_observation = replay_observation_template.clone();
-                        if let Some(Some(old_observation_record)) = existing.get(&record.id) {
-                            let old_observation =
-                                serde_json::from_str::<StoredXrdInterfaceObservation>(
-                                    &old_observation_record.content_json,
-                                )
-                                .map_err(|_| {
-                                    anyhow::anyhow!(
-                                        "stored XRd shadow observation evidence is undecodable"
-                                    )
-                                })?;
-                            replay_observation.ingested_at = old_observation
-                                .ingested_at
-                                .clone()
-                                .or_else(|| replay_observation.ingested_at.clone());
-                            replay_observation.ingested_at_ns = old_observation
-                                .ingested_at_ns
-                                .or(replay_observation.ingested_at_ns);
-                        }
-                        replay_observation.last_replayed_at = replayed_at.clone();
-                        replay_observation.last_replayed_at_ns = Some(replayed_at_ns);
-                        writes.push(observation_item(&replay_observation)?);
-                    }
-                    return Ok((writes, XrdEvidenceWriteDisposition::ReplayedSameCapture));
+                    writes.push(attempt_item(&replay_attempt)?);
                 }
-                // Compare/write serialization is the concurrency boundary.
-                // Keep the deterministically newest completion as latest;
-                // an older in-flight capture must not overwrite newer
-                // authority merely because it finished persistence later.
-                let old_order = (
-                    old_attempt.capture.completed_at_ns,
-                    old_attempt.capture.capture_id.clone(),
-                );
-                let new_order = (
-                    attempt_record_capture_completed_at_ns(&attempt_record)?,
-                    capture_identity.clone(),
-                );
-                if old_order >= new_order {
-                    return Ok((
-                        Vec::new(),
-                        XrdEvidenceWriteDisposition::RetainedNewerCapture,
-                    ));
+                if observation_same_identity {
+                    let mut replay_observation = old_observation.expect("same observation");
+                    replay_observation.last_replayed_at = replayed_at.clone();
+                    replay_observation.last_replayed_at_ns = Some(replayed_at_ns);
+                    writes.push(observation_item(&replay_observation)?);
                 }
+                return Ok((writes, XrdEvidenceWriteDisposition::ReplayedSameCapture));
             }
-            let mut writes = vec![attempt_record.clone()];
+
+            let new_order = (updated_at_ns, capture_identity.clone());
+            let mut writes = Vec::new();
+
+            // Latest-attempt ordering is strictly attempt ordering. Compare/
+            // write serialization is the concurrency boundary; an older
+            // completion must not overwrite a newer attempt merely because it
+            // reached persistence later.
+            let write_attempt = old_attempt.as_ref().is_none_or(|old| {
+                (old.capture.completed_at_ns, old.capture.capture_id.clone()) < new_order
+            });
+            if write_attempt {
+                writes.push(attempt_record.clone());
+            }
+
+            // Latest-usable ordering is related but distinct. A newer failed
+            // attempt must not erase or suppress an older successful usable
+            // observation; conversely a stale success must not displace a
+            // newer usable observation merely because its attempt ordering is
+            // being retained separately.
             if let Some(record) = observation_record.clone() {
-                writes.push(record);
+                let write_observation = old_observation.as_ref().is_none_or(|old| {
+                    (
+                        old.latest_capture.completed_at_ns,
+                        old.latest_capture.capture_id.clone(),
+                    ) < new_order
+                });
+                if write_observation {
+                    writes.push(record);
+                }
             }
-            Ok((writes, XrdEvidenceWriteDisposition::Published))
+
+            if writes.is_empty() {
+                Ok((writes, XrdEvidenceWriteDisposition::RetainedNewerCapture))
+            } else {
+                Ok((writes, XrdEvidenceWriteDisposition::Published))
+            }
         })
         .await
 }
@@ -1028,8 +1316,78 @@ mod production_path_tests {
             cancellation: None,
             collector_id: "core-test".into(),
             capture_id: "capture-test".into(),
-            execution_generation: 1,
+            inventory_revision_ns: 1,
+            execution_generation: Some(1),
+            effective_selected_paths: None,
         }
+    }
+
+    fn selected(path: &str, origin: &str) -> crate::config::SelectedSubscriptionPath {
+        crate::config::SelectedSubscriptionPath {
+            path: path.into(),
+            origin: origin.into(),
+            provenance: "bn024-test".into(),
+            mode: "on_change".into(),
+            sample_interval_ns: 0,
+            rationale: "test".into(),
+            optional: false,
+        }
+    }
+
+    #[test]
+    fn fixed_manual_snapshot_follows_existing_acquisition_authority() {
+        let mut target = target("198.51.100.40:57400");
+
+        target.acquisition = crate::config::AcquisitionMode::Disabled;
+        let err = fixed_manual_snapshot_authorization(&target, None).expect_err("disabled");
+        assert!(err.contains("disabled"), "{err}");
+
+        target.acquisition = crate::config::AcquisitionMode::Automatic;
+        fixed_manual_snapshot_authorization(&target, None)
+            .expect("automatic local manual snapshot capability");
+
+        target.acquisition = crate::config::AcquisitionMode::Explicit;
+        target.selected_paths = vec![selected(
+            "/interfaces/interface[name=*]",
+            "openconfig-interfaces",
+        )];
+        fixed_manual_snapshot_authorization(&target, None).expect("explicit exact approved path");
+
+        target.selected_paths = vec![selected("/interfaces", "openconfig-interfaces")];
+        fixed_manual_snapshot_authorization(&target, None)
+            .expect("explicit approved ancestor covers fixed scope");
+
+        target.selected_paths = vec![selected("/system", "openconfig-system")];
+        let err = fixed_manual_snapshot_authorization(&target, None).expect_err("excluded path");
+        assert!(err.contains("does not authorize"), "{err}");
+    }
+
+    #[test]
+    fn fixed_manual_snapshot_requires_active_schema_bound_approval_when_present() {
+        let mut target = target("198.51.100.41:57400");
+        target.acquisition = crate::config::AcquisitionMode::Explicit;
+        target.selected_paths = vec![selected(
+            "/interfaces/interface[name=*]",
+            "openconfig-interfaces",
+        )];
+        target.schema_binding = Some(crate::config::SchemaBindingConfig {
+            mode: "revoked".into(),
+            schema_id: "schema".into(),
+            snapshot_id: 1,
+            evidence_fingerprint: "evidence".into(),
+            plan_id: "plan".into(),
+            binding_fingerprint: "binding".into(),
+            approval_revision: 1,
+            approved_by: "test".into(),
+            approved_at_ns: 1,
+            ..Default::default()
+        });
+        let err = fixed_manual_snapshot_authorization(&target, None).expect_err("revoked binding");
+        assert!(err.contains("schema-bound"), "{err}");
+
+        target.schema_binding.as_mut().expect("binding").mode = "schema_bound".into();
+        fixed_manual_snapshot_authorization(&target, None)
+            .expect("active schema-bound approval shape");
     }
 
     #[tokio::test]
@@ -1189,7 +1547,8 @@ mod production_path_tests {
             device_id: device.into(),
             device_address: "127.0.0.1:1".into(),
             collector_id: "core-test".into(),
-            execution_generation: 1,
+            inventory_revision_ns: 1,
+            execution_generation: Some(1),
             profile: XRD_INTERFACE_PROFILE.into(),
             acquisition_contract: XRD_OC_ACQUISITION_CONTRACT.into(),
             subscription_path: XRD_SUBSCRIPTION_PATH.into(),
@@ -1212,11 +1571,14 @@ mod production_path_tests {
             response_count: 1,
             update_count: 1,
             capture_bytes: 10,
+            protobuf_message_bytes: 0,
+            capture_envelope_bytes: 0,
             capture_sha256: format!("digest-{id}-{outcome}"),
             exact_artifact: true,
             qualification_disposition: "experimental_exact_inventory_artifact_shadow".into(),
             model_revisions: BTreeMap::new(),
             normalization: None,
+            completeness: XrdCaptureCompleteness::default(),
             typed_facts: Vec::new(),
             shadow_only: true,
         }

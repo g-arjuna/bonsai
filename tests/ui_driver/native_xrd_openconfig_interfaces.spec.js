@@ -46,6 +46,15 @@ function capture(outcome = 'completed_within_scope', facts = [xrdFact('MgmtEth0/
     exact_artifact: true, qualification_disposition: 'experimental_exact_inventory_artifact_shadow',
     model_revisions: { 'openconfig-interfaces': '3.0.0' },
     normalization: facts.length === 0 ? { payload_state: 'empty' } : null,
+    completeness: outcome === 'completed_within_scope' ? {
+      transport_completion: 'complete', scoped_synchronization: 'established', normalization_outcome: 'complete',
+      population_completeness: facts.length === 0 ? 'positively_empty' : 'complete', field_coverage: 'complete',
+      durable_publication: 'published', latest_usable_evidence: 'usable_within_shadow_scope',
+    } : {
+      transport_completion: outcome === 'partial' ? 'partial' : 'failed', scoped_synchronization: outcome === 'partial' ? 'established' : 'missing',
+      normalization_outcome: outcome === 'partial' ? 'partial' : 'not_attempted', population_completeness: outcome === 'partial' ? 'partial' : 'unknown',
+      field_coverage: outcome === 'partial' ? 'partial' : 'unknown', durable_publication: 'published', latest_usable_evidence: 'not_usable',
+    },
     typed_facts: facts, shadow_only: true,
   };
 }
@@ -68,6 +77,7 @@ function body(state = {}) {
   return {
     state: state.noEvidence ? 'evidence_unavailable' : 'available',
     support: support(state.exact !== false, state.artifact || ARTIFACT),
+    current_eligibility: { state: state.exact === false ? 'unsupported_exact_artifact' : (state.eligibility || 'eligible'), reason: 'browser control' },
     freshness: state.stale ? 'stale' : 'fresh', age_seconds: state.stale ? 7200 : 30, stale_after_seconds: 3600,
     evidence: state.noEvidence ? null : { observation_id: 'obs', device_id: 'netbox:device:xrd1', network_namespace: 'default', updated_at_ns: 2, latest_capture: cap },
     latest_attempt: state.latestOutcome ? { attempt_id: 'attempt', device_id: 'netbox:device:xrd1', network_namespace: 'default', updated_at_ns: 2, capture: capture(state.latestOutcome, []) } : null,
@@ -93,9 +103,16 @@ async function install(page, state = {}) {
   await page.route('**/api/auth/me', (route) => route.fulfill({ json: { username: 'browser-op', role: state.role } }));
   await page.route('**/api/setup/status', (route) => route.fulfill({ json: { is_first_run: false } }));
   await page.route(`**/api/devices/${ENC_ADDR}`, (route) => route.fulfill({ json: device(state.artifact || ARTIFACT) }));
-  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/xrd-openconfig/collect`, (route) => {
+  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/xrd-openconfig/collect`, async (route) => {
     state.collects = (state.collects || 0) + 1;
-    return route.fulfill({ json: { state: 'completed_within_scope', capture: capture(), support: support(), promotion: 'shadow_only', authoritative_projection: 'none' } });
+    if (state.collectDelayMs) await new Promise((resolve) => setTimeout(resolve, state.collectDelayMs));
+    if (state.malformedCollect) {
+      return route.fulfill({ json: { state: 'completed_within_scope', capture: { outcome: 'completed_within_scope', typed_facts: [] } } });
+    }
+    const failed = state.firstCollectFails && state.collects === 1;
+    const outcome = failed ? 'transport_failed' : (state.collectOutcome || 'completed_within_scope');
+    const payload = { state: outcome === 'completed_within_scope' ? 'completed_within_scope' : 'capture_not_completed', capture: capture(outcome, failed ? [] : undefined), support: support(), promotion: 'shadow_only', authoritative_projection: 'none' };
+    return route.fulfill({ status: failed ? 409 : 200, json: payload });
   });
   await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/xrd-openconfig`, (route) => {
     if (state.denied) return route.fulfill({ status: 403, json: { error: 'routing_scope_violation' } });
@@ -143,7 +160,7 @@ test('viewer can inspect but cannot collect', async ({ page }) => {
 test('unsupported artifact is explicit and collection action is withheld', async ({ page }) => {
   await install(page, { role: 'operator', exact: false, artifact: 'ios-xr/xrd-control-plane:24.4.1' });
   const panel = await openPanel(page);
-  await expect(panel).toContainText('unsupported profile');
+  await expect(panel).toContainText('unsupported exact artifact');
   await expect(panel).toContainText('does not carry the exact approved immutable artifact');
   await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toHaveCount(0);
 });
@@ -208,4 +225,87 @@ test('switching devices fences stale XRd facts out of the next device view', asy
   await expect(panel).toContainText('No retained XRd interface evidence yet');
   await expect(panel).not.toContainText('MgmtEth0/RP0/CPU0/0');
   await expect(panel).not.toContainText('172.100.106.21/24');
+});
+
+
+test('two consecutive successful collections clear busy state and issue exactly two requests', async ({ page }) => {
+  const state = { role: 'operator' };
+  await install(page, state);
+  const panel = await openPanel(page);
+  const button = panel.getByRole('button', { name: 'Collect XRd snapshot' });
+  await button.click();
+  await expect(panel).toContainText('Capture completed within scope');
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(panel).toContainText('Capture completed within scope');
+  expect(state.collects).toBe(2);
+});
+
+test('failed collection clears busy state and successful retry remains possible', async ({ page }) => {
+  const state = { role: 'operator', firstCollectFails: true };
+  await install(page, state);
+  const panel = await openPanel(page);
+  const button = panel.getByRole('button', { name: 'Collect XRd snapshot' });
+  await button.click();
+  await expect(panel).toContainText('XRd interface collection did not complete');
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(panel).toContainText('Capture completed within scope');
+  expect(state.collects).toBe(2);
+});
+
+test('malformed successful collection response is a contract error, not positive empty evidence', async ({ page }) => {
+  const state = { role: 'operator', malformedCollect: true };
+  await install(page, state);
+  const panel = await openPanel(page);
+  await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+  await expect(panel).toContainText('malformed or mismatched success response');
+  await expect(panel).not.toContainText('Capture completed within scope: 0 typed interface facts');
+  await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toBeEnabled();
+});
+
+test('delayed collection response cannot populate or disable the next device subject', async ({ page }) => {
+  const other = '198.51.100.25';
+  const encOther = encodeURIComponent(other);
+  const state = { role: 'operator', collectDelayMs: 150 };
+  await install(page, state);
+  await page.route(`**/api/devices/${encOther}`, (route) => route.fulfill({
+    json: device(ARTIFACT, other, 'xrd2', 'netbox:device:xrd2'),
+  }));
+  await page.route(`**/api/devices/${encOther}/native-interfaces/xrd-openconfig`, (route) => route.fulfill({
+    json: body({ noEvidence: true }),
+  }));
+  const firstPanel = await openPanel(page);
+  await firstPanel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+  await page.goto(`/#/devices/${encOther}`);
+  const panel = page.getByRole('region', { name: 'XRd OpenConfig interface evidence' });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('No retained XRd interface evidence yet');
+  await expect(panel).not.toContainText('Capture completed within scope');
+  await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toBeEnabled();
+});
+
+test('degraded latest attempt retains prior usable evidence without claiming current completeness', async ({ page }) => {
+  await install(page, { role: 'operator', latestOutcome: 'partial' });
+  const panel = await openPanel(page);
+  await expect(panel.getByRole('row', { name: /MgmtEth0\/RP0\/CPU0\/0/ })).toBeVisible();
+  await expect(panel).toContainText('Latest acquisition is partial');
+  await expect(panel).toContainText('retained evidence is historical shadow evidence');
+  await expect(panel).toContainText('population complete');
+});
+
+test('display limit is disclosed as presentation-only when retained facts exceed 64', async ({ page }) => {
+  const facts = Array.from({ length: 65 }, (_, i) => xrdFact(`GigabitEthernet0/0/0/${i}`, 1500 + i));
+  await install(page, { role: 'operator', facts });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('Presentation limited to 64 of 65 retained typed facts');
+  await expect(panel).toContainText('display limit, not the interface population size');
+});
+
+test('current eligibility suppression is server-driven and distinct from retained evidence', async ({ page }) => {
+  await install(page, { role: 'operator', eligibility: 'disabled_acquisition' });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('disabled acquisition');
+  await expect(panel).toContainText('MgmtEth0/RP0/CPU0/0');
+  await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toHaveCount(0);
 });
