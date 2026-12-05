@@ -140,10 +140,33 @@ fn typed_response(value: &Value) -> SubscribeResponse {
     }
 }
 
+fn eos_cli_payload(command: &str) -> Option<String> {
+    match command {
+        bonsai::enrichment::eos_l2::EOS_VERSION_COMMAND => {
+            Some(r#"{"version":"4.37.0F","modelName":"cEOSLab"}"#.into())
+        }
+        bonsai::enrichment::eos_l2::EOS_LLDP_COMMAND => Some(
+            include_str!("fixtures/bn024/lldp/eos-leaf02-show-lldp-neighbors-detail.json").into(),
+        ),
+        bonsai::enrichment::eos_l2::EOS_ARPND_COMMAND => {
+            Some(include_str!("fixtures/bn024/neighbor/eos-leaf02-show-arp-vrf-all.json").into())
+        }
+        bonsai::enrichment::eos_l2::EOS_MAC_COMMAND => Some(
+            include_str!("fixtures/bn024/neighbor/eos-leaf02-show-mac-address-table-unicast.json")
+                .into(),
+        ),
+        bonsai::enrichment::eos_l2::EOS_VLAN_COMMAND => {
+            Some(include_str!("fixtures/bn024/vlan/eos-leaf02-show-vlan-brief.json").into())
+        }
+        _ => None,
+    }
+}
+
 struct ScriptedGnmi {
     caps: CapabilityResponse,
     responses: Vec<SubscribeResponse>,
     requests: Arc<StdMutex<Vec<SubscribeRequest>>>,
+    get_requests: Arc<StdMutex<Vec<GetRequest>>>,
 }
 
 #[tonic::async_trait]
@@ -178,8 +201,35 @@ impl GNmi for ScriptedGnmi {
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 
-    async fn get(&self, _request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
-        Err(Status::unimplemented("get"))
+    async fn get(&self, request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
+        let inner = request.into_inner();
+        self.get_requests
+            .lock()
+            .expect("controlled GET requests")
+            .push(inner.clone());
+        let Some(path) = inner.path.first() else {
+            return Err(Status::invalid_argument("missing path"));
+        };
+        if path.origin != "cli" || path.elem.len() != 1 {
+            return Err(Status::invalid_argument("not a fixed EOS cli-origin path"));
+        }
+        let command = path.elem[0].name.clone();
+        let Some(payload) = eos_cli_payload(&command) else {
+            return Err(Status::permission_denied("outside fixed EOS contract"));
+        };
+        Ok(Response::new(GetResponse {
+            notification: vec![Notification {
+                update: vec![Update {
+                    path: Some(path.clone()),
+                    val: Some(bonsai::proto::gnmi::TypedValue {
+                        value: Some(typed_value::Value::JsonIetfVal(payload.into_bytes())),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }))
     }
 
     async fn set(&self, _request: Request<SetRequest>) -> Result<Response<SetResponse>, Status> {
@@ -206,7 +256,21 @@ fn exact_caps() -> CapabilityResponse {
     }
 }
 
-async fn start_controlled_gnmi() -> (String, Arc<StdMutex<Vec<SubscribeRequest>>>) {
+async fn start_controlled_gnmi() -> (
+    String,
+    Arc<StdMutex<Vec<SubscribeRequest>>>,
+    Arc<StdMutex<Vec<GetRequest>>>,
+) {
+    start_controlled_gnmi_on("127.0.0.1").await
+}
+
+async fn start_controlled_gnmi_on(
+    host: &str,
+) -> (
+    String,
+    Arc<StdMutex<Vec<SubscribeRequest>>>,
+    Arc<StdMutex<Vec<GetRequest>>>,
+) {
     let envelope: Value = serde_json::from_str(GENUINE).unwrap();
     let scripted = envelope["responses"]
         .as_array()
@@ -215,13 +279,17 @@ async fn start_controlled_gnmi() -> (String, Arc<StdMutex<Vec<SubscribeRequest>>
         .map(typed_response)
         .collect::<Vec<_>>();
     let requests = Arc::new(StdMutex::new(Vec::new()));
+    let get_requests = Arc::new(StdMutex::new(Vec::new()));
     let service = ScriptedGnmi {
         caps: exact_caps(),
         responses: scripted,
         requests: Arc::clone(&requests),
+        get_requests: Arc::clone(&get_requests),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let listener = tokio::net::TcpListener::bind(format!("{host}:0"))
+        .await
+        .unwrap();
+    let address = format!("{host}:{}", listener.local_addr().unwrap().port());
     tokio::spawn(async move {
         Server::builder()
             .add_service(GNmiServer::new(service))
@@ -229,7 +297,7 @@ async fn start_controlled_gnmi() -> (String, Arc<StdMutex<Vec<SubscribeRequest>>
             .await
             .unwrap();
     });
-    (address, requests)
+    (address, requests, get_requests)
 }
 
 async fn spawn_http(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -285,7 +353,7 @@ async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_control
         })
         .expect("seed operator");
 
-    let (gnmi_address, requests) = start_controlled_gnmi().await;
+    let (gnmi_address, requests, _get_requests) = start_controlled_gnmi().await;
     let target = TargetConfig {
         address: gnmi_address.clone(),
         enabled: true,
@@ -303,7 +371,7 @@ async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_control
         .registry
         .add_device_with_audit(target, "bn024-xrd-browser", "test_add")
         .expect("register controlled xrd target");
-    let (base, http) = spawn_http(router_from_state(state)).await;
+    let (base, http) = spawn_http(router_from_state(state.clone())).await;
     let device_address = gnmi_address.clone();
 
     let evidence = std::env::var_os("XRD_EVIDENCE_DIR")
@@ -434,6 +502,140 @@ async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_control
             .is_some_and(|facts| facts.len() == 2),
         "expected two retained interface facts: {retained}"
     );
+
+    // EOS/cEOS positive production-path browser journey. The second controlled
+    // server accepts only the fixed CLI-origin GET contract for EOS while
+    // replaying genuine offline fixture bytes; this is controlled production
+    // wiring, not live EOS qualification.
+    let (eos_gnmi_address, _eos_subscribe_requests, eos_get_requests) =
+        start_controlled_gnmi_on("127.0.0.2").await;
+    let eos_target = TargetConfig {
+        address: eos_gnmi_address.clone(),
+        enabled: true,
+        vendor: Some("arista.eos".into()),
+        hostname: Some("eos-leaf02".into()),
+        external_id: Some("netbox:device:eos-leaf02".into()),
+        inventory_platform: Some("arista.eos".into()),
+        security: Some(GnmiSecurityMode::Plaintext),
+        ..Default::default()
+    };
+    state
+        .registry
+        .add_device_with_audit(eos_target, "bn024-eos-browser", "test_add")
+        .expect("register controlled EOS target");
+    let eos_output = Command::new("npx")
+        .args([
+            "playwright",
+            "test",
+            "eos-l2-controlled.spec.js",
+            "--config",
+            "playwright.config.js",
+            "--reporter=line",
+            "--workers=1",
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_driver"))
+        .env("BONSAI_URL", &base)
+        .env("EOS_OPERATOR_USERNAME", "xrdoperator")
+        .env("EOS_OPERATOR_PASSWORD", "xrd-operator-pass")
+        .env("EOS_DEVICE_ADDRESS", &eos_gnmi_address)
+        .env("EOS_EVIDENCE_DIR", &evidence)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn EOS controlled playwright");
+    let eos_stdout = String::from_utf8_lossy(&eos_output.stdout);
+    let eos_stderr = String::from_utf8_lossy(&eos_output.stderr);
+    std::fs::write(
+        evidence.join("eos-playwright.stdout.log"),
+        eos_stdout.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        evidence.join("eos-playwright.stderr.log"),
+        eos_stderr.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        eos_output.status.success(),
+        "EOS controlled browser acceptance failed
+stdout:
+{eos_stdout}
+stderr:
+{eos_stderr}"
+    );
+
+    let eos_intercepted = Command::new("npx")
+        .args([
+            "playwright",
+            "test",
+            "native_eos_l2.spec.js",
+            "--config",
+            "playwright.config.js",
+            "--reporter=line",
+            "--workers=1",
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_driver"))
+        .env("BONSAI_URL", &base)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn EOS intercepted playwright controls");
+    let eos_intercepted_stdout = String::from_utf8_lossy(&eos_intercepted.stdout);
+    let eos_intercepted_stderr = String::from_utf8_lossy(&eos_intercepted.stderr);
+    std::fs::write(
+        evidence.join("eos-playwright-intercepted.stdout.log"),
+        eos_intercepted_stdout.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        evidence.join("eos-playwright-intercepted.stderr.log"),
+        eos_intercepted_stderr.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        eos_intercepted.status.success(),
+        "EOS intercepted browser controls failed
+stdout:
+{eos_intercepted_stdout}
+stderr:
+{eos_intercepted_stderr}"
+    );
+
+    let eos_retained = reqwest::Client::new()
+        .get(format!(
+            "{base}/api/devices/{eos_gnmi_address}/native-interfaces/eos-l2"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("EOS retained evidence request");
+    assert_eq!(eos_retained.status(), reqwest::StatusCode::OK);
+    let eos_retained: Value = eos_retained.json().await.unwrap();
+    assert_eq!(eos_retained["state"], "available");
+    assert_eq!(eos_retained["promotion"], "shadow_only");
+    assert!(
+        eos_retained["evidence"]["facts"]
+            .as_array()
+            .is_some_and(|facts| facts
+                .iter()
+                .any(|fact| fact["fact_kind"] == "lldp.neighbor")),
+        "expected retained EOS LLDP shadow facts: {eos_retained}"
+    );
+    let recorded_gets = eos_get_requests.lock().unwrap();
+    assert_eq!(recorded_gets.len(), 5, "exact fixed EOS GET sequence");
+    let expected_commands = [
+        bonsai::enrichment::eos_l2::EOS_VERSION_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_LLDP_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_ARPND_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_MAC_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_VLAN_COMMAND,
+    ];
+    for (index, request) in recorded_gets.iter().enumerate() {
+        assert_eq!(request.path.len(), 1);
+        assert_eq!(request.path[0].origin, "cli");
+        assert_eq!(request.path[0].elem.len(), 1);
+        assert_eq!(request.path[0].elem[0].name, expected_commands[index]);
+    }
 
     http.abort();
 }

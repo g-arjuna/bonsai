@@ -1,0 +1,167 @@
+// @ts-check
+// BN-024 deterministic intercepted UI-state controls for the EOS/cEOS L2 panel.
+// Production acquisition proof belongs to the Rust controlled-gNMI browser harness.
+import { test, expect } from '@playwright/test';
+
+const DEVICE_ADDR = '198.51.100.44';
+const ENC_ADDR = encodeURIComponent(DEVICE_ADDR);
+const OTHER_ADDR = '198.51.100.45';
+const ENC_OTHER = encodeURIComponent(OTHER_ADDR);
+
+function fact(kind, entity, fields = {}) {
+  return {
+    fact_id: `${kind}-${entity}-0123456789`, fact_kind: kind,
+    subject: { entity, network_namespace: 'default' },
+    payload: { produced_by: 'browser-control', parser_revision: 'browser', mapping_revision: 'browser', fields, state: 'known' },
+    quality: { completeness: 'partial' }, lifecycle: 'active'
+  };
+}
+
+function families(failed = false) {
+  return [
+    { feature: 'lldp.eos_json', fact_kind: 'lldp.neighbor', command_key: 'lldp', capture_id: 'browser-eos-cap', observed_at: '2026-01-01T00:00:01Z', observed_at_ns: 2, acquisition_outcome: failed ? 'failed' : 'complete', normalization_outcome: failed ? 'capture_failed' : 'complete_usable', facts_emitted: 1, facts_retained: failed ? 0 : 1, positive_empty_population: false },
+    { feature: 'arpnd.eos_json', fact_kind: 'arpnd.neighbor', command_key: 'arpnd', capture_id: 'browser-eos-cap', observed_at: '2026-01-01T00:00:01Z', observed_at_ns: 2, acquisition_outcome: 'complete', normalization_outcome: 'complete_usable', facts_emitted: 1, facts_retained: 1, positive_empty_population: false },
+    { feature: 'mac.eos_table', fact_kind: 'mac.forwarding', command_key: 'mac', capture_id: 'browser-eos-cap', observed_at: '2026-01-01T00:00:01Z', observed_at_ns: 2, acquisition_outcome: 'complete', normalization_outcome: 'complete_usable', facts_emitted: 1, facts_retained: 1, positive_empty_population: false },
+    { feature: 'vlan.eos_json', fact_kind: 'vlan.bridge_domain', command_key: 'vlan', capture_id: 'browser-eos-cap', observed_at: '2026-01-01T00:00:01Z', observed_at_ns: 2, acquisition_outcome: 'complete', normalization_outcome: 'complete_usable', facts_emitted: 1, facts_retained: 1, positive_empty_population: false },
+  ];
+}
+
+function commands() {
+  return [
+    ['version', 'show version'],
+    ['lldp', 'show lldp neighbors detail'],
+    ['arpnd', 'show arp vrf all'],
+    ['mac', 'show mac-address-table unicast'],
+    ['vlan', 'show vlan brief'],
+  ].map(([key, command]) => ({
+    command_key: key, command, gnmi_path: `cli:/${command}`, outcome: 'complete',
+    started_at: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:01Z', started_at_ns: 1, completed_at_ns: 2,
+    output_bytes: 10, output_sha256: 'a'.repeat(64), raw_output_retained: true,
+  }));
+}
+
+function evidence(facts = [fact('lldp.neighbor', 'Ethernet1', { system_name: { value: 'spine01' }, port_id: { value: 'Ethernet1' } })], failed = false) {
+  return {
+    device_id: 'netbox:device:eos1', device_address: `${DEVICE_ADDR}:6030`, collector_id: 'bonsai-local',
+    profile: 'eos-cli-gnmi-l2-shadow-v1', acquisition_contract: 'eos_gnmi_cli_l2_read_only_v1',
+    transport: 'gnmi_cli_origin_get', platform: 'arista.eos', release_raw: '4.37.0F', network_namespace: 'default',
+    capture_id: 'browser-eos-cap', started_at: '2026-01-01T00:00:00Z', started_at_ns: 1, completed_at: '2026-01-01T00:00:01Z', completed_at_ns: 2,
+    atomic_snapshot: false, inventory_revision_ns: 1, execution_generation: null, shadow_only: true,
+    qualification: 'experimental_shadow_controlled_structured', commands: commands(), families: families(failed), facts,
+    facts_emitted: facts.length, facts_retained: facts.length, fact_retention_truncated: false,
+    interpretation_outcome: failed ? 'partial_usable' : 'complete_usable', normalization_report: { feature_families: families(failed) },
+  };
+}
+
+function body(state = {}) {
+  return {
+    state: state.noEvidence ? 'evidence_unavailable' : 'available',
+    freshness: state.stale ? 'stale' : 'fresh', age_seconds: state.stale ? 7200 : 20, stale_after_seconds: 3600,
+    support: { profile: 'eos-cli-gnmi-l2-shadow-v1', shadow_only: true, authoritative_projection: 'none' },
+    current_eligibility: { state: state.eligibility || 'eligible', reason: 'browser control' },
+    evidence: state.noEvidence ? null : evidence(state.facts, state.failed),
+    acquisition: null,
+    latest_attempt: state.latestFailed ? { outcome: 'failed', failure_class: 'capture_transport_or_interpretation_failed', interpretation_outcome: null, families: families(true) } : null,
+    retained_evidence: { mixed_family_capture_generations: !!state.mixedGeneration, oldest_family_observed_at_ns: 1, newest_family_observed_at_ns: 2 },
+    promotion: 'shadow_only', authoritative_projection: 'none',
+  };
+}
+
+function device(address = DEVICE_ADDR, hostname = 'eos1', externalId = 'netbox:device:eos1') {
+  return {
+    address, hostname, vendor: 'arista.eos', role: 'leaf', site: 'lab', enabled: true,
+    inventory_platform: 'arista.eos', software_build: null, collector_id: null, health: 'unknown',
+    acquisition: 'automatic', acquisition_plan_state: null, acquisition_plan_id: null, schema_binding: null,
+    updated_at_ns: 1, external_id: externalId, selected_paths: [], subscription_statuses: [],
+    interfaces: [], bgp_neighbors: [], lldp_neighbors: [], recent_changes: [], detections: [], resolution_audit: [], created_at_ns: 1, created_by: 'test',
+  };
+}
+
+async function install(page, state = {}) {
+  state.role = state.role || 'operator';
+  await page.route(`**/api/devices/${ENC_ADDR}/**`, (route) => route.fulfill({ json: {} }));
+  await page.route('**/api/devices**', (route) => route.fulfill({ json: { devices: [device()] } }));
+  await page.route('**/api/events**', (route) => route.abort());
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: { username: 'browser-op', role: state.role } }));
+  await page.route('**/api/setup/status', (route) => route.fulfill({ json: { is_first_run: false } }));
+  await page.route(`**/api/devices/${ENC_ADDR}`, (route) => route.fulfill({ json: device() }));
+  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/eos-l2/collect`, async (route) => {
+    state.collects = (state.collects || 0) + 1;
+    if (state.collectFails) return route.fulfill({ status: 422, json: { reason_code: 'no_usable_records', description: 'EOS capture completed but did not yield usable typed evidence' } });
+    return route.fulfill({ json: { state: 'completed', outcome: 'success', observation_id: 'obs', capture_id: 'cap', device_id: 'netbox:device:eos1', facts_emitted: 1, facts_retained: 1, families: families(), current_eligibility: { state: 'eligible' }, authoritative_projection: 'none' } });
+  });
+  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/eos-l2`, (route) => {
+    state.evidenceGets = (state.evidenceGets || 0) + 1;
+    if (state.denied || (state.denySecondGet && state.evidenceGets > 1)) return route.fulfill({ status: 403, json: { error: 'routing_scope_violation' } });
+    if (state.malformedGet) return route.fulfill({ json: { state: 'available' } });
+    const payload = body(state);
+    if (state.mixedGeneration && payload.evidence) payload.evidence.families[1].capture_id = 'prior-eos-cap';
+    return route.fulfill({ json: payload });
+  });
+}
+
+async function openPanel(page) {
+  await page.goto(`/#/devices/${ENC_ADDR}`);
+  const panel = page.getByRole('region', { name: 'EOS L2 shadow evidence' });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+test('operator sees multifamily shadow evidence and bounded qualification language', async ({ page }) => {
+  const state = { role: 'operator' };
+  await install(page, state);
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('fixed read-only gNMI CLI-origin GET');
+  await expect(panel).toContainText('lldp.eos_json');
+  await expect(panel).toContainText('spine01');
+  await expect(panel).toContainText('not verified physical topology, measured reachability or independent installed forwarding proof');
+  await panel.getByRole('button', { name: 'Collect EOS L2 snapshot' }).click();
+  await expect(panel).toContainText('Capture success: 1/1 typed facts retained');
+  expect(state.collects).toBe(1);
+});
+
+
+test('mixed retained family capture generations are explicit and not atomic snapshot evidence', async ({ page }) => {
+  await install(page, { role: 'operator', mixedGeneration: true });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('different capture generations');
+  await expect(panel).toContainText('not an atomic snapshot');
+});
+
+test('malformed successful retrieval response is a contract error, not empty evidence', async ({ page }) => {
+  await install(page, { role: 'operator', malformedGet: true });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('malformed or mismatched success response');
+  await expect(panel).not.toContainText('No retained EOS L2 evidence yet');
+});
+
+test('denied evidence access is explicit and never becomes positive empty evidence', async ({ page }) => {
+  await install(page, { role: 'viewer', denied: true });
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('denied for this scope or role');
+  await expect(panel).not.toContainText('positive empty');
+});
+
+test('switching devices fences stale EOS facts out of the next device view', async ({ page }) => {
+  const state = { role: 'operator' };
+  await install(page, state);
+  await page.route(`**/api/devices/${ENC_OTHER}`, (route) => route.fulfill({ json: device(OTHER_ADDR, 'eos2', 'netbox:device:eos2') }));
+  await page.route(`**/api/devices/${ENC_OTHER}/native-interfaces/eos-l2`, (route) => route.fulfill({ json: { ...body({ noEvidence: true }), evidence: null } }));
+  const firstPanel = await openPanel(page);
+  await expect(firstPanel).toContainText('spine01');
+  await page.goto(`/#/devices/${ENC_OTHER}`);
+  const panel = page.getByRole('region', { name: 'EOS L2 shadow evidence' });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('No retained EOS L2 evidence yet');
+  await expect(panel).not.toContainText('spine01');
+});
+
+test('denied post-collection refresh suppresses the success claim and clears prior evidence', async ({ page }) => {
+  const state = { role: 'operator', denySecondGet: true };
+  await install(page, state);
+  const panel = await openPanel(page);
+  await expect(panel).toContainText('spine01');
+  await panel.getByRole('button', { name: 'Collect EOS L2 snapshot' }).click();
+  await expect(panel).toContainText('denied for this scope or role');
+  await expect(panel).not.toContainText('Capture success');
+});
