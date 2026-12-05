@@ -1,0 +1,123 @@
+# BN-024 model-driven interface acquisition implementation contract v1
+
+Status: implementation contract for `feat/bn024-model-driven-interface-acquisition`.
+Exact initial profile: Cisco XRd `ios-xr/xrd-control-plane:24.4.2` using OpenConfig interfaces.
+Evidence level: production wiring plus controlled-gNMI/fixture validation only; live exact-release qualification is not inferred.
+
+## 1. Acquisition request identity
+
+A capture request is the tuple of canonical inventory device identity, acquisition feature/profile
+`xrd-openconfig-interfaces-subscribe-once`, approved schema path set, credentials reference,
+transport-security mode, collector authority identity, execution/assignment generation and server-issued
+capture id. Management addresses are routing material only and never canonical identity. Capture identity
+is unique per accepted acquisition attempt; replay of the same raw capture is deterministic but does not
+forge a new observation time.
+
+## 2. Inventory and credential authority
+
+Only devices present in trusted inventory with a gNMI target and an authorized credential reference are
+eligible. The API entry point resolves the route address through the existing canonical device identity
+mechanism. Credentials are resolved transiently for the connection and are never serialized in evidence,
+API responses or logs. Unsupported tenant/VRF ownership combinations fail closed. A collector or inventory
+authority revision/generation captured at admission fences stale completion; a changed assignment, revoked
+credential or stale generation yields `stale_authority`/`authorization_denied` rather than promoting stale
+results.
+
+## 3. Transport ownership
+
+The implementation uses the existing Bonsai gNMI connection, credential and TLS security contracts. It
+does not introduce another collector protocol, scheduler or independently owned connection-management
+system. Local capture is valid only when the request is admitted by the existing local authority path.
+Remote collector execution is intentionally not implemented for this capture type in this increment and is
+reported as unsupported/fail-closed; no silent local fallback occurs. Explicit isolated-lab plaintext is
+accepted only when explicitly authorized by the target security configuration; legacy inferred plaintext is
+not valid.
+
+## 4. Effective schema and profile selection
+
+The exact first profile is narrowly qualified by device-advertised capability evidence for:
+
+- gNMI JSON_IETF encoding;
+- `openconfig-interfaces` revision/version `3.0.0`;
+- `openconfig-if-ip` revision/version `3.5.0`;
+- `openconfig-if-ethernet` revision/version `2.12.1`;
+- Cisco XR OpenConfig interface deviations dated `2024-02-21` when present in model evidence;
+- the exact image/inventory artifact identity `ios-xr/xrd-control-plane:24.4.2` when inventory carries
+  trusted artifact/build identity.
+
+Capability advertisement is prerequisite evidence, not proof of complete YANG conformance. Runtime release
+identity is not trusted merely because an operator typed a version string. Where exact artifact/release
+evidence is absent, the capture can only use the explicitly supported experimental shadow disposition;
+qualified dispatch remains fail-closed. Missing prerequisite models, wrong revisions, absent encoding or
+schema-binding mismatch produce `missing_schema_prerequisites` or `unsupported_profile` before Subscribe.
+
+The supported subscribe path is exactly `/openconfig-interfaces:interfaces/interface[name=*]` in ONCE mode.
+No arbitrary gNMI path execution interface is exposed.
+
+## 5. Capture completeness
+
+Capture admission state is distinct from transport, synchronization, normalization and persistence states.
+Canonical outcomes are: `admission_rejected`, `unsupported_profile`, `missing_schema_prerequisites`,
+`authorization_denied`, `connecting`, `acquiring`, `initial_sync_received`, `completed_within_scope`,
+`partial`, `truncated`, `malformed`, `timed_out`, `cancelled`, `transport_failed`, `persistence_failed`.
+
+A Subscribe RPC that opens or closes cleanly is not completeness. Completeness requires all of: bounded
+typed protobuf response acceptance, content within requested scope, valid notification/update shape,
+terminal `sync_response`, absence of truncation/resource exhaustion, normalizer acceptance or explicit
+record-level failure accounting, and durable persistence. Non-atomic subtree notifications may merge into
+records only with ordering/timestamps/conflicts preserved. Deletes are unsupported in this slice. A partial
+capture is never promoted as complete because the stream ended.
+
+## 6. Observation time semantics
+
+The capture retains separate timestamps: device/source notification timestamps, local receipt timestamps,
+capture start, initial synchronization, capture completion, ingestion time and replay time. Merged snapshot
+facts do **not** derive `TypedFact.valid_from` or `valid_until` from capture timestamps. Those fields remain
+unknown unless the source establishes actual state validity. `observed_at` is the bounded observation
+timestamp selected by the existing typed-fact contract; capture interval and per-source ordering are
+preserved as evidence metadata rather than implied simultaneous validity.
+
+## 7. Normalizer dispatch
+
+The sole XRd interface parser remains `xrd_openconfig_interfaces`, reached through `NormalizerRegistry`.
+Production acquisition converts typed protobuf notifications into the same semantic capture representation
+used by the genuine offline fixture path so the two paths converge. No second XRd normalizer is introduced.
+Profile dispatch uses the registry resource budget and exact/experimental qualification result. Structured
+non-zero subinterfaces remain explicitly unsupported. Missing evidence, unsupported fields and conflicts are
+not collapsed into success.
+
+## 8. Durable persistence and retention
+
+Retained evidence is shadow-only and keyed by canonical device identity plus network namespace/scope. It
+stores capture id, exact profile, capability/model revision evidence, raw evidence digest, parser and
+mapping revision, normalized typed facts or explicit outcome, completeness/coverage, authority context and
+the distinct timestamps above. It is restart-safe, deterministic on replay, isolated by device/scope and
+bounded by existing retention/admission limits. It is never promoted into authoritative graph state in this
+batch. A partial persistence failure marks the capture `persistence_failed` rather than presenting volatile
+results as durable.
+
+## 9. Cancellation and resource bounds
+
+Acquisition is bounded by explicit deadlines and cancellation-safe task ownership. Controls include bounded
+concurrent captures, per-device duplicate suppression, connect/acquire deadlines, maximum responses,
+individual update bytes, aggregate capture bytes, interface count, normalizer input/output fact budgets,
+persistence bytes and API response bytes. Cancellation/timeout terminates the RPC receiver and does not
+spawn detached unbounded work. No arbitrary request queue is created.
+
+## 10. Authenticated exposure
+
+The operator API uses existing HTTP authentication, role enforcement and canonical device scope resolution.
+Read access exposes retained evidence and outcome; collection requires operator authority. Unsupported,
+denied, unavailable, partial, malformed, stale and shadow-only states remain explicit. DeviceDrawer reuses
+existing native-interface contextual patterns and displays support prerequisites, capture lifecycle,
+retention/freshness/completeness and typed fields distinctly. No green support status is manufactured.
+MCP is not expanded unless a concrete read-only workflow is added with the complete policy registration
+chain; this increment currently does not add one.
+
+## 11. Exact qualification boundary
+
+Implemented evidence demonstrates production wiring with controlled typed gNMI servers and genuine
+historical XRd fixture normalization. It does not establish physical IOS XR support, generic OpenConfig
+support, continuous streaming acquisition, full subinterface semantics, network-instance/LAG extraction,
+topology projection, forwarding correctness or live exact-release operational qualification. Live XRd
+verification is separately classified only if performed against the exact artifact with recorded evidence.

@@ -100,6 +100,7 @@ pub mod typed_facts;
 pub mod vlan_facts;
 pub mod vlan_normalizer;
 pub mod write_coordinator;
+pub mod xrd_interface_acquisition;
 pub mod xrd_openconfig_interfaces;
 pub mod yang;
 pub mod yang_applicability;

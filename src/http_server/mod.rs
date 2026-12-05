@@ -72,6 +72,7 @@ mod shun;
 mod signal_policy;
 mod temporal_reconciliation;
 mod test_endpoints;
+mod xrd_interfaces;
 
 use auth::{
     create_api_key_handler, create_user_handler, delete_api_key_handler, delete_user_handler,
@@ -1887,6 +1888,14 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/native-interfaces/frr/collect",
             post(frr_interfaces::collect),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/xrd-openconfig",
+            get(xrd_interfaces::latest),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/xrd-openconfig/collect",
+            post(xrd_interfaces::collect),
         )
         .route("/api/devices/{address}/igp-evidence/frr", get(igp::query))
         .route(

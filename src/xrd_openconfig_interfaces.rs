@@ -162,12 +162,58 @@ fn local_name(key: &str) -> &str {
 /// format. Foreign modules remain qualified and therefore cannot overwrite
 /// an OpenConfig leaf; the three expected augmentation/interface modules are
 /// canonicalized so equivalent notifications merge and conflict honestly.
-fn canonical_json_key<'a>(key: &'a str) -> &'a str {
-    match split_qualified(key) {
-        (Some("openconfig-interfaces"), local)
-        | (Some("openconfig-if-ethernet"), local)
-        | (Some("openconfig-if-ip"), local) => local,
-        _ => key,
+/// Narrow, path-aware module ownership contract for the exact XRd
+/// OpenConfig interface profile. It is deliberately not a YANG compiler:
+/// only the reviewed augmentation points used by the qualified profile are
+/// canonicalized. A recognized module at the wrong schema location is
+/// malformed evidence; unknown foreign modules remain qualified and are
+/// therefore unsupported detail rather than collisions with local leaves.
+fn canonical_json_key_at<'a>(key: &'a str, parent_path: &str) -> Result<&'a str, String> {
+    let (module, local) = split_qualified(key);
+    let Some(module) = module else {
+        return Ok(local);
+    };
+    let in_ethernet = parent_path == "ethernet" || parent_path.starts_with("ethernet.");
+    let in_ip = parent_path.contains(".ipv4")
+        || parent_path.contains(".ipv6")
+        || parent_path.starts_with("ipv4.")
+        || parent_path.starts_with("ipv6.");
+    let at_subinterface = parent_path == "subinterfaces.subinterface";
+    match module {
+        "openconfig-interfaces" => {
+            if in_ethernet || in_ip || matches!(local, "ethernet" | "ipv4" | "ipv6") {
+                Err(format!(
+                    "openconfig-interfaces module key '{local}' appears at invalid schema location '{parent_path}'"
+                ))
+            } else {
+                Ok(local)
+            }
+        }
+        "openconfig-if-ethernet" => {
+            if (parent_path.is_empty() && local == "ethernet")
+                || (in_ethernet && local != "ethernet")
+            {
+                Ok(local)
+            } else {
+                Err(format!(
+                    "openconfig-if-ethernet module key '{local}' appears at invalid schema location '{parent_path}'"
+                ))
+            }
+        }
+        "openconfig-if-ip" => {
+            if (at_subinterface && matches!(local, "ipv4" | "ipv6"))
+                || (in_ip && !matches!(local, "ipv4" | "ipv6"))
+            {
+                Ok(local)
+            } else {
+                Err(format!(
+                    "openconfig-if-ip module key '{local}' appears at invalid schema location '{parent_path}'"
+                ))
+            }
+        }
+        // Foreign module detail is unsupported, but qualification is not
+        // stripped: it cannot overwrite or merge with an OpenConfig leaf.
+        _ => Ok(key),
     }
 }
 
@@ -215,27 +261,45 @@ fn validate_namespace_shapes(value: &Value, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn canonicalized_value(source: &Value) -> Value {
+fn canonicalized_value_at(source: &Value, parent_path: &str) -> Result<Value, String> {
     match source {
         Value::Object(object) => {
             let mut out = serde_json::Map::new();
             for (key, value) in object {
-                let canonical = canonical_json_key(key).to_string();
+                let canonical = canonical_json_key_at(key, parent_path)?.to_string();
+                let child_path = if parent_path.is_empty() {
+                    canonical.clone()
+                } else {
+                    format!("{parent_path}.{canonical}")
+                };
                 // Shape validation runs before canonicalization and rejects
                 // same-local-name collisions. Insert explicitly so a future
                 // regression cannot silently become first/last-wins here.
                 if out
-                    .insert(canonical.clone(), canonicalized_value(value))
+                    .insert(
+                        canonical.clone(),
+                        canonicalized_value_at(value, &child_path)?,
+                    )
                     .is_some()
                 {
-                    debug_assert!(false, "namespace collision reached canonicalization");
+                    return Err(format!(
+                        "module ownership collision for '{canonical}' at '{parent_path}'"
+                    ));
                 }
             }
-            Value::Object(out)
+            Ok(Value::Object(out))
         }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalized_value).collect()),
-        _ => source.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| canonicalized_value_at(item, parent_path))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        _ => Ok(source.clone()),
     }
+}
+
+fn canonicalized_value(source: &Value) -> Result<Value, String> {
+    canonicalized_value_at(source, "")
 }
 
 // Semantic conflict bits. Detailed conflict samples are bounded separately;
@@ -722,12 +786,28 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
 
     for (response_index, response) in responses.iter().enumerate() {
         let context = format!("response {response_index}");
+        let object = response
+            .as_object()
+            .ok_or_else(|| format!("{context} is not a response object"))?;
         if sync_seen {
             return Err(format!(
                 "{context} appears after terminal gNMI sync_response"
             ));
         }
-        if response.get("sync_response").is_some() {
+        let has_sync = object.contains_key("sync_response");
+        let notification_keys = ["update", "delete", "atomic", "prefix"]
+            .iter()
+            .any(|key| object.contains_key(*key));
+        if has_sync {
+            if notification_keys
+                || object
+                    .keys()
+                    .any(|k| k != "sync_response" && k != "timestamp")
+            {
+                return Err(format!(
+                    "{context} has contradictory sync_response and notification/unknown content"
+                ));
+            }
             if response.get("sync_response").and_then(Value::as_bool) != Some(true) {
                 return Err(format!("{context} has malformed sync_response value"));
             }
@@ -736,10 +816,23 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
             sync_complete = true;
             continue;
         }
-        if response.get("atomic").and_then(Value::as_bool) == Some(true) {
-            return Err(format!(
-                "{context} uses atomic notification semantics not supported by this subscribe-once normalizer"
-            ));
+        for key in object.keys() {
+            if !matches!(
+                key.as_str(),
+                "timestamp" | "prefix" | "update" | "delete" | "atomic"
+            ) {
+                return Err(format!("{context} has unexpected response field '{key}'"));
+            }
+        }
+        if let Some(atomic) = response.get("atomic") {
+            let Some(atomic) = atomic.as_bool() else {
+                return Err(format!("{context} atomicity metadata is not boolean"));
+            };
+            if atomic {
+                return Err(format!(
+                    "{context} uses atomic notification semantics not supported by this subscribe-once normalizer"
+                ));
+            }
         }
         if let Some(delete) = response.get("delete") {
             let delete_count = delete
@@ -768,14 +861,17 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
         }
         for (update_index, update) in update_list.iter().enumerate() {
             let ucontext = format!("response {response_index} update {update_index}");
-            if update
-                .get("duplicates")
-                .and_then(Value::as_u64)
-                .is_some_and(|v| v != 0)
-            {
-                return Err(format!(
-                    "{ucontext} uses coalesced duplicates; lifecycle interpretation unsupported"
-                ));
+            if let Some(duplicates) = update.get("duplicates") {
+                let Some(count) = duplicates.as_u64() else {
+                    return Err(format!(
+                        "{ucontext} duplicate-count metadata is not an unsigned integer"
+                    ));
+                };
+                if count != 0 {
+                    return Err(format!(
+                        "{ucontext} uses coalesced duplicates; lifecycle interpretation unsupported"
+                    ));
+                }
             }
             let interface_name = resolve_interface_path(response.get("prefix"), update, &ucontext)?;
             let val = update
@@ -810,7 +906,8 @@ fn decode_capture(raw: &str) -> Result<DecodedCapture, String> {
             validate_namespace_shapes(&value, "")?;
             updates.push(DecodedUpdate {
                 interface_name,
-                value: canonicalized_value(&value),
+                value: canonicalized_value(&value)
+                    .map_err(|e| format!("{ucontext} module ownership violation: {e}"))?,
                 timestamp_ns,
             });
         }
@@ -1969,8 +2066,13 @@ pub fn normalize_xrd_openconfig_interfaces(
                 continue;
             }
         };
-        let (valid_from, valid_until, observed_interval_end) =
+        let (source_interval_start, source_interval_end, observed_interval_end) =
             interval_strings(record.min_timestamp_ns, record.max_timestamp_ns);
+        if let (Some(start), Some(end)) = (source_interval_start, source_interval_end) {
+            qnotes.push(format!(
+                "source notification observation interval {start}..{end}; merged fact validity window remains unknown"
+            ));
+        }
         let mut fact = TypedFact {
             schema_version: crate::typed_facts::SCHEMA_VERSION,
             fact_id: String::new(),
@@ -1996,8 +2098,10 @@ pub fn normalize_xrd_openconfig_interfaces(
             },
             observed_at: observed_interval_end.unwrap_or_else(|| obs.context.observed_at.into()),
             ingested_at: None,
-            valid_from,
-            valid_until,
+            // gNMI notification timestamps establish when source updates were
+            // emitted/observed, not the validity window of the merged state.
+            valid_from: None,
+            valid_until: None,
             payload: FactPayload {
                 produced_by: "native_xrd_openconfig".into(),
                 parser_revision: XRD_OC_PARSER_REVISION.into(),
@@ -2077,10 +2181,10 @@ pub fn normalize_xrd_openconfig_interfaces(
     let mut status_facts_emitted = 0usize;
     if facts.is_empty() {
         let (state, note) = if merged.is_empty() && invalid_entities == 0 {
-            if decoded.sync_complete {
+            if decoded.sync_complete && obs.capture.outcome == CaptureOutcome::Complete {
                 (
                     PayloadState::Empty,
-                    "gNMI subscribe-once completed with no interface update records".to_string(),
+                    "gNMI subscribe-once completed within the approved scope with no interface update records".to_string(),
                 )
             } else {
                 (
