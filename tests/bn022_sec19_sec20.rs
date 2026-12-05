@@ -392,24 +392,42 @@ async fn spawn_recording_destination() -> (String, SeenRequests) {
 /// Loopback stand-in for the authorized routing endpoint: records the
 /// credential-bearing request, then returns the configured redirect.
 async fn spawn_redirector(
-    location: String,
-    status: axum::http::StatusCode,
+    behavior: Arc<Mutex<(axum::http::StatusCode, String)>>,
 ) -> (String, SeenRequests) {
     let seen: SeenRequests = Arc::new(Mutex::new(Vec::new()));
     let seen2 = seen.clone();
     let app =
         axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
             let seen = seen2.clone();
-            let location = location.clone();
+            let behavior = behavior.clone();
             async move {
                 record_hit(&req, &seen);
-                (status, [(axum::http::header::LOCATION, location)])
+                let (status, location) = behavior.lock().unwrap().clone();
+                (
+                    status,
+                    [(axum::http::header::LOCATION, location)],
+                    axum::Json(serde_json::json!({"redirect": true})),
+                )
             }
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{addr}"), seen)
+}
+
+async fn synchronize_recording_server(url: &str, seen: &SeenRequests) {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("recording-server probe client");
+    client
+        .get(url)
+        .send()
+        .await
+        .expect("recording server did not respond to readiness probe");
+    seen.lock().unwrap().clear();
 }
 
 fn make_change_request(store: &GraphStore, id: &str) {
@@ -526,7 +544,7 @@ async fn invoke_redirect_consumer(
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn credential_bearing_routing_clients_never_follow_redirects() -> Result<()> {
     clear_auth_env();
     let dir = TempDir::new()?;
@@ -550,6 +568,23 @@ async fn credential_bearing_routing_clients_never_follow_redirects() -> Result<(
     let http = reqwest::Client::new();
     let admin_jwt = login(&http, &app_base, "sec20-admin").await;
 
+    let (dest_url, dest_seen) = spawn_recording_destination().await;
+    let redirect_behavior = Arc::new(Mutex::new((
+        axum::http::StatusCode::FOUND,
+        format!("{dest_url}/stolen"),
+    )));
+    let (redir_url, redir_seen) = spawn_redirector(Arc::clone(&redirect_behavior)).await;
+    synchronize_recording_server(&dest_url, &dest_seen).await;
+    synchronize_recording_server(&redir_url, &redir_seen).await;
+    store
+        .upsert_config_item(cfg(
+            "app-cfg-routing-url",
+            "app_config",
+            "routing_service_url",
+            &format!("\"{redir_url}\""),
+        ))
+        .await?;
+
     // Representative redirect statuses for GET (301/302/303/307/308)
     // and POST (307/308 preserve method+body; 302 is the classic case).
     for status in [301u16, 302, 303, 307, 308] {
@@ -560,20 +595,12 @@ async fn credential_bearing_routing_clients_never_follow_redirects() -> Result<(
             "change_capture",
             "routing_projection",
         ] {
-            let (dest_url, dest_seen) = spawn_recording_destination().await;
-            let (redir_url, redir_seen) = spawn_redirector(
-                format!("{dest_url}/stolen"),
+            *redirect_behavior.lock().unwrap() = (
                 axum::http::StatusCode::from_u16(status).unwrap(),
-            )
-            .await;
-            store
-                .upsert_config_item(cfg(
-                    "app-cfg-routing-url",
-                    "app_config",
-                    "routing_service_url",
-                    &format!("\"{redir_url}\""),
-                ))
-                .await?;
+                format!("{dest_url}/stolen"),
+            );
+            redir_seen.lock().unwrap().clear();
+            dest_seen.lock().unwrap().clear();
 
             let (safe, expected) =
                 invoke_redirect_consumer(consumer, &store, &app_base, &admin_jwt, &http).await?;
