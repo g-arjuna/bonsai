@@ -705,6 +705,72 @@
     return parts.length ? parts.join(' · ') : (fact?.payload?.state || 'structured typed fact');
   }
 
+  function exactNs(value) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+    if (typeof value === 'string' && /^[0-9]+$/.test(value)) return BigInt(value);
+    return null;
+  }
+
+  function validNs(value) {
+    return exactNs(value) !== null;
+  }
+
+  function nsDisplayValue(value) {
+    const exact = exactNs(value);
+    return exact === null ? null : Number(exact);
+  }
+
+  function validEosFamilyLifecycle(family, feature, factKind, commandKey, requireIdentity = true) {
+    return isPlainObject(family)
+      && family.feature === feature
+      && family.fact_kind === factKind
+      && family.command_key === commandKey
+      && (!requireIdentity || (typeof family.capture_id === 'string' && family.capture_id.length > 0))
+      && validNs(family.observed_at_ns)
+      && exactNs(family.observed_at_ns) > 0n
+      && typeof family.facts_emitted === 'number'
+      && typeof family.facts_retained === 'number'
+      && family.facts_retained <= family.facts_emitted
+      && typeof family.retention_basis === 'string'
+      && typeof family.output_digest_semantics === 'string';
+  }
+
+  function validEosLifecycleFamilies(families) {
+    const contract = [
+      ['lldp.eos_json', 'lldp.neighbor', 'lldp'],
+      ['arpnd.eos_json', 'arpnd.neighbor', 'arpnd'],
+      ['mac.eos_table', 'mac.forwarding', 'mac'],
+      ['vlan.eos_json', 'vlan.bridge_domain', 'vlan'],
+    ];
+    return Array.isArray(families)
+      && (families.length === 0 || families.length === 4)
+      && (families.length === 0 || contract.every(([feature, factKind, commandKey], index) => validEosFamilyLifecycle(families[index], feature, factKind, commandKey)));
+  }
+
+  function validEosLatestAttempt(attempt) {
+    return isPlainObject(attempt)
+      && typeof attempt.attempt_id === 'string' && attempt.attempt_id.length > 0
+      && attempt.device_id === canonicalEosDeviceId()
+      && attempt.network_namespace === 'default'
+      && ['success', 'partial_success', 'degraded', 'failed'].includes(attempt.outcome)
+      && validNs(attempt.started_at_ns)
+      && validNs(attempt.finished_at_ns)
+      && exactNs(attempt.finished_at_ns) >= exactNs(attempt.started_at_ns)
+      && validEosLifecycleFamilies(attempt.families);
+  }
+
+  function validEosAcquisitionState(state) {
+    return isPlainObject(state)
+      && state.device_id === canonicalEosDeviceId()
+      && state.network_namespace === 'default'
+      && validNs(state.updated_at_ns)
+      && validNs(state.last_attempt_started_at_ns)
+      && validNs(state.last_attempt_finished_at_ns)
+      && exactNs(state.last_attempt_finished_at_ns) >= exactNs(state.last_attempt_started_at_ns)
+      && ['none', 'success', 'partial_success', 'degraded', 'failed'].includes(state.last_attempt_outcome)
+      && validEosLifecycleFamilies(state.families);
+  }
+
   function validEosObservation(evidence) {
     if (!isPlainObject(evidence)
       || evidence.device_id !== canonicalEosDeviceId()
@@ -719,9 +785,9 @@
       || !Array.isArray(evidence.commands) || evidence.commands.length !== 5
       || !Array.isArray(evidence.families) || evidence.families.length !== 4
       || !Array.isArray(evidence.facts)
-      || typeof evidence.started_at_ns !== 'number'
-      || typeof evidence.completed_at_ns !== 'number'
-      || evidence.completed_at_ns < evidence.started_at_ns) return false;
+      || !validNs(evidence.started_at_ns)
+      || !validNs(evidence.completed_at_ns)
+      || exactNs(evidence.completed_at_ns) < exactNs(evidence.started_at_ns)) return false;
     const commandContract = [
       ['version', 'show version'],
       ['lldp', 'show lldp neighbors detail'],
@@ -735,9 +801,9 @@
         && capture.command_key === key
         && capture.command === command
         && capture.gnmi_path === `cli:/${command}`
-        && typeof capture.started_at_ns === 'number'
-        && typeof capture.completed_at_ns === 'number'
-        && capture.completed_at_ns >= capture.started_at_ns;
+        && validNs(capture.started_at_ns)
+        && validNs(capture.completed_at_ns)
+        && exactNs(capture.completed_at_ns) >= exactNs(capture.started_at_ns);
     })) return false;
     const familyContract = [
       ['lldp.eos_json', 'lldp.neighbor', 'lldp'],
@@ -745,18 +811,7 @@
       ['mac.eos_table', 'mac.forwarding', 'mac'],
       ['vlan.eos_json', 'vlan.bridge_domain', 'vlan'],
     ];
-    return familyContract.every(([feature, factKind, commandKey], index) => {
-      const family = evidence.families[index];
-      return isPlainObject(family)
-        && family.feature === feature
-        && family.fact_kind === factKind
-        && family.command_key === commandKey
-        && typeof family.capture_id === 'string' && family.capture_id.length > 0
-        && typeof family.observed_at_ns === 'number' && family.observed_at_ns > 0
-        && typeof family.facts_emitted === 'number'
-        && typeof family.facts_retained === 'number'
-        && family.facts_retained <= family.facts_emitted;
-    });
+    return familyContract.every(([feature, factKind, commandKey], index) => validEosFamilyLifecycle(evidence.families[index], feature, factKind, commandKey));
   }
 
   function validEosRetrievalResponse(d) {
@@ -767,6 +822,8 @@
       || typeof d.current_eligibility.state !== 'string'
       || d.promotion !== 'shadow_only'
       || d.authoritative_projection !== 'none') return false;
+    if (d.latest_attempt !== null && !validEosLatestAttempt(d.latest_attempt)) return false;
+    if (d.acquisition !== null && !validEosAcquisitionState(d.acquisition)) return false;
     if (d.state === 'evidence_unavailable') return d.evidence === null;
     if (d.state === 'no_usable_retained_evidence') return d.evidence === null;
     return validEosObservation(d.evidence);
@@ -826,7 +883,8 @@
 
   function eosFamilyObservedLabel(family) {
     const suffix = family?.freshness === 'stale' ? ' (stale)' : '';
-    if (typeof family?.observed_at_ns === 'number') return relativeTime(family.observed_at_ns) + suffix;
+    const observedNs = nsDisplayValue(family?.observed_at_ns);
+    if (observedNs !== null) return relativeTime(observedNs) + suffix;
     return (family?.observed_at || 'no retained observation') + suffix;
   }
 
@@ -1423,13 +1481,14 @@
                 <span class="muted">Current eligibility</span><span>{eligibility.state || 'unknown'} · {eligibility.reason || 'eligibility unavailable'}</span>
                 <span class="muted">Snapshot semantics</span><span>five independent bounded GET operations; not atomic across the device</span>
                 <span class="muted">Latest attempt</span><span>{eosIfaceEvidenceResponse?.latest_attempt ? `${eosIfaceEvidenceResponse.latest_attempt.outcome} · ${eosIfaceEvidenceResponse.latest_attempt.failure_class || eosIfaceEvidenceResponse.latest_attempt.interpretation_outcome || 'no failure class'}` : 'not attempted'}</span>
+                <span class="muted">Retained population</span><span>{evidence ? `${String(evidence.interpretation_outcome || 'unknown').replaceAll('_', ' ')} · latest batch ${String(evidence.normalization_report?.latest_batch_interpretation_outcome || evidence.interpretation_outcome || 'unknown').replaceAll('_', ' ')}` : 'no usable retained population'}</span>
               </div>
               {#if evidence}
                 <div class="audit-grid" style="margin:0 0 10px;">
                   {#each eosFamilies() as family}
                     {@const attemptFamily = eosLatestAttemptFamily(family.feature)}
                     <span class="muted"><code>{family.feature}</code></span>
-                    <span><strong>{String(family.normalization_outcome || 'unknown').replaceAll('_', ' ')}</strong> · retained acquisition {family.acquisition_outcome || 'unknown'} · {family.facts_retained}/{family.facts_emitted} facts · positive empty {family.positive_empty_population ? 'yes' : 'no'} · observed {eosFamilyObservedLabel(family)}{#if attemptFamily}<br><span class="muted" style="font-size:10px;">latest attempt: {String(attemptFamily.normalization_outcome || attemptFamily.acquisition_outcome || 'unknown').replaceAll('_', ' ')} · acquisition {attemptFamily.acquisition_outcome || 'unknown'} · {attemptFamily.facts_retained ?? 0}/{attemptFamily.facts_emitted ?? 0} facts</span>{/if}</span>
+                    <span><strong>{String(family.normalization_outcome || 'unknown').replaceAll('_', ' ')}</strong> · retained acquisition {family.acquisition_outcome || 'unknown'} · {family.facts_retained}/{family.facts_emitted} facts · positive empty {family.positive_empty_population ? 'yes' : 'no'} · {String(family.retention_basis || 'retention basis unavailable').replaceAll('_', ' ')}{family.facts_omitted_by_retention ? ` · ${family.facts_omitted_by_retention} facts omitted by bounded retention` : ''} · observed {eosFamilyObservedLabel(family)}{#if attemptFamily}<br><span class="muted" style="font-size:10px;">latest attempt: {String(attemptFamily.normalization_outcome || attemptFamily.acquisition_outcome || 'unknown').replaceAll('_', ' ')} · acquisition {attemptFamily.acquisition_outcome || 'unknown'} · {attemptFamily.facts_retained ?? 0}/{attemptFamily.facts_emitted ?? 0} facts</span>{/if}</span>
                   {/each}
                 </div>
                 {#if eosIfaceEvidenceResponse?.retained_evidence?.mixed_family_capture_generations}

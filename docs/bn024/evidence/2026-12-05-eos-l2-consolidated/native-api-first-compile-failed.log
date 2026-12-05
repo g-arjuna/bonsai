@@ -1,0 +1,35 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test --profile ci --test bn02404_native_interface_api --offline -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `current_eligibility_json` is never used
+   --> src/http_server/eos_interfaces.rs:231:4
+    |
+231 | fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib) generated 2 warnings
+error: lifetime may not live long enough
+    --> tests/bn02404_native_interface_api.rs:3667:9
+     |
+3665 |     let make_key = |name: &str, grant: String| {
+     |                           -                  - return type of closure `{async block@tests/bn02404_native_interface_api.rs:3667:9: 3667:19}` contains a lifetime `'2`
+     |                           |
+     |                           let's call the lifetime of this reference `'1`
+3666 |         let store = h.store.clone();
+3667 |         async move { scoped_routing_key(&store, name, &grant).await }
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+
+error: could not compile `bonsai` (test "bn02404_native_interface_api") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+wall_seconds=471

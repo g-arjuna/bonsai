@@ -86,6 +86,108 @@ the latest batch execution; it must not be read as proof that every retained
 family is from that same batch. API freshness is bounded by the oldest retained
 family and mixed-generation retention is explicit.
 
+## Explicit fixed-batch acquisition authority
+
+EOS does not use a hierarchical model-driven subscription path. Each CLI command
+is one opaque gNMI path element; `show` is not a schema ancestor of `show
+version` or any other fixed command. Acquisition authority therefore has the
+following exact meaning in this increment:
+
+- `disabled` denies all network access before connection establishment.
+- `automatic` authorizes the documented local manual batch only because the
+  immutable fixture-only EOS L2 feature authority declares exactly these five
+  read-only commands. It does not authorize arbitrary CLI-origin GETs.
+- `explicit` must positively contain effective `cli`-origin selected-path
+  witnesses exactly matching every fixed command path. A partial plan, an empty
+  effective plan, a model-origin path, a broader non-identical CLI path or an
+  unrelated CLI command does not authorize the batch.
+- production explicit-mode evaluation resolves the effective override plan
+  before admission and re-resolves it before publication. Override-authority
+  retrieval failure is `acquisition_authority_unavailable`; an empty override
+  list is never used as a fallback authority.
+- remote collector assignment, unsupported/contradictory inventory platform
+  identity, credential rotation, inventory revision mutation, revocation or
+  effective-plan mutation fail closed. Bytes acquired under superseded authority
+  are not admitted as usable evidence.
+- inventory revision (`updated_at_ns`) remains distinct from collector execution
+  generation. This increment has no remote execution generation and preserves
+  it as `null`/absent rather than inventing one.
+
+If future explicit acquisition policy requires a schema-binding approval object
+rather than exact effective inventory paths, this batch must remain closed
+until that approval can be bound to the fixed command witnesses. This increment
+does not introduce a parallel permission database or generalized CLI feature
+flags.
+
+## Retained lifecycle, retrieval and cancellation boundary
+
+Latest attempt, latest usable family population and acquisition-state summary
+are distinct lifecycle axes. A failed or partial newer batch never withdraws a
+previously complete family population; a complete positive-empty batch may
+replace a populated family in the same authorized scope. Mixed capture
+generations remain explicit through per-family capture identity, timestamps,
+digest/byte accounting and retention basis. The retained population outcome is
+reported separately from the latest batch outcome.
+
+The mutable latest-state publication writes observation, latest-attempt and
+acquisition-state records in one compare/write transaction. Operator retrieval
+loads those three expected records through the existing coherent bounded
+config-item read and validates their storage envelopes, canonical identity and
+cross-record consistency before composing a response. Coherence means one
+storage view, not one fabricated family capture generation.
+
+EOS family fact accounting counts retained typed entity facts. Normalizers may
+internally produce entity-less lifecycle/status documents for capture failure
+or positive-empty interpretation; those documents are not retained as entity
+evidence because the family outcome, coverage and normalization report already
+carry the lifecycle state without risking confusion with a neighbor,
+forwarding or VLAN population. Positive-empty families therefore retain zero
+entity facts while preserving positive-empty coverage evidence.
+
+Cancellation is observed before connection establishment, during connection,
+during an in-flight GET, before remaining commands and before durable
+publication. The five GETs share one documented batch deadline with per-GET
+bounds. Cancellation prevents admission of newly acquired bytes, records a
+sanitized failed latest attempt where persistence remains available, and does
+not release admission early or detach unbounded work. Diagnostics use typed
+bounded classifications and never persist arbitrary vendor RPC text,
+credentials or raw foreign evidence.
+
+## Fixed response identity and structured JSON evidence
+
+The accepted transport shape is one non-atomic notification containing one
+typed JSON or JSON-IETF update whose composed notification-prefix/update path
+identifies exactly the requested single command element. Both the common direct
+shape and the supported prefix-relative shape are accepted. Deprecated path
+elements, deprecated/duplicate update values, delete content, unexpected keys
+or additional path elements, contradictory prefix/update origins, foreign
+origins, foreign targets, wrong commands and multiple/contradictory updates are
+rejected. An omitted origin is acceptable only because the response is bound to
+a single fixed `cli`-origin request; explicit foreign origins are never treated
+as equivalent.
+
+The structured payload is decoded with the shared strict bounded JSON control
+before normalization. Duplicate object keys are ambiguous vendor evidence at
+any depth and are rejected; malformed JSON, excessive depth, wrong command
+wrappers, unexpected wrapper siblings, missing typed values and unsupported
+typed values fail closed. Normalizers receive the extracted structured payload,
+not a silently repaired document.
+
+`output_sha256`/`output_bytes` on command and family evidence are labelled
+`sha256_extracted_reserialized_canonical_json`: they describe the bounded JSON
+payload extracted from the CLI wrapper and reserialized in canonical serde_json
+representation. They are not exact wire-byte digests. Wire byte count/digest
+are retained separately as `wire_output_bytes` and `wire_output_sha256` on the
+command capture. Canonical command output is retained once in the command
+capture; family lifecycle records carry digest/accounting provenance rather
+than duplicating large payloads in observation, latest-attempt and acquisition
+state envelopes.
+
+Nanosecond timestamps in the EOS API are exact decimal strings (`*_ns`) because
+JavaScript numbers cannot losslessly represent epoch nanoseconds. Rounded UI
+display may use numeric conversion only after the exact string identity has
+been preserved and structurally validated.
+
 ## Authority, identity and persistence boundary
 
 The production path must preserve the corrected PR #112 semantics:
@@ -102,6 +204,19 @@ The production path must preserve the corrected PR #112 semantics:
 - positive-empty populations remain distinct from unavailable evidence;
 - no historical validity interval is fabricated from capture time;
 - shadow evidence never promotes topology, reachability or installed forwarding.
+
+## Normalizer reuse boundary
+
+The production constructor directly invokes the existing typed LLDP, neighbor,
+unicast-MAC and VLAN normalizers with their Arista EOS structured-source
+profiles. It does not create another registry. The shared declarative
+`NormalizerRegistry` dispatch path does not currently express this exact
+five-command structured CLI capture envelope or its independent per-family
+output lifecycle; that is a narrow dispatcher limitation, not evidence that
+the feature profile alone enforces admission, resource or persistence policy.
+The actual fixture-only feature profile, parser revision, mapping revision,
+CLI contract and batch provenance are recorded in the normalization report,
+while authorization and resource boundaries remain in the acquisition path.
 
 EOS release qualification is intentionally conservative. Runtime `show version`
 identity is evidence about the acquired device, but the genuine offline fixture

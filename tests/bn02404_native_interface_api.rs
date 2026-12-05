@@ -3560,6 +3560,156 @@ async fn eos_l2_api_negative_controls_fail_closed() {
     assert_eq!(body["reason_code"], "unsupported_platform", "{body}");
 }
 
+#[tokio::test]
+async fn eos_l2_explicit_authority_matrix_and_remote_assignment_fail_closed_before_network() {
+    let _serialize_capture = eos_collect_test_lock().lock().await;
+    let h = harness().await;
+    let (gnmi_address, requests) = start_controlled_eos_gnmi(Vec::new()).await;
+    let host = gnmi_address
+        .rsplit_once(':')
+        .map(|(host, _)| host.to_string())
+        .unwrap_or_else(|| gnmi_address.clone());
+    let collect = format!("/api/devices/{host}/native-interfaces/eos-l2/collect");
+
+    let mut excluded = eos_target(&gnmi_address);
+    excluded.external_id = Some("netbox:device:eos-explicit-excluded".into());
+    excluded.acquisition = bonsai::config::AcquisitionMode::Explicit;
+    h.registry
+        .add_device_with_audit(excluded.clone(), "bn02404-test", "test_add")
+        .expect("register explicit-excluded EOS target");
+    let key = eos_key(&h.store, &excluded, true).await;
+    let before = requests.lock().expect("EOS requests").len();
+    let (status, body) = request(
+        &h.router,
+        "POST",
+        &collect,
+        Some(&key),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        body["reason_code"], "fixed_batch_acquisition_not_authorized",
+        "{body}"
+    );
+    assert_eq!(
+        requests.lock().expect("EOS requests").len(),
+        before,
+        "explicit exclusion must not emit any CLI-origin GET"
+    );
+
+    let mut authorized = h
+        .registry
+        .get_device(&gnmi_address)
+        .expect("lookup explicit EOS target")
+        .expect("explicit EOS target");
+    authorized.selected_paths = [
+        bonsai::enrichment::eos_l2::EOS_VERSION_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_LLDP_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_ARPND_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_MAC_COMMAND,
+        bonsai::enrichment::eos_l2::EOS_VLAN_COMMAND,
+    ]
+    .into_iter()
+    .map(bonsai::enrichment::eos_l2::eos_cli_selected_path)
+    .collect();
+    h.registry
+        .update_device_with_audit(authorized, "bn02404-test", "authorize_fixed_eos_cli_batch")
+        .expect("authorize fixed EOS batch");
+    let (status, body) = request(
+        &h.router,
+        "POST",
+        &collect,
+        Some(&key),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        requests.lock().expect("EOS requests").len(),
+        before + 5,
+        "authorized explicit batch must execute exactly the fixed five GETs"
+    );
+
+    let mut remote = eos_target("192.0.2.244:6030");
+    remote.external_id = Some("netbox:device:eos-remote".into());
+    remote.collector_id = Some("remote-collector-a".into());
+    h.registry
+        .add_device_with_audit(remote.clone(), "bn02404-test", "test_add")
+        .expect("register remote EOS target");
+    let remote_key = eos_key(&h.store, &remote, true).await;
+    let (status, body) = request(
+        &h.router,
+        "POST",
+        "/api/devices/192.0.2.244/native-interfaces/eos-l2/collect",
+        Some(&remote_key),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["reason_code"], "remote_collector_capture_unsupported",
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn eos_l2_native_management_scope_matrix_is_not_widened_by_tenant_or_vrf_grants() {
+    let h = harness().await;
+    let device = eos_target("192.0.2.245:6030");
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register EOS scope target");
+    let canonical = bonsai::registry::device_identity_key(&device);
+    let read_path = "/api/devices/192.0.2.245/native-interfaces/eos-l2";
+    let tenant_only = scoped_routing_key(
+        &h.store,
+        "eos-tenant-only",
+        "routing:read:tenant_id=tenant-a",
+    )
+    .await;
+    let vrf_only =
+        scoped_routing_key(&h.store, "eos-vrf-only", "routing:read:vrf_rd=65000:100").await;
+    let speaker_tenant_grant = format!("routing:read:speaker={canonical},tenant_id=tenant-a");
+    let speaker_tenant =
+        scoped_routing_key(&h.store, "eos-speaker-tenant", &speaker_tenant_grant).await;
+    let speaker_vrf_grant = format!("routing:read:speaker={canonical},vrf_rd=65000:100");
+    let speaker_vrf = scoped_routing_key(&h.store, "eos-speaker-vrf", &speaker_vrf_grant).await;
+    let speaker_only = eos_key(&h.store, &device, false).await;
+
+    set_app_config(&h.store, "ownership_access_mode", "strict").await;
+    let (status, body) = request(&h.router, "GET", read_path, Some(&speaker_only), None).await;
+    assert_eq!(status, StatusCode::OK, "strict speaker-only read: {body}");
+    for (name, key) in [
+        ("tenant-only", &tenant_only),
+        ("vrf-only", &vrf_only),
+        ("speaker+tenant", &speaker_tenant),
+        ("speaker+vrf", &speaker_vrf),
+    ] {
+        let (status, body) = request(&h.router, "GET", read_path, Some(key), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "strict {name} key must not widen native management-plane access: {body}"
+        );
+    }
+
+    set_app_config(&h.store, "ownership_access_mode", "audit_only").await;
+    for (name, key) in [
+        ("tenant-only", &tenant_only),
+        ("vrf-only", &vrf_only),
+        ("speaker+tenant", &speaker_tenant),
+        ("speaker+vrf", &speaker_vrf),
+    ] {
+        let (status, body) = request(&h.router, "GET", read_path, Some(key), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "audit-only {name} key must not become unrestricted native access: {body}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn eos_l2_inflight_inventory_authority_mutation_is_not_admitted_as_current_evidence() {
     let _serialize_capture = eos_collect_test_lock().lock().await;
@@ -3637,4 +3787,87 @@ async fn eos_l2_inflight_inventory_authority_mutation_is_not_admitted_as_current
             })),
         "controlled acquisition should have reached the held LLDP GET"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eos_l2_inflight_explicit_revocation_and_credential_rotation_are_not_admitted() {
+    for scenario in ["explicit_revocation", "credential_rotation"] {
+        let _serialize_capture = eos_collect_test_lock().lock().await;
+        let h = harness().await;
+        let (gnmi_address, started, release, _requests) = start_held_controlled_eos_gnmi().await;
+        let mut device = eos_target(&gnmi_address);
+        device.external_id = Some(format!("netbox:device:eos-{scenario}"));
+        if scenario == "explicit_revocation" {
+            device.acquisition = bonsai::config::AcquisitionMode::Explicit;
+            device.selected_paths = [
+                bonsai::enrichment::eos_l2::EOS_VERSION_COMMAND,
+                bonsai::enrichment::eos_l2::EOS_LLDP_COMMAND,
+                bonsai::enrichment::eos_l2::EOS_ARPND_COMMAND,
+                bonsai::enrichment::eos_l2::EOS_MAC_COMMAND,
+                bonsai::enrichment::eos_l2::EOS_VLAN_COMMAND,
+            ]
+            .into_iter()
+            .map(bonsai::enrichment::eos_l2::eos_cli_selected_path)
+            .collect();
+        } else {
+            device.username = Some("eos-original".into());
+            device.password = Some("original-password".into());
+        }
+        h.registry
+            .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+            .expect("register in-flight authority target");
+        let write_key = eos_key(&h.store, &device, true).await;
+        let read_key = eos_key(&h.store, &device, false).await;
+        let host = gnmi_address
+            .rsplit_once(':')
+            .map(|(host, _)| host.to_string())
+            .unwrap_or_else(|| gnmi_address.clone());
+        let collect = format!("/api/devices/{host}/native-interfaces/eos-l2/collect");
+        let router = h.router.clone();
+        let key = write_key.clone();
+        let task = tokio::spawn(async move {
+            request(
+                &router,
+                "POST",
+                &collect,
+                Some(&key),
+                Some(serde_json::json!({})),
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+            .await
+            .expect("controlled EOS acquisition reached deterministic hold");
+        let mut mutated = h
+            .registry
+            .get_device(&gnmi_address)
+            .expect("lookup in-flight authority target")
+            .expect("in-flight authority target");
+        if scenario == "explicit_revocation" {
+            mutated.selected_paths.pop();
+        } else {
+            mutated.password = Some("rotated-password".into());
+        }
+        h.registry
+            .update_device_with_audit(mutated, "bn02404-test", "test_authority_mutation")
+            .expect("mutate applicable acquisition authority in flight");
+        release.notify_one();
+        let (status, body) = task.await.expect("EOS collect task");
+        assert_eq!(status, StatusCode::CONFLICT, "{scenario}: {body}");
+        assert_eq!(
+            body["reason_code"], "acquisition_authority_changed",
+            "{scenario}: {body}"
+        );
+        let latest = format!("/api/devices/{host}/native-interfaces/eos-l2");
+        let (status, retained) = request(&h.router, "GET", &latest, Some(&read_key), None).await;
+        assert_eq!(status, StatusCode::OK, "{scenario}: {retained}");
+        assert_eq!(
+            retained["state"], "no_usable_retained_evidence",
+            "{scenario}: {retained}"
+        );
+        assert_eq!(
+            retained["latest_attempt"]["failure_class"], "acquisition_authority_changed",
+            "{scenario}: {retained}"
+        );
+    }
 }

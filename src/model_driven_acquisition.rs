@@ -407,7 +407,7 @@ fn phase_timeout(
     remaining_deadline(started, limits.overall_deadline).map(|remaining| remaining.min(phase))
 }
 
-async fn cancellation_observed(rx: &mut tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn cancellation_observed(rx: &mut tokio::sync::watch::Receiver<bool>) {
     loop {
         if *rx.borrow() {
             return;

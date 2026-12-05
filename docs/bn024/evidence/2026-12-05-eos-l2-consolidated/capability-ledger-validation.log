@@ -1,0 +1,7 @@
+ledger_version suzieq-capability-delivery.v1
+capabilities 68
+lldp production_acquisition_exists= True ui_api_exposure_exists= True
+arpnd production_acquisition_exists= True ui_api_exposure_exists= True
+macs production_acquisition_exists= True ui_api_exposure_exists= True
+vlan production_acquisition_exists= True ui_api_exposure_exists= True
+capability ledger parse and conservative EOS qualification-boundary checks: PASS

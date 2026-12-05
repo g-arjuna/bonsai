@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::enrichment::eos_l2 as eos;
 
-const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_API_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
 
 type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
@@ -35,6 +35,11 @@ fn api_error(status: StatusCode, reason_code: &str, description: &str) -> ApiErr
 }
 
 fn bounded_json(body: Value) -> ApiResult {
+    let mut body = body;
+    // EOS `_ns` timestamps are exact epoch-nanosecond evidence identity.
+    // They are serialized as decimal strings because JavaScript numbers cannot
+    // represent the full u64 nanosecond range without silent rounding.
+    crate::http_server::make_json_timestamps_lossless(&mut body);
     if body.to_string().len() > MAX_API_RESPONSE_BYTES {
         return Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -156,8 +161,24 @@ fn support_json(target: &crate::config::TargetConfig) -> Value {
     })
 }
 
-fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+fn explicit_batch_authorized(
+    target: &crate::config::TargetConfig,
+    effective_selected_paths: Option<&[crate::config::SelectedSubscriptionPath]>,
+) -> Result<(), String> {
+    eos::fixed_manual_cli_batch_authorization(target, effective_selected_paths)
+}
+
+fn current_eligibility_json_with_paths(
+    target: &crate::config::TargetConfig,
+    local_collector: &str,
+    effective_selected_paths: Option<&[crate::config::SelectedSubscriptionPath]>,
+) -> Value {
     let remote = remote_assignment(target, local_collector);
+    let explicit_authorization = if target.acquisition == crate::config::AcquisitionMode::Explicit {
+        Some(explicit_batch_authorized(target, effective_selected_paths))
+    } else {
+        None
+    };
     let (state_name, reason) = if !eos_platform(target) {
         (
             "unsupported_platform",
@@ -168,15 +189,24 @@ fn current_eligibility_json(target: &crate::config::TargetConfig, local_collecto
             "unsupported_remote_collector",
             "device is assigned to a remote collector; no silent local fallback is authorized",
         )
-    } else if !acquisition_mode_enabled(target) {
+    } else if target.acquisition == crate::config::AcquisitionMode::Disabled {
         (
             "disabled_acquisition",
             "inventory acquisition authority is disabled",
         )
+    } else if let Some(Err(_)) = explicit_authorization.as_ref() {
+        (
+            "explicit_acquisition_not_authorized",
+            "explicit effective inventory authority does not exactly authorize the fixed five-command EOS L2 batch",
+        )
     } else {
         (
             "eligible",
-            "inventory-authorized fixed read-only shadow acquisition is available",
+            if target.acquisition == crate::config::AcquisitionMode::Automatic {
+                "automatic-mode local manual acquisition is bounded by the immutable fixture-only EOS L2 feature authority"
+            } else {
+                "explicit effective inventory authority exactly authorizes the fixed five-command EOS L2 batch"
+            },
         )
     };
     json!({
@@ -187,8 +217,64 @@ fn current_eligibility_json(target: &crate::config::TargetConfig, local_collecto
         "remote_collector_capture": if remote { "unsupported_fail_closed" } else { "not_remote_assigned" },
         "inventory_revision_ns": target.updated_at_ns,
         "execution_generation": Value::Null,
-        "authority_note": "authority is inventory target identity, enabled state, acquisition mode, collector assignment, credentials and gNMI security configuration; the fixed command set itself is immutable in the feature contract"
+        "authority_note": "automatic mode uses the documented local fixture-only feature authority; explicit mode requires exact effective cli witnesses for all five fixed commands. Disabled denies network access; remote assignment fails closed. Inventory revision and collector execution generation remain distinct.",
+        "explicit_batch_witness_count": (target.acquisition == crate::config::AcquisitionMode::Explicit)
+            .then(|| effective_selected_paths
+                .and_then(|paths| eos::fixed_cli_batch_authorization_witnesses(paths).ok())
+                .map(|witnesses| witnesses.len()))
+            .flatten(),
+        "required_explicit_batch_witness_count": if target.acquisition == crate::config::AcquisitionMode::Explicit { 5 } else { 0 },
+        "explicit_authorization_detail": explicit_authorization.as_ref().and_then(|result| result.as_ref().err().cloned())
     })
+}
+
+fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    // Direct/unit callers have no override authority. Production handlers use
+    // `current_eligibility_json_for_state`, which resolves the effective plan
+    // fail-closed instead of treating an override retrieval failure as empty.
+    current_eligibility_json_with_paths(target, local_collector, None)
+}
+
+fn resolve_effective_selected_paths(
+    state: &AppState,
+    target: &crate::config::TargetConfig,
+) -> Result<Vec<crate::config::SelectedSubscriptionPath>, String> {
+    let overrides = state.registry.list_overrides().map_err(|error| {
+        format!("acquisition override authority is unavailable or malformed: {error:#}")
+    })?;
+    Ok(crate::discovery::resolve_subscription_paths(target, &overrides).0)
+}
+
+fn acquisition_authority_unavailable_error() -> ApiError {
+    api_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "acquisition_authority_unavailable",
+        "effective acquisition override authority is unavailable; acquisition fails closed",
+    )
+}
+
+fn current_eligibility_json_for_state(
+    state: &AppState,
+    target: &crate::config::TargetConfig,
+    local_collector: &str,
+) -> Value {
+    if target.acquisition == crate::config::AcquisitionMode::Explicit {
+        match resolve_effective_selected_paths(state, target) {
+            Ok(paths) => current_eligibility_json_with_paths(target, local_collector, Some(&paths)),
+            Err(error) => json!({
+                "state": "acquisition_authority_unavailable",
+                "reason": error,
+                "platform_supported": eos_platform(target),
+                "acquisition_mode": target.acquisition.as_str(),
+                "remote_collector_capture": if remote_assignment(target, local_collector) { "unsupported_fail_closed" } else { "not_remote_assigned" },
+                "inventory_revision_ns": target.updated_at_ns,
+                "execution_generation": Value::Null,
+                "required_explicit_batch_witness_count": 5
+            }),
+        }
+    } else {
+        current_eligibility_json_with_paths(target, local_collector, None)
+    }
 }
 
 fn resolve_credentials(
@@ -217,12 +303,15 @@ struct AcquisitionAuthority {
     target_encoding: Vec<u8>,
     canonical_device_id: String,
     credentials: (Option<String>, Option<String>),
+    effective_selected_paths: Option<Vec<crate::config::SelectedSubscriptionPath>>,
+    fixed_path_witnesses: Vec<String>,
 }
 
 impl AcquisitionAuthority {
     fn admission(
         target: crate::config::TargetConfig,
         credentials: (Option<String>, Option<String>),
+        effective_selected_paths: Option<Vec<crate::config::SelectedSubscriptionPath>>,
     ) -> Result<Self, ApiError> {
         let target_encoding = serde_json::to_vec(&target).map_err(|_| {
             api_error(
@@ -232,11 +321,42 @@ impl AcquisitionAuthority {
             )
         })?;
         let canonical_device_id = canonical_device_id(&target);
+        let authorization =
+            eos::fixed_manual_cli_batch_authorization(&target, effective_selected_paths.as_deref())
+                .map_err(|detail| {
+                    api_error(
+                        StatusCode::FORBIDDEN,
+                        "fixed_batch_acquisition_not_authorized",
+                        &detail,
+                    )
+                })?;
+        let fixed_path_witnesses = if target.acquisition == crate::config::AcquisitionMode::Explicit
+        {
+            let paths = effective_selected_paths.as_deref().ok_or_else(|| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "acquisition_authority_unavailable",
+                    "explicit EOS acquisition requires the resolved effective selected-path authority",
+                )
+            })?;
+            eos::fixed_cli_batch_authorization_witnesses(paths).map_err(|detail| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "acquisition_authority_unavailable",
+                    &detail,
+                )
+            })?
+        } else {
+            Vec::new()
+        };
+        let _ = authorization;
         Ok(Self {
             target,
             target_encoding,
             canonical_device_id,
             credentials,
+            effective_selected_paths,
+            fixed_path_witnesses,
         })
     }
 
@@ -271,12 +391,53 @@ impl AcquisitionAuthority {
                 "EOS credential authority changed during collection; result not admitted",
             ));
         }
+        if current.acquisition == crate::config::AcquisitionMode::Explicit {
+            let post_paths = resolve_effective_selected_paths(&state, &current).map_err(|_| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "acquisition_authority_unavailable",
+                    "effective acquisition override authority became unavailable during collection; result not admitted",
+                )
+            })?;
+            eos::fixed_manual_cli_batch_authorization(&current, Some(&post_paths)).map_err(
+                |detail| {
+                    api_error(
+                        StatusCode::CONFLICT,
+                        "acquisition_authority_changed",
+                        &format!(
+                            "explicit EOS acquisition authority invalid at publication: {detail}"
+                        ),
+                    )
+                },
+            )?;
+            let witnesses =
+                eos::fixed_cli_batch_authorization_witnesses(&post_paths).map_err(|detail| {
+                    api_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "acquisition_authority_unavailable",
+                        &detail,
+                    )
+                })?;
+            if witnesses != self.fixed_path_witnesses {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "acquisition_authority_changed",
+                    "effective explicit EOS acquisition authority changed during collection; result not admitted",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
 fn classify_collection_error(text: &str) -> (StatusCode, &'static str, &'static str) {
-    if text.contains("device identity/version evidence") {
+    if text.contains("cancelled") {
+        (
+            StatusCode::CONFLICT,
+            "acquisition_cancelled",
+            "EOS acquisition was cancelled before durable publication; acquired bytes were not admitted",
+        )
+    } else if text.contains("device identity/version evidence") {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported_or_unqualified_release",
@@ -320,6 +481,16 @@ impl Drop for CaptureCancellationGuard {
     }
 }
 
+fn ns_value(value: u64) -> Value {
+    Value::from(value.to_string())
+}
+
+fn opt_ns_value(value: Option<u64>) -> Value {
+    value
+        .map(|value| Value::from(value.to_string()))
+        .unwrap_or(Value::Null)
+}
+
 fn family_public(family: &eos::EosFamilyResult) -> Value {
     let mut value = serde_json::to_value(family).unwrap_or_else(|_| json!({}));
     if let Some(object) = value.as_object_mut() {
@@ -343,15 +514,15 @@ fn attempt_public(attempt: &eos::EosL2AcquisitionAttempt) -> Value {
         "device_id": attempt.device_id,
         "device_address": attempt.device_address,
         "network_namespace": attempt.network_namespace,
-        "started_at_ns": attempt.started_at_ns,
-        "finished_at_ns": attempt.finished_at_ns,
+        "started_at_ns": ns_value(attempt.started_at_ns),
+        "finished_at_ns": ns_value(attempt.finished_at_ns),
         "outcome": attempt.outcome,
         "failure_class": attempt.failure_class,
         "failure_detail": attempt.failure_detail,
         "interpretation_outcome": attempt.interpretation_outcome,
         "capture_id": attempt.capture_id,
         "observation_id": attempt.observation_id,
-        "inventory_revision_ns": attempt.inventory_revision_ns,
+        "inventory_revision_ns": ns_value(attempt.inventory_revision_ns),
         "execution_generation": attempt.execution_generation,
         "facts_emitted": attempt.facts_emitted,
         "facts_retained": attempt.facts_retained,
@@ -364,15 +535,15 @@ fn acquisition_public(state: &eos::EosL2AcquisitionState) -> Value {
         "device_id": state.device_id,
         "device_address": state.device_address,
         "network_namespace": state.network_namespace,
-        "updated_at_ns": state.updated_at_ns,
-        "last_attempt_started_at_ns": state.last_attempt_started_at_ns,
-        "last_attempt_finished_at_ns": state.last_attempt_finished_at_ns,
+        "updated_at_ns": ns_value(state.updated_at_ns),
+        "last_attempt_started_at_ns": ns_value(state.last_attempt_started_at_ns),
+        "last_attempt_finished_at_ns": ns_value(state.last_attempt_finished_at_ns),
         "last_attempt_outcome": state.last_attempt_outcome,
         "last_failure_class": state.last_failure_class,
         "last_failure_detail": state.last_failure_detail,
         "consecutive_failures": state.consecutive_failures,
         "last_successful_observation_id": state.last_successful_observation_id,
-        "last_successful_capture_started_at_ns": state.last_successful_capture_started_at_ns,
+        "last_successful_capture_started_at_ns": opt_ns_value(state.last_successful_capture_started_at_ns),
         "last_interpretation_outcome": state.last_interpretation_outcome,
         "families": state.families.iter().map(family_public).collect::<Vec<_>>(),
     })
@@ -391,11 +562,11 @@ fn observation_public(observation: &eos::EosL2Observation) -> Value {
         "network_namespace": observation.network_namespace,
         "capture_id": observation.capture_id,
         "started_at": observation.started_at,
-        "started_at_ns": observation.started_at_ns,
+        "started_at_ns": ns_value(observation.started_at_ns),
         "completed_at": observation.completed_at,
-        "completed_at_ns": observation.completed_at_ns,
+        "completed_at_ns": ns_value(observation.completed_at_ns),
         "atomic_snapshot": observation.atomic_snapshot,
-        "inventory_revision_ns": observation.inventory_revision_ns,
+        "inventory_revision_ns": ns_value(observation.inventory_revision_ns),
         "execution_generation": observation.execution_generation,
         "shadow_only": observation.shadow_only,
         "qualification": observation.qualification,
@@ -407,11 +578,14 @@ fn observation_public(observation: &eos::EosL2Observation) -> Value {
             "failure_detail": command.failure_detail,
             "started_at": command.started_at,
             "completed_at": command.completed_at,
-            "started_at_ns": command.started_at_ns,
-            "completed_at_ns": command.completed_at_ns,
+            "started_at_ns": ns_value(command.started_at_ns),
+            "completed_at_ns": ns_value(command.completed_at_ns),
             "output_bytes": command.output_bytes,
             "output_sha256": command.output_sha256,
             "raw_output_retained": command.output.is_some(),
+            "output_digest_semantics": command.output_digest_semantics,
+            "wire_output_bytes": command.wire_output_bytes,
+            "wire_output_sha256": command.wire_output_sha256,
         })).collect::<Vec<_>>(),
         "families": observation.families.iter().map(family_public).collect::<Vec<_>>(),
         "facts": observation.facts,
@@ -434,17 +608,35 @@ async fn execute_owned_capture(
 ) -> Result<(eos::EosL2Observation, String), ApiError> {
     let _admission = admission;
     let attempt_started_at_ns = crate::graph::common::now_ns().max(0) as u64;
+    let post_capture_cancellation = cancellation.clone();
     let result = eos::collect_normalize_eos_l2(&eos::EosL2CaptureRequest {
         target: authority.target.clone(),
         username: authority.credentials.0.clone(),
         password: authority.credentials.1.clone(),
         conn_security,
         cancellation: Some(cancellation),
+        effective_selected_paths: authority.effective_selected_paths.clone(),
         collector_id: local_collector,
         inventory_revision_ns: authority.target.updated_at_ns.max(0) as u64,
         execution_generation: None,
     })
     .await;
+
+    if *post_capture_cancellation.borrow() {
+        let _ = eos::record_acquisition_failure(
+            &state.store,
+            &authority.target,
+            attempt_started_at_ns,
+            "acquisition_cancelled",
+            "EOS acquisition was cancelled before durable publication; acquired bytes were not admitted",
+        )
+        .await;
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "acquisition_cancelled",
+            "EOS acquisition was cancelled before durable publication",
+        ));
+    }
 
     // Publication-time authority fence. Errors before observation construction
     // still produce durable latest-attempt state after this fence is evaluated.
@@ -574,6 +766,15 @@ pub(super) async fn collect(
             "inventory acquisition authority is disabled",
         ));
     }
+    let effective_selected_paths = if target.acquisition == crate::config::AcquisitionMode::Explicit
+    {
+        match resolve_effective_selected_paths(&state, &target) {
+            Ok(paths) => Some(paths),
+            Err(_) => return Err(acquisition_authority_unavailable_error()),
+        }
+    } else {
+        None
+    };
     let conn_security = crate::gnmi_security::resolve_conn_security_for_acquisition(
         &target,
         Some(state.credentials.as_ref()),
@@ -587,7 +788,8 @@ pub(super) async fn collect(
         )
     })?;
     let credentials = resolve_credentials(&target, state.credentials.as_ref())?;
-    let authority = AcquisitionAuthority::admission(target.clone(), credentials)?;
+    let authority =
+        AcquisitionAuthority::admission(target.clone(), credentials, effective_selected_paths)?;
     let admission = crate::enrichment::frr_interfaces::try_acquire_capture_admission(
         &authority.canonical_device_id,
     )
@@ -633,7 +835,7 @@ pub(super) async fn collect(
         "facts_retained": observation.facts_retained,
         "families": observation.families.iter().map(family_public).collect::<Vec<_>>(),
         "support": support_json(&target),
-        "current_eligibility": current_eligibility_json(&target, &collector_id()),
+        "current_eligibility": current_eligibility_json_for_state(&state, &target, &collector_id()),
         "promotion": "shadow_only",
         "authoritative_projection": "none",
     });
@@ -660,38 +862,20 @@ pub(super) async fn latest(
             "routing scope does not authorize EOS evidence for this canonical device",
         ));
     }
-    let acquisition = eos::acquisition_state(&state.store, &target)
+    let bundle = eos::latest_retained_bundle(&state.store, &target)
         .await
         .map_err(|_| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "acquisition_state_undecodable",
-                "EOS acquisition state is undecodable or belongs to another identity",
+                "retained_lifecycle_evidence_invalid",
+                "retained EOS lifecycle evidence is invalid, incoherent or belongs to another identity",
             )
         })?;
-    let latest_attempt = eos::latest_attempt_evidence(&state.store, &target)
-        .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "latest_attempt_undecodable",
-                "EOS latest-attempt evidence is undecodable or belongs to another identity",
-            )
-        })?;
-    let observation_result = eos::latest_observation(&state.store, &target).await;
-    let observation = match observation_result {
-        Ok(observation) => Some(observation),
-        Err(error) if error.to_string().contains("shadow evidence unavailable") => None,
-        Err(_) => {
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "stored_shadow_observation_invalid",
-                "retained EOS shadow evidence is invalid or undecodable",
-            ));
-        }
-    };
+    let acquisition = bundle.acquisition;
+    let latest_attempt = bundle.latest_attempt;
+    let observation = bundle.observation;
     let support = support_json(&target);
-    let eligibility = current_eligibility_json(&target, &collector_id());
+    let eligibility = current_eligibility_json_for_state(&state, &target, &collector_id());
     let Some(observation) = observation else {
         return bounded_json(json!({
             "state": if latest_attempt.is_some() { "no_usable_retained_evidence" } else { "evidence_unavailable" },
@@ -733,8 +917,8 @@ pub(super) async fn latest(
         "age_seconds": age_seconds,
         "stale_after_seconds": 3600,
         "retained_evidence": {
-            "oldest_family_observed_at_ns": oldest_family_observed_at_ns,
-            "newest_family_observed_at_ns": newest_family_observed_at_ns,
+            "oldest_family_observed_at_ns": ns_value(oldest_family_observed_at_ns),
+            "newest_family_observed_at_ns": ns_value(newest_family_observed_at_ns),
             "mixed_family_capture_generations": mixed_family_capture_generations,
             "note": "independent family retention may combine capture generations; freshness is bounded by the oldest retained family, not merely the latest batch completion"
         },
@@ -791,7 +975,7 @@ mod tests {
     fn authority_snapshot_detects_inventory_mutation() {
         let target = target();
         let authority =
-            AcquisitionAuthority::admission(target.clone(), (None, None)).expect("authority");
+            AcquisitionAuthority::admission(target.clone(), (None, None), None).expect("authority");
         let mut changed = target;
         changed.updated_at_ns = 43;
         assert_ne!(
