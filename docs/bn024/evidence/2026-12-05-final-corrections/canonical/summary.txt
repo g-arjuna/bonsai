@@ -1,0 +1,19 @@
+canonical_l0_l3_final_corrections
+implementation_sha=8dd6ea4e11d95779232cd64f09300f27da7396b1
+integration_base=d852c7f1261ee3ac4ca5d2ba67ca5f253d733a46
+exit_status=0
+wall_time_seconds=3256
+l0=PASS
+l1=PASS
+l2=PASS
+l3=PASS
+rust_result_lines=69
+rust_passed=2129
+rust_failed=0
+rust_ignored=18
+bn02404_native_interface_api=31 passed / 0 failed / 1 ignored in 59.70s
+bn024_xrd_openconfig_browser=1 passed / 0 failed in 22.58s
+python_l3=4 passed; 61 passed / 25 skipped; 316 passed / 3 skipped / 1 deselected
+resource_measurement=host sysstat sar -r samples 18:50-19:40 IST; min kbavail 32327252 kB (~30.83 GiB) at 19:00, max sampled kbavail 37627576 kB (~35.88 GiB); min sampled kbmemfree 1253076 kB (~1.20 GiB) at 19:00 with cache-reclaimable memory available
+disk_post_run=109 GiB available on /
+notes=trusted shared build lane; prebuilt lbug native; CARGO_BUILD_JOBS=2; one heavyweight Cargo owner; no L4 executed

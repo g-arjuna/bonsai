@@ -57,8 +57,11 @@ These narrow ratios are useful because their numerators and denominators are
 explicit; they are not overall parity percentages:
 
 - Interface semantic acquisition requirements represented by this ledger:
-  **1 of 4** interface-intelligence capabilities at narrow implemented/equivalent
-  level (the completed native acquisition slice), **2 of 4** partial and **1 of 4** missing.
+  **0 of 4** interface-intelligence capabilities at complete implemented/equivalent
+  level, **3 of 4** partial and **1 of 4** missing. The exact-XRd production-path
+  shadow slice is implemented evidence but does not complete the broader interface
+  acquisition capability because structured subinterfaces, network-instance/VRF
+  attachment, broad NOS coverage and live vendor requalification remain missing.
 - Interface assertion requirements: **0 of 1** complete; the corrected offline
   LAG-consistency slice is partial and not operator-exposed.
 - Assertion algebra requirements: **0 of 1** completed improvement; the
@@ -86,7 +89,7 @@ broader interface assertion family and has no operator/API exposure yet.
 - Bonsai is ahead in streaming BMP/RIB history, exporter/session identity, typed evidence digests, explicit unknown/completeness states, authenticated ingress and deterministic incident evidence foundations. Those advantages do not replace missing operational normalizers.
 - SuzieQ is materially broader in polled operational tables: interfaces, LLDP, VLAN, MAC, ARP/ND, OSPF, routes, EVPN, MLAG, inventory, filesystem/process/time and assertions. Most remain `PORT_REQUIRED`.
 - Important upstream limitations are preserved in the machine ledger: silent normalize defaults, first-match/version-all selection, questionable SONiC/Linux/Cumulus cleaner reuse, lossy route protocol mapping, whole-config hashing, and poll-miss lifecycle ambiguity.
-- `nos_service_depth` distinguishes upstream selector existence, copy aliases, version selectors, command count, extraction mechanism and vendor cleaner existence. Bonsai implementation/acquisition/query booleans are conservative and exact-release scoped. It intentionally records XRd's genuine offline fixture/test evidence without marking generic IOS XR implementation or production acquisition true; XRd is a specific virtual implementation family and `iosxr` production qualification remains false.
+- `nos_service_depth` distinguishes upstream selector existence, copy aliases, version selectors, command count, extraction mechanism and vendor cleaner existence. Bonsai implementation/acquisition/query booleans are conservative and exact-release scoped. The current candidate adds controlled production-path XRd 24.4.2 shadow acquisition evidence, but this does not mark generic IOS XR implementation, broad production acquisition or live vendor qualification true; XRd is a specific virtual implementation family and `iosxr` production qualification remains false.
 
 ## Recommended implementation waves
 

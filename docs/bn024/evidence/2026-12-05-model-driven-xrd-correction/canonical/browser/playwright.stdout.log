@@ -1,0 +1,5 @@
+
+Running 1 test using 1 worker
+
+[1/1] xrd-openconfig-controlled.spec.js:14:1 › operator collects and inspects controlled XRd shadow evidence through production API
+  1 passed (6.3s)

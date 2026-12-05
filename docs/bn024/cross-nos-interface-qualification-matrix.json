@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-26T00:00:00Z",
+  "generated_at": "2026-12-05T00:00:00Z",
   "classification_note": "D/I/N/S/P/V/O repository qualification vocabulary; no production, scale, vendor-wide or operational qualification is implied unless explicitly stated.",
   "nos": [
     {
@@ -25,9 +25,9 @@
     {
       "family": "cisco.iosxr",
       "source_availability": "genuine XRd 24.4.2 gNMI subscribe-once evidence, immutable image sha256:b3bd8e8ea4892d4dd9b0a32c223990965f6f874b6b7ebf732b27dd5ab3ca487f",
-      "implementation": "offline Rust OpenConfig normalizer and experimental registry/profile dispatch merged in PR #90 (merge commit 4c100ba; production head be277f9)",
-      "release_qualification": "fixture/image provenance only; device-reported release/build absent, qualified dispatch fails closed",
-      "acquisition_status": "read-only live evidence captured; canonical L0-L3 PASS on be277f9; L4 NOT_EXECUTED; no production Core-managed acquisition or persistence",
+      "implementation": "offline Rust OpenConfig normalizer merged in PR #90 plus current candidate reusable model-driven typed-protobuf Subscribe ONCE production acquisition, durable shadow persistence, authenticated API and contextual DeviceDrawer exposure; experimental exact-XRd shadow only",
+      "release_qualification": "exact inventory artifact ios-xr/xrd-control-plane:24.4.2 plus device-advertised exact model revisions are required for the controlled shadow path; device-reported release/build remains absent, so positively established exact-release qualification is not claimed",
+      "acquisition_status": "controlled production-path validation replays genuine XRd 24.4.2 typed responses through recording gNMI servers; no new live vendor acquisition; canonical L0-L3 NOT_EXECUTED on this candidate",
       "semantic_coverage": [
         "base interface identity",
         "admin/oper state",
@@ -43,7 +43,7 @@
         "network-instance/VRF attachment",
         "LAG relationships"
       ],
-      "blocker": "production acquisition integration, structured subinterface identity, shared operator exposure"
+      "blocker": "independent review and canonical validation, live vendor requalification, structured subinterface identity, network-instance/VRF attachment and LAG extraction"
     },
     {
       "family": "nokia.srlinux",

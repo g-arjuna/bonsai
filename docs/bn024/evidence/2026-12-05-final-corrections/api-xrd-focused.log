@@ -1,0 +1,19 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn02404_native_interface_api --offline xrd_openconfig_ -- --nocapture
+    Finished `ci` profile [optimized] target(s) in 0.49s
+     Running tests/bn02404_native_interface_api.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn02404_native_interface_api-6781a410a7b0bc94)
+
+running 9 tests
+test xrd_openconfig_collect_follows_inventory_acquisition_authority ... ok
+test xrd_openconfig_malformed_retained_evidence_is_explicit_not_empty ... ok
+test xrd_openconfig_missing_device_and_missing_evidence_are_explicit ... ok
+test xrd_openconfig_api_authorization_scope_and_shadow_retrieval_are_enforced ... ok
+test xrd_openconfig_remote_collector_assignment_fails_closed_without_local_fallback ... ok
+test xrd_openconfig_prior_usable_evidence_survives_newer_failed_attempt_retrieval ... ok
+test xrd_openconfig_foreign_or_contradictory_retained_identity_fails_closed ... ok
+test xrd_openconfig_inflight_effective_authority_fencing_is_exact ... ok
+test xrd_openconfig_legitimate_failed_attempts_remain_retrievable ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 26.73s
+

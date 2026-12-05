@@ -53,10 +53,19 @@
   let nativeIfaceBusy = $state(false);
   let nativeIfaceMessage = $state('');
   let nativeIfaceRequestedFor = $state('');
+  let xrdIfaceApplicable = $state(false);
+  let xrdIfaceEvidenceResponse = $state(null);
+  let xrdIfaceLoading = $state(false);
+  let xrdIfaceError = $state('');
+  let xrdIfaceBusy = $state(false);
+  let xrdIfaceMessage = $state('');
+  let xrdIfaceRequestedFor = $state('');
   // Monotonic fences for asynchronous device/native-evidence requests. They
   // are not rendered state; incrementing one makes every older response stale.
   let deviceGeneration = 0;
   let nativeIfaceGeneration = 0;
+  let xrdIfaceLoadGeneration = 0;
+  let xrdIfaceCollectGeneration = 0;
 
   const TABS = ['interfaces', 'peers', 'paths', 'schema', 'recommendations', 'events', 'detections', 'readiness', 'config', 'enrichment', 'cmdb', 'telemetry', 'flows', 'audit'];
 
@@ -86,6 +95,15 @@
       nativeIfaceError = '';
       nativeIfaceMessage = '';
       nativeIfaceRequestedFor = '';
+      xrdIfaceApplicable = false;
+      xrdIfaceEvidenceResponse = null;
+      xrdIfaceError = '';
+      xrdIfaceMessage = '';
+      xrdIfaceRequestedFor = '';
+      xrdIfaceLoading = false;
+      xrdIfaceBusy = false;
+      xrdIfaceLoadGeneration += 1;
+      xrdIfaceCollectGeneration += 1;
       nativeIfaceLoading = false;
       nativeIfaceBusy = false;
       configHistory = { snapshots: [], changes: [] };
@@ -107,6 +125,8 @@
           const vendor = (d?.vendor || '').toLowerCase();
           const platform = (d?.inventory_platform || d?.platform || '').toLowerCase();
           nativeIfaceApplicable = vendor.includes('frr') || platform.includes('frr');
+          const build = (d?.software_build || '').toLowerCase();
+          xrdIfaceApplicable = vendor.includes('xrd') || platform.includes('xrd') || build.includes('xrd-control-plane');
           loading = false;
         })
         .catch(e => {
@@ -283,14 +303,18 @@
   }
 
   function nativeErrorText(text, fallback) {
+    if (!text) return fallback;
     try {
-      const parsed = JSON.parse(text || '{}');
-      const code = parsed.reason_code || parsed.error;
-      const description = parsed.description;
-      if (code && description) return `${description} (${code})`;
-      if (description) return description;
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        const code = parsed.reason_code || parsed.error;
+        const description = parsed.description;
+        if (code && description) return `${description} (${code})`;
+        if (description) return description;
+        return fallback;
+      }
     } catch { /* plain-text compatibility */ }
-    return text || fallback;
+    return text;
   }
 
   async function refreshNativeAcquisitionState(requestedAddress, generation) {
@@ -418,9 +442,230 @@
     }
   });
 
+  function xrdCapture() {
+    return xrdIfaceEvidenceResponse?.evidence?.latest_capture || null;
+  }
+
+  function xrdFacts() {
+    return (xrdCapture()?.typed_facts || []).filter(f => f?.subject?.entity);
+  }
+
+  function xrdObserved(field, fallback = 'unknown') {
+    if (!field || typeof field !== 'object') return fallback;
+    if (field.value !== null && field.value !== undefined) {
+      return Array.isArray(field.value) ? (field.value.join(', ') || 'none observed') : String(field.value);
+    }
+    return field.state || fallback;
+  }
+
+  function xrdPayload(fact) {
+    return fact?.payload?.fields || fact?.payload || {};
+  }
+
+  function xrdIfaceName(fact) {
+    return fact?.subject?.entity || xrdPayload(fact)?.interface_name?.value || 'unknown';
+  }
+
+  function xrdSpeed(field) {
+    const speed = field?.value;
+    if (speed && typeof speed === 'object') return `${speed.value ?? 'unknown'} ${speed.unit === 'megabits_per_second' ? 'Mb/s' : (speed.unit || '')}`;
+    return xrdObserved(field);
+  }
+
+  async function loadXrdInterfaces(force = false) {
+    if (!address || (!force && xrdIfaceRequestedFor === address)) return;
+    const requestedAddress = address;
+    const generation = ++xrdIfaceLoadGeneration;
+    xrdIfaceRequestedFor = requestedAddress;
+    xrdIfaceLoading = true;
+    xrdIfaceError = '';
+    try {
+      const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/xrd-openconfig');
+      if (generation !== xrdIfaceLoadGeneration || requestedAddress !== address) return;
+      const text = await r.text();
+      // Response-body processing is asynchronous too: a device switch while
+      // the body is being read must make this entire response stale, not merely
+      // the initial fetch headers.
+      if (generation !== xrdIfaceLoadGeneration || requestedAddress !== address) return;
+      let d = null;
+      try { d = JSON.parse(text); } catch { d = null; }
+      if (r.status === 401 || r.status === 403) {
+        xrdIfaceEvidenceResponse = null;
+        xrdIfaceError = 'XRd OpenConfig interface evidence is denied for this scope or role.';
+      } else if (!r.ok) {
+        xrdIfaceEvidenceResponse = null;
+        xrdIfaceError = nativeErrorText(text, 'XRd interface evidence request failed.');
+      } else if (!validXrdRetrievalResponse(d)) {
+        xrdIfaceEvidenceResponse = null;
+        xrdIfaceError = 'XRd interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred.';
+      } else {
+        xrdIfaceEvidenceResponse = d;
+        if (!d.evidence) xrdIfaceError = d.state === 'no_usable_retained_evidence'
+          ? 'No usable retained XRd evidence; the latest attempt remains explicit below.'
+          : 'No retained XRd interface evidence yet. Missing evidence is not an empty interface population.';
+      }
+    } catch {
+      if (generation === xrdIfaceLoadGeneration && requestedAddress === address) {
+        xrdIfaceError = 'XRd interface evidence request failed.';
+      }
+    } finally {
+      if (generation === xrdIfaceLoadGeneration && requestedAddress === address) xrdIfaceLoading = false;
+    }
+  }
+
+  function canonicalXrdDeviceId() {
+    if (device?.external_id) return device.external_id;
+    return String(address || '').replace(/:\d+$/, '').toLowerCase();
+  }
+
+  function isPlainObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function validXrdCaptureRetrieval(capture, usable) {
+    const outcomes = new Set([
+      'admission_rejected', 'unsupported_profile', 'missing_schema_prerequisites',
+      'authorization_denied', 'connecting', 'acquiring', 'initial_sync_received',
+      'completed_within_scope', 'partial', 'truncated', 'malformed', 'timed_out',
+      'cancelled', 'transport_failed', 'persistence_failed'
+    ]);
+    if (!isPlainObject(capture)
+      || capture.device_id !== canonicalXrdDeviceId()
+      || typeof capture.capture_id !== 'string' || !capture.capture_id
+      || typeof capture.collector_id !== 'string' || !capture.collector_id
+      || capture.profile !== 'xrd-openconfig-interfaces-subscribe-once'
+      || capture.acquisition_contract !== 'xrd_openconfig_gnmi_subscribe_once_interfaces'
+      || capture.subscription_path !== '/openconfig-interfaces:interfaces/interface[name=*]'
+      || capture.shadow_only !== true
+      || !outcomes.has(capture.outcome)
+      || !Array.isArray(capture.typed_facts)
+      || typeof capture.started_at_ns !== 'number'
+      || typeof capture.completed_at_ns !== 'number'
+      || capture.started_at_ns <= 0
+      || capture.completed_at_ns < capture.started_at_ns) return false;
+    if (capture.failure_detail !== null && capture.failure_detail !== undefined
+      && (typeof capture.failure_detail !== 'string' || [...capture.failure_detail].length > 512)) return false;
+    if (capture.outcome !== 'completed_within_scope') return !usable;
+    return capture.exact_artifact === true
+      && typeof capture.capture_sha256 === 'string'
+      && /^[0-9a-fA-F]{64}$/.test(capture.capture_sha256)
+      && typeof capture.sync_at === 'string'
+      && typeof capture.transport_completed_at_ns === 'number'
+      && isPlainObject(capture.normalization)
+      && isPlainObject(capture.completeness)
+      && capture.completeness.scoped_synchronization === 'established'
+      && capture.completeness.latest_usable_evidence === 'usable_within_shadow_scope';
+  }
+
+  function validXrdStoredRecord(record, idKey, captureKey) {
+    return isPlainObject(record)
+      && typeof record[idKey] === 'string'
+      && record.device_id === canonicalXrdDeviceId()
+      && record.network_namespace === 'default'
+      && typeof record.updated_at_ns === 'number'
+      && validXrdCaptureRetrieval(record[captureKey], false);
+  }
+
+  function validXrdRetrievalResponse(d) {
+    if (!isPlainObject(d)
+      || !['available', 'no_usable_retained_evidence', 'evidence_unavailable'].includes(d.state)
+      || !isPlainObject(d.support)
+      || !isPlainObject(d.current_eligibility)
+      || typeof d.current_eligibility.state !== 'string'
+      || d.promotion !== 'shadow_only'
+      || d.authoritative_projection !== 'none') return false;
+    if (d.latest_attempt !== null && !validXrdStoredRecord(d.latest_attempt, 'attempt_id', 'capture')) return false;
+    if (d.state === 'evidence_unavailable') return d.evidence === null && d.latest_attempt === null;
+    if (d.state === 'no_usable_retained_evidence') return d.evidence === null && d.latest_attempt !== null;
+    return isPlainObject(d.evidence)
+      && validXrdStoredRecord(d.evidence, 'observation_id', 'latest_capture')
+      && validXrdCaptureRetrieval(d.evidence.latest_capture, true);
+  }
+
+  function validXrdCollectionResponse(d) {
+    const outcomes = new Set([
+      'admission_rejected', 'unsupported_profile', 'missing_schema_prerequisites',
+      'authorization_denied', 'connecting', 'acquiring', 'initial_sync_received',
+      'completed_within_scope', 'partial', 'truncated', 'malformed', 'timed_out',
+      'cancelled', 'transport_failed', 'persistence_failed'
+    ]);
+    return !!d
+      && typeof d === 'object'
+      && d.state === 'completed_within_scope'
+      && !!d.capture
+      && typeof d.capture === 'object'
+      && outcomes.has(d.capture.outcome)
+      && d.capture.outcome === 'completed_within_scope'
+      && Array.isArray(d.capture.typed_facts)
+      && d.capture.shadow_only === true
+      && d.capture.device_id === canonicalXrdDeviceId();
+  }
+
+  function xrdCollectionEligibility() {
+    return xrdIfaceEvidenceResponse?.current_eligibility?.state || 'unknown';
+  }
+
+  function xrdCollectionAvailable() {
+    return !!me
+      && ['operator', 'admin'].includes(me.role)
+      && xrdCollectionEligibility() === 'eligible'
+      && !xrdIfaceBusy;
+  }
+
+  async function collectXrdInterfaces() {
+    if (!address || xrdIfaceBusy) return;
+    const requestedAddress = address;
+    const generation = ++xrdIfaceCollectGeneration;
+    xrdIfaceBusy = true;
+    xrdIfaceMessage = '';
+    xrdIfaceError = '';
+    try {
+      const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/xrd-openconfig/collect', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}'
+      });
+      const text = await r.text();
+      if (generation !== xrdIfaceCollectGeneration || requestedAddress !== address) return;
+      let d = null;
+      try { d = JSON.parse(text); } catch { d = null; }
+      let outcomeError = '';
+      let outcomeMessage = '';
+      if (!r.ok) {
+        outcomeError = nativeErrorText(text, 'XRd interface collection did not complete.');
+        if (d?.capture) outcomeMessage = `Capture ${String(d.capture.outcome || 'failed').replaceAll('_', ' ')}; partial or failed evidence is not presented as complete.`;
+      } else if (!validXrdCollectionResponse(d)) {
+        outcomeError = 'XRd interface collection returned a malformed or mismatched success response; no empty or partial evidence was inferred.';
+      } else {
+        outcomeMessage = `Capture completed within scope: ${d.capture.typed_facts.length} typed interface facts retained (shadow only).`;
+      }
+      xrdIfaceError = outcomeError;
+      xrdIfaceMessage = outcomeMessage;
+      xrdIfaceRequestedFor = '';
+      await loadXrdInterfaces(true);
+      if (generation === xrdIfaceCollectGeneration && requestedAddress === address) {
+        const refreshError = xrdIfaceEvidenceResponse === null ? xrdIfaceError : '';
+        xrdIfaceError = outcomeError || refreshError;
+        xrdIfaceMessage = outcomeError || refreshError ? '' : outcomeMessage;
+      }
+    } catch {
+      if (generation === xrdIfaceCollectGeneration && requestedAddress === address) xrdIfaceError = 'XRd interface collection request failed.';
+    } finally {
+      if (generation === xrdIfaceCollectGeneration && requestedAddress === address) xrdIfaceBusy = false;
+    }
+  }
+
+  $effect(() => {
+    if (activeTab === 'interfaces' && device && xrdIfaceApplicable && xrdIfaceRequestedFor !== address) {
+      loadXrdInterfaces();
+    }
+  });
+
   onDestroy(() => {
     deviceGeneration += 1;
     nativeIfaceGeneration += 1;
+    xrdIfaceLoadGeneration += 1;
+    xrdIfaceCollectGeneration += 1;
   });
 
   onMount(async () => {
@@ -827,6 +1072,85 @@
               {/if}
             {:else if nativeIfaceError}
               <div class="native-note warn">{nativeIfaceError}</div>
+            {/if}
+          </section>
+        {/if}
+
+        {#if xrdIfaceApplicable}
+          {@const support = xrdIfaceEvidenceResponse?.support || {}}
+          {@const capture = xrdCapture()}
+          {@const latestAttempt = xrdIfaceEvidenceResponse?.latest_attempt?.capture || null}
+          <section class="native-iface-panel" aria-label="XRd OpenConfig interface evidence">
+            <div class="native-iface-head">
+              <div>
+                <h4 class="section-head" style="margin:0;">XRd OpenConfig interface evidence</h4>
+                <div class="muted" style="font-size:11px;">model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection</div>
+              </div>
+              {#if support.exact_inventory_artifact === false}
+                <span class="meta-chip">unsupported exact artifact</span>
+              {:else if !me || !['operator', 'admin'].includes(me.role)}
+                <span class="meta-chip">operator role required</span>
+              {:else if xrdCollectionEligibility() !== 'eligible'}
+                <span class="meta-chip">{String(xrdCollectionEligibility()).replaceAll('_', ' ')}</span>
+              {:else}
+                <button class="ghost" onclick={collectXrdInterfaces} disabled={!xrdCollectionAvailable()}>
+                  {xrdIfaceBusy ? 'Collecting…' : 'Collect XRd snapshot'}
+                </button>
+              {/if}
+            </div>
+            {#if xrdIfaceMessage}<div class="native-note success">{xrdIfaceMessage}</div>{/if}
+            {#if xrdIfaceLoading}
+              <div class="loading">Loading XRd interface evidence…</div>
+            {:else}
+              {#if xrdIfaceError}<div class="native-note warn">{xrdIfaceError}</div>{/if}
+              <div class="native-summary">
+                <span class="badge info">shadow only</span>
+                <span class="badge {support.exact_inventory_artifact ? 'info' : 'warn'}">{support.exact_inventory_artifact ? 'exact inventory artifact' : 'exact artifact unavailable'}</span>
+                {#if xrdIfaceEvidenceResponse?.freshness}<span class="badge {xrdIfaceEvidenceResponse.freshness === 'stale' ? 'warn' : 'info'}">{xrdIfaceEvidenceResponse.freshness}</span>{/if}
+                {#if capture}<span class="muted">{capture.response_count} responses · {capture.update_count} updates · {capture.capture_bytes} bytes</span>{/if}
+              </div>
+              <div class="audit-grid" style="margin:8px 0 10px;">
+                <span class="muted">Profile</span><span><code>{support.profile || 'xrd-openconfig-interfaces-subscribe-once'}</code></span>
+                <span class="muted">Path</span><span><code>{support.subscription_path || '/openconfig-interfaces:interfaces/interface[name=*]'}</code></span>
+                <span class="muted">Artifact</span><span><code>{support.inventory_software_build || 'not declared'}</code>{support.exact_artifact_required ? ` · requires ${support.exact_artifact_required}` : ''}</span>
+                <span class="muted">Capture</span><span>{capture ? `${capture.outcome} · started ${capture.started_at} · completed ${capture.completed_at}` : 'no usable retained capture'}</span>
+                <span class="muted">Latest attempt</span><span>{latestAttempt ? `${latestAttempt.outcome} · ${latestAttempt.completed_at}${latestAttempt.failure_detail ? ' · ' + latestAttempt.failure_detail : ''}` : 'not attempted'}</span>
+                <span class="muted">Current eligibility</span><span>{xrdIfaceEvidenceResponse?.current_eligibility?.state || 'unknown'} · retained evidence is historical shadow evidence; freshness does not prove current authority</span>
+                <span class="muted">Completeness</span><span>{capture?.completeness ? `transport ${capture.completeness.transport_completion} · sync ${capture.completeness.scoped_synchronization} · normalization ${capture.completeness.normalization_outcome} · population ${capture.completeness.population_completeness} · fields ${capture.completeness.field_coverage}` : 'no usable completeness evidence'}</span>
+              </div>
+              {#if support.exact_inventory_artifact === false}
+                <div class="native-note warn">This XRd target does not carry the exact approved immutable artifact. The acquisition action is withheld rather than inferring release qualification from a platform or version string.</div>
+              {/if}
+              {#if latestAttempt && latestAttempt.outcome !== 'completed_within_scope'}
+                <div class="native-note warn">Latest acquisition is {String(latestAttempt.outcome).replaceAll('_', ' ')}; it is not complete current evidence.</div>
+              {/if}
+              {#if !capture}
+                <div class="empty">No usable XRd typed interface facts retained. Missing evidence remains distinct from a positively established empty interface population.</div>
+              {:else if xrdFacts().length === 0}
+                {#if capture?.normalization?.payload_state === 'empty'}
+                  <div class="empty">Scoped acquisition synchronized and positively established an empty interface population for the approved path.</div>
+                {:else}
+                  <div class="empty">Capture retained but no usable typed interface facts decoded. Population remains unknown or incomplete; this is not proof of an empty interface population.</div>
+                {/if}
+              {:else}
+                <table>
+                  <thead><tr><th>Interface</th><th>State</th><th>Type/index</th><th>MTU/speed/MAC</th><th>Addressing evidence</th><th>Fact</th></tr></thead>
+                  <tbody>
+                    {#each xrdFacts().slice(0, 64) as fact}
+                      {@const p = xrdPayload(fact)}
+                      <tr>
+                        <td><code>{xrdIfaceName(fact)}</code><div class="muted" style="font-size:10px;">{fact.subject?.network_namespace || 'default'}</div></td>
+                        <td>oper {xrdObserved(p.operational_state)}<div class="muted" style="font-size:10px;">admin {xrdObserved(p.administrative_state)}</div></td>
+                        <td>{xrdObserved(p.interface_type)}<div class="muted" style="font-size:10px;">ifindex {xrdObserved(p.ifindex)}</div></td>
+                        <td>mtu {xrdObserved(p.mtu)}<div class="muted" style="font-size:10px;">{xrdSpeed(p.speed)} · MAC {xrdObserved(p.mac_address)}</div></td>
+                        <td style="max-width:150px; overflow-wrap:anywhere;">v4 {xrdObserved(p.ip_addresses, 'unknown')}<div class="muted" style="font-size:10px;">v6 {xrdObserved(p.ipv6_addresses, 'unknown')} · addressing does not establish VRF attachment</div></td>
+                        <td title={fact.fact_id}><code>{String(fact.fact_id || '').slice(0, 12)}…</code><div class="muted" style="font-size:10px;">{fact.quality?.completeness || 'unknown'} · shadow</div></td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+                {#if xrdFacts().length > 64}<div class="native-note warn">Presentation limited to 64 of {xrdFacts().length} retained typed facts; this is a display limit, not the interface population size.</div>{/if}
+              {/if}
             {/if}
           </section>
         {/if}
