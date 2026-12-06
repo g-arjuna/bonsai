@@ -1409,7 +1409,8 @@ fn required_role(method: &str, path: &str) -> Role {
                 && (path.contains("/native-interfaces/frr")
                     || path.contains("/native-interfaces/eos-l2")
                     || path.contains("/native-interfaces/xrd-openconfig")
-                    || path.contains("/native-interfaces/srlinux-native")))
+                    || path.contains("/native-interfaces/srlinux-native")
+                    || path.contains("/native-interfaces/assessment")))
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
             || (path.starts_with("/api/devices/") && path.contains("/failure-investigations"))
@@ -1551,6 +1552,22 @@ pub struct TlsConnection;
 /// Authenticated subject for server-attributed administrative records, never a credential.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedSubject(pub String);
+
+/// Non-secret authenticated credential identity used by endpoints that must
+/// revalidate authority after asynchronous bounded work. This records only
+/// stable public identifiers (JWT id/subject/source or API-key id), never the
+/// presented token or key material.
+#[derive(Debug, Clone)]
+pub enum AuthenticatedCredential {
+    Jwt {
+        subject: String,
+        jti: String,
+        source: Option<String>,
+    },
+    ApiKey {
+        id: String,
+    },
+}
 
 /// Typed representation of a parsed authorization scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1752,12 +1769,18 @@ pub async fn auth_middleware(
 
     let mut authenticated_role: Option<Role> = None;
     let mut authenticated_subject = None;
+    let mut authenticated_credential = None;
     let mut authenticated_restricted_scope: Option<RoutingAccessScope> = None;
     let mut raw_api_key_scope: Option<String> = None;
 
     // --- Path 1: JWT (bst_ prefix is legacy; JWTs are opaque base64url strings) ---
     if !bearer.starts_with("bsk_") {
         if let Ok(claims) = verify_jwt(&bearer, &store).await {
+            authenticated_credential = Some(AuthenticatedCredential::Jwt {
+                subject: claims.sub.clone(),
+                jti: claims.jti.clone(),
+                source: claims.src.clone(),
+            });
             // Revocation lookup failure must deny — an errored lookup is
             // not proof the token is still valid.
             match store.auth_store.is_jwt_revoked(&claims.jti) {
@@ -1854,6 +1877,8 @@ pub async fn auth_middleware(
                     }
                 }
                 authenticated_subject = Some(format!("api_key:{}", key.id));
+                authenticated_credential =
+                    Some(AuthenticatedCredential::ApiKey { id: key.id.clone() });
             }
             Ok(None) => {}
             Err(e) => {
@@ -1872,6 +1897,9 @@ pub async fn auth_middleware(
         request
             .extensions_mut()
             .insert(AuthenticatedSubject(subject));
+    }
+    if let Some(credential) = authenticated_credential {
+        request.extensions_mut().insert(credential);
     }
 
     // Legacy capability grants must not turn their Operator role into global data access.
@@ -1906,7 +1934,8 @@ pub async fn auth_middleware(
             && (path.contains("/native-interfaces/frr")
                 || path.contains("/native-interfaces/eos-l2")
                 || path.contains("/native-interfaces/xrd-openconfig")
-                || path.contains("/native-interfaces/srlinux-native"));
+                || path.contains("/native-interfaces/srlinux-native")
+                || path.contains("/native-interfaces/assessment"));
         let igp_evidence_route =
             path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");
         let oi5_reconciliation_route =

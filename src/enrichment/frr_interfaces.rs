@@ -371,6 +371,31 @@ pub struct FamilyRetainedEvidenceState {
     pub session_epoch: u64,
     pub sequence: u64,
     pub observed_at: String,
+    /// Originating fixed-batch identity. It is normally the same capture
+    /// generation as `capture_id`; retaining it per family prevents a merged
+    /// observation header from rewriting historical provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_capture_id: Option<String>,
+    /// Originating command acquisition interval. Records produced before
+    /// per-family provenance retention leave these fields explicitly unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquisition_started_at_ns: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquisition_completed_at_ns: Option<i64>,
+    /// Originating collector identity. Merged production evidence currently
+    /// refuses cross-collector merges, but legacy/upgraded rows may not retain
+    /// this field; absence must remain unknown rather than inheriting the
+    /// newest batch header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collector_id: Option<String>,
+    /// Originating parser/mapping provenance for this independently retained
+    /// family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalizer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalizer_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping_revision: Option<String>,
     #[serde(default)]
     pub output_bytes: Option<usize>,
     #[serde(default)]
@@ -1216,6 +1241,13 @@ fn family_retained_state(
         session_epoch,
         sequence,
         observed_at: observed_at.to_string(),
+        batch_capture_id: Some(capture_id.to_string()),
+        acquisition_started_at_ns: command.started_at_ns,
+        acquisition_completed_at_ns: command.completed_at_ns,
+        collector_id: None,
+        normalizer_id: None,
+        normalizer_revision: None,
+        mapping_revision: None,
         output_bytes: command.output_bytes,
         output_sha256: command.output_sha256.clone(),
         raw_output_retained: raw_within_retention,
@@ -1580,7 +1612,7 @@ pub fn observation_from_capture_envelope(
     )?;
     let interface_report_json = serde_json::to_value(&run.output.report)?;
     let interface_raw_within = iface_output.len() <= MAX_STORED_RAW_BYTES;
-    let interface_retained = family_retained_state(
+    let mut interface_retained = family_retained_state(
         &interface_command,
         &interface_effective_outcome,
         &iface_observed_at,
@@ -1598,6 +1630,11 @@ pub fn observation_from_capture_envelope(
         (!interface_raw_within)
             .then_some("raw interface output exceeds 1 MiB shadow retention bound".into()),
     );
+    if let Some(retained) = interface_retained.as_mut() {
+        retained.normalizer_id = Some(run.normalizer_id.clone());
+        retained.normalizer_revision = Some(run.normalizer_revision.clone());
+        retained.mapping_revision = run.mapping_revision.clone();
+    }
     let interface_family = AssembledFamily {
         state: StoredFeatureFamilyState {
             feature: FRR_INTERFACE_FEATURE.into(),
@@ -1697,7 +1734,7 @@ pub fn observation_from_capture_envelope(
             coverage_json_with_retention(&arp_run.coverage, arp_entities, arp_retained_population)?;
         let arp_report_json = serde_json::to_value(&arp_run.report)?;
         let arp_raw_within = arp_output.len() <= MAX_STORED_RAW_BYTES;
-        let arp_retained = family_retained_state(
+        let mut arp_retained = family_retained_state(
             &neighbor_command,
             &arp_effective_outcome,
             &arp_observed_at,
@@ -1715,6 +1752,13 @@ pub fn observation_from_capture_envelope(
             (!arp_raw_within)
                 .then_some("raw neighbor output exceeds 1 MiB shadow retention bound".into()),
         );
+        if let Some(retained) = arp_retained.as_mut() {
+            retained.normalizer_id = Some("arpnd_linux_ip_neigh_normalizer".into());
+            retained.normalizer_revision =
+                Some(crate::neighbor_normalizer::NEIGHBOR_PARSER_REVISION.into());
+            retained.mapping_revision =
+                Some(crate::neighbor_normalizer::NEIGHBOR_MAPPING_REVISION.into());
+        }
         AssembledFamily {
             state: StoredFeatureFamilyState {
                 feature: FRR_ARPND_FEATURE.into(),
@@ -1813,7 +1857,7 @@ pub fn observation_from_capture_envelope(
             coverage_json_with_retention(&mac_run.coverage, mac_entities, mac_retained_population)?;
         let mac_report_json = serde_json::to_value(&mac_run.report)?;
         let mac_raw_within = mac_output.len() <= MAX_STORED_RAW_BYTES;
-        let mac_retained = family_retained_state(
+        let mut mac_retained = family_retained_state(
             &mac_command,
             &mac_effective_outcome,
             &mac_observed_at,
@@ -1831,6 +1875,13 @@ pub fn observation_from_capture_envelope(
             (!mac_raw_within)
                 .then_some("raw MAC output exceeds 1 MiB shadow retention bound".into()),
         );
+        if let Some(retained) = mac_retained.as_mut() {
+            retained.normalizer_id = Some("mac_linux_bridge_fdb_normalizer".into());
+            retained.normalizer_revision =
+                Some(crate::neighbor_normalizer::NEIGHBOR_PARSER_REVISION.into());
+            retained.mapping_revision =
+                Some(crate::neighbor_normalizer::NEIGHBOR_MAPPING_REVISION.into());
+        }
         AssembledFamily {
             state: StoredFeatureFamilyState {
                 feature: FRR_MAC_FEATURE.into(),
@@ -1932,7 +1983,7 @@ pub fn observation_from_capture_envelope(
         )?;
         let vlan_report_json = serde_json::to_value(&vlan_run.report)?;
         let vlan_raw_within = vlan_output.len() <= MAX_STORED_RAW_BYTES;
-        let vlan_retained = family_retained_state(
+        let mut vlan_retained = family_retained_state(
             &vlan_command,
             &vlan_effective_outcome,
             &vlan_observed_at,
@@ -1950,6 +2001,12 @@ pub fn observation_from_capture_envelope(
             (!vlan_raw_within)
                 .then_some("raw VLAN output exceeds 1 MiB shadow retention bound".into()),
         );
+        if let Some(retained) = vlan_retained.as_mut() {
+            retained.normalizer_id = Some("vlan_linux_bridge_vlan_normalizer".into());
+            retained.normalizer_revision =
+                Some(crate::vlan_normalizer::VLAN_PARSER_REVISION.into());
+            retained.mapping_revision = Some(crate::vlan_normalizer::VLAN_MAPPING_REVISION.into());
+        }
         AssembledFamily {
             state: StoredFeatureFamilyState {
                 feature: FRR_VLAN_FEATURE.into(),
@@ -1973,6 +2030,9 @@ pub fn observation_from_capture_envelope(
 
     let mut families = vec![interface_family, arp_family, mac_family, vlan_family];
     for family in &mut families {
+        if let Some(retained) = family.state.retained.as_mut() {
+            retained.collector_id = Some(collector_id.clone());
+        }
         if family.state.retained.is_none() {
             // Failed/unsupported family interpretation can emit bounded status
             // facts for attempt diagnostics, but those facts are not retained
@@ -2333,6 +2393,34 @@ fn expected_family_contract(
             "linux/bridge-c-vlan-show",
             "cli_text",
             "bonsai.vlan_normalizer",
+            crate::vlan_normalizer::VLAN_PARSER_REVISION,
+            crate::vlan_normalizer::VLAN_MAPPING_REVISION,
+        )),
+        _ => None,
+    }
+}
+
+fn expected_family_normalizer_contract(
+    fact_kind: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match fact_kind {
+        "interface.state" => Some((
+            "interface_frr_json_normalizer",
+            crate::frr_interface_json::FRR_JSON_PARSER_REVISION,
+            crate::frr_interface_json::FRR_JSON_MAPPING_REVISION,
+        )),
+        "arpnd.neighbor" => Some((
+            "arpnd_linux_ip_neigh_normalizer",
+            crate::neighbor_normalizer::NEIGHBOR_PARSER_REVISION,
+            crate::neighbor_normalizer::NEIGHBOR_MAPPING_REVISION,
+        )),
+        "mac.forwarding" => Some((
+            "mac_linux_bridge_fdb_normalizer",
+            crate::neighbor_normalizer::NEIGHBOR_PARSER_REVISION,
+            crate::neighbor_normalizer::NEIGHBOR_MAPPING_REVISION,
+        )),
+        "vlan.bridge_domain" => Some((
+            "vlan_linux_bridge_vlan_normalizer",
             crate::vlan_normalizer::VLAN_PARSER_REVISION,
             crate::vlan_normalizer::VLAN_MAPPING_REVISION,
         )),
@@ -2786,6 +2874,69 @@ fn validate_stored_observation(observation: &StoredFrrInterfaceShadowObservation
         {
             bail!("native interface retained family lifecycle state is incomplete for {fact_kind}")
         }
+        if retained
+            .collector_id
+            .as_deref()
+            .is_some_and(|collector| collector.trim().is_empty())
+            || retained
+                .batch_capture_id
+                .as_deref()
+                .is_some_and(|capture| capture.trim().is_empty())
+            || retained
+                .batch_capture_id
+                .as_deref()
+                .is_some_and(|batch| batch != retained.capture_id)
+        {
+            bail!(
+                "native interface retained family provenance identity is malformed for {fact_kind}"
+            )
+        }
+        if let (Some(started), Some(completed)) = (
+            retained.acquisition_started_at_ns,
+            retained.acquisition_completed_at_ns,
+        ) {
+            if started <= 0 || completed < started {
+                bail!(
+                    "native interface retained family acquisition interval is contradictory for {fact_kind}"
+                )
+            }
+        }
+        if retained.acquisition_started_at_ns.is_some()
+            != retained.acquisition_completed_at_ns.is_some()
+        {
+            bail!(
+                "native interface retained family acquisition interval is half-populated for {fact_kind}"
+            )
+        }
+        if let Some(collector) = retained.collector_id.as_deref()
+            && collector != observation.collector_id
+        {
+            bail!(
+                "native interface retained family collector provenance contradicts validated typed evidence for {fact_kind}"
+            )
+        }
+        let Some((expected_normalizer, expected_parser_revision, expected_mapping_revision)) =
+            expected_family_normalizer_contract(fact_kind)
+        else {
+            bail!("internal family normalizer contract missing for {fact_kind}")
+        };
+        if retained
+            .normalizer_id
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty() || value != expected_normalizer)
+            || retained
+                .normalizer_revision
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty() || value != expected_parser_revision)
+            || retained
+                .mapping_revision
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty() || value != expected_mapping_revision)
+        {
+            bail!(
+                "native interface retained family parser provenance contradicts the qualified normalizer contract for {fact_kind}"
+            )
+        }
         let expected_lifecycle = lifecycle_state_for_retained(retained, &state.latest_attempt);
         if retained.evidence_state != expected_lifecycle {
             bail!(
@@ -3057,6 +3208,16 @@ fn migrate_pr89_interface_only_observation(
         session_epoch: upgraded.session_epoch,
         sequence: 1,
         observed_at: upgraded.captured_at.clone(),
+        batch_capture_id: Some(upgraded.capture_id.clone()),
+        acquisition_started_at_ns: None,
+        acquisition_completed_at_ns: None,
+        collector_id: (!upgraded.collector_id.trim().is_empty())
+            .then_some(upgraded.collector_id.clone()),
+        normalizer_id: (!upgraded.normalizer_id.trim().is_empty())
+            .then_some(upgraded.normalizer_id.clone()),
+        normalizer_revision: (!upgraded.normalizer_revision.trim().is_empty())
+            .then_some(upgraded.normalizer_revision.clone()),
+        mapping_revision: upgraded.mapping_revision.clone(),
         output_bytes: upgraded.interface_output_bytes,
         output_sha256: upgraded.interface_output_sha256.clone(),
         raw_output_retained: upgraded.raw_interface_json.is_some(),
@@ -3912,6 +4073,118 @@ pub async fn record_acquisition_failure(
         failure_detail,
     );
     persist_attempt_transaction(store, None, attempt).await
+}
+
+pub struct FrrInterfaceRetainedBundle {
+    pub acquisition: Option<StoredFrrInterfaceAcquisitionState>,
+    pub latest_attempt: Option<StoredFrrInterfaceAcquisitionAttempt>,
+    pub observation: Option<StoredFrrInterfaceShadowObservation>,
+}
+
+/// Coherently load the mutable latest-state triple published by the FRR
+/// compare/write transaction. Coherence means one storage view plus valid
+/// cross-record identity; it does not collapse the legitimate distinction
+/// between a newer failed attempt and older independently retained usable
+/// family evidence.
+pub async fn latest_retained_bundle(
+    store: &GraphStore,
+    target: &TargetConfig,
+) -> Result<FrrInterfaceRetainedBundle> {
+    let device_id = canonical_device_id(target);
+    let namespace = "default";
+    let observation_key = observation_id(&device_id, namespace);
+    let attempt_key = latest_attempt_id(&device_id, namespace);
+    let state_key = acquisition_state_id(&device_id, namespace);
+    let ids = vec![
+        observation_key.clone(),
+        attempt_key.clone(),
+        state_key.clone(),
+    ];
+    let mut items = store.get_config_items_coherent(&ids).await?;
+    let observation_item = items.remove(&observation_key).flatten();
+    let attempt_item = items.remove(&attempt_key).flatten();
+    let state_item = items.remove(&state_key).flatten();
+    let observation: Option<StoredFrrInterfaceShadowObservation> = observation_item
+        .filter(|item| item.enabled)
+        .map(|item| {
+            if item.config_class != FRR_INTERFACE_OBSERVATION_CLASS {
+                bail!("native interface shadow evidence storage class mismatch")
+            }
+            let observation: StoredFrrInterfaceShadowObservation =
+                serde_json::from_str(&item.content_json)
+                    .context("native interface shadow evidence is undecodable")?;
+            if observation.device_id != device_id || observation.network_namespace != namespace {
+                bail!("native interface observation canonical identity mismatch")
+            }
+            let observation = upgraded_stored_observation(observation)?;
+            validate_stored_observation(&observation)?;
+            Ok(observation)
+        })
+        .transpose()?;
+    let latest_attempt: Option<StoredFrrInterfaceAcquisitionAttempt> = attempt_item
+        .filter(|item| item.enabled)
+        .map(|item| {
+            if item.config_class != FRR_INTERFACE_ATTEMPT_CLASS {
+                bail!("native interface latest-attempt evidence storage class mismatch")
+            }
+            let attempt: StoredFrrInterfaceAcquisitionAttempt =
+                serde_json::from_str(&item.content_json)
+                    .context("native interface latest-attempt evidence is undecodable")?;
+            if attempt.attempt_id != attempt_key
+                || attempt.device_id != device_id
+                || attempt.network_namespace != namespace
+                || attempt.started_at_ns <= 0
+                || attempt.finished_at_ns < attempt.started_at_ns
+                || !matches!(
+                    attempt.outcome.as_str(),
+                    "success" | "partial_success" | "degraded" | "failed"
+                )
+            {
+                bail!("native interface latest-attempt identity or lifecycle is invalid")
+            }
+            Ok(attempt)
+        })
+        .transpose()?;
+    let acquisition: Option<StoredFrrInterfaceAcquisitionState> = state_item
+        .filter(|item| item.enabled)
+        .map(|item| {
+            if item.config_class != FRR_INTERFACE_ACQUISITION_CLASS {
+                bail!("native interface acquisition state storage class mismatch")
+            }
+            let state: StoredFrrInterfaceAcquisitionState =
+                serde_json::from_str(&item.content_json)
+                    .context("native interface acquisition state is undecodable")?;
+            validate_state_identity(&state, &device_id, namespace)?;
+            Ok(state)
+        })
+        .transpose()?;
+    if observation.is_none()
+        && (latest_attempt
+            .as_ref()
+            .and_then(|attempt| attempt.observation_id.as_ref())
+            .is_some()
+            || acquisition
+                .as_ref()
+                .and_then(|state| state.last_successful_observation_id.as_ref())
+                .is_some())
+    {
+        bail!("native interface lifecycle evidence references a missing retained observation")
+    }
+    if let (Some(attempt), Some(state)) = (latest_attempt.as_ref(), acquisition.as_ref()) {
+        if attempt.started_at_ns != state.last_attempt_started_at_ns
+            || attempt.finished_at_ns != state.last_attempt_finished_at_ns
+            || attempt.outcome != state.last_attempt_outcome
+        {
+            bail!(
+                "native interface latest-attempt and acquisition-state records are not transactionally coherent"
+            )
+        }
+    }
+    Ok(FrrInterfaceRetainedBundle {
+        acquisition,
+        latest_attempt,
+        observation,
+    })
 }
 
 pub async fn acquisition_state(

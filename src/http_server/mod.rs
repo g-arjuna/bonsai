@@ -58,6 +58,7 @@ mod igp;
 mod managed_devices;
 mod mcp_routes;
 pub mod ml_jobs;
+mod native_assessment;
 mod native_bgp;
 pub(crate) mod nl_query;
 mod observability;
@@ -1915,6 +1916,10 @@ fn device_routes() -> Router<AppState> {
             "/api/devices/{address}/native-interfaces/srlinux-native/collect",
             post(srlinux_interfaces::collect),
         )
+        .route(
+            "/api/devices/{address}/native-interfaces/assessment",
+            get(native_assessment::assessment),
+        )
         .route("/api/devices/{address}/igp-evidence/frr", get(igp::query))
         .route(
             "/api/devices/{address}/oi5-reconciliation",
@@ -2441,15 +2446,36 @@ pub(crate) fn make_json_timestamps_lossless(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
             for (key, child) in map.iter_mut() {
-                if key.ends_with("_ns") {
+                let exact_identity_key = key.ends_with("_ns")
+                    || key == "session_epoch"
+                    || key == "source_generation"
+                    || key == "execution_generation"
+                    || key == "inventory_revision_ns";
+                if exact_identity_key {
                     match child {
                         serde_json::Value::Number(number) => {
-                            *child = serde_json::Value::String(number.to_string());
+                            let unsafe_integer = number
+                                .as_u64()
+                                .is_some_and(|value| value > 9_007_199_254_740_991)
+                                || number.as_i64().is_some_and(|value| {
+                                    value.unsigned_abs() > 9_007_199_254_740_991
+                                });
+                            if key.ends_with("_ns") || unsafe_integer {
+                                *child = serde_json::Value::String(number.to_string());
+                            }
                         }
                         serde_json::Value::Array(items) => {
                             for item in items.iter_mut() {
                                 if let serde_json::Value::Number(number) = item {
-                                    *item = serde_json::Value::String(number.to_string());
+                                    let unsafe_integer = number
+                                        .as_u64()
+                                        .is_some_and(|value| value > 9_007_199_254_740_991)
+                                        || number.as_i64().is_some_and(|value| {
+                                            value.unsigned_abs() > 9_007_199_254_740_991
+                                        });
+                                    if key.ends_with("_ns") || unsafe_integer {
+                                        *item = serde_json::Value::String(number.to_string());
+                                    }
                                 }
                             }
                         }

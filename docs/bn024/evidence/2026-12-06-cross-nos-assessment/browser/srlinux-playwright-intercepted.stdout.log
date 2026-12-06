@@ -1,0 +1,24 @@
+
+Running 20 tests using 1 worker
+
+[1/20] native_srlinux_interfaces.spec.js:298:1 › operator sees structured hierarchy, addresses, configured network-instance attachment, and collects once
+[2/20] native_srlinux_interfaces.spec.js:320:1 › viewer can inspect but cannot collect
+[3/20] native_srlinux_interfaces.spec.js:328:1 › unsupported artifact is explicit and collection action is withheld
+[4/20] native_srlinux_interfaces.spec.js:336:1 › missing evidence remains distinct from positive-empty family evidence
+[5/20] native_srlinux_interfaces.spec.js:343:1 › positive-empty family populations are explicit scoped observations
+[6/20] native_srlinux_interfaces.spec.js:351:1 › partial latest attempt is not rendered as complete current evidence
+[7/20] native_srlinux_interfaces.spec.js:358:1 › malformed successful retrieval response is a contract error, not empty evidence
+[8/20] native_srlinux_interfaces.spec.js:366:1 › mismatched retained device identity is rejected rather than rendered
+[9/20] native_srlinux_interfaces.spec.js:373:1 › duplicate collection clicks are admission-suppressed to one request
+[10/20] native_srlinux_interfaces.spec.js:383:1 › failed collection clears busy state and successful retry remains possible
+[11/20] native_srlinux_interfaces.spec.js:396:1 › malformed successful collection response is a contract error, not positive evidence
+[12/20] native_srlinux_interfaces.spec.js:405:1 › switching devices fences stale SR Linux facts out of the next device view
+[13/20] native_srlinux_interfaces.spec.js:422:1 › denied SR Linux evidence access remains explicit rather than empty or healthy
+[14/20] native_srlinux_interfaces.spec.js:431:1 › foreign retained typed facts are rejected rather than rendered
+[15/20] native_srlinux_interfaces.spec.js:443:1 › swapped family slots are malformed retained evidence, not a missing population
+[16/20] native_srlinux_interfaces.spec.js:457:1 › configured attachment subject mismatch is rejected rather than positively presented
+[17/20] native_srlinux_interfaces.spec.js:469:1 › mixed-generation retained families remain explicitly qualified
+[18/20] native_srlinux_interfaces.spec.js:486:1 › latest failed attempt remains distinct from previous usable evidence
+[19/20] native_srlinux_interfaces.spec.js:493:1 › missing independent interface family is unknown, not positive empty
+[20/20] native_srlinux_interfaces.spec.js:506:1 › cancelled collection is explicit and not presented as complete evidence
+  20 passed (16.2s)

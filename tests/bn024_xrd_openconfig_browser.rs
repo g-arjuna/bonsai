@@ -17,6 +17,7 @@ use bonsai::proto::gnmi::{
     subscribe_request, subscribe_response, subscription_list, typed_value,
 };
 use serde_json::Value;
+use sha2::Digest;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -138,6 +139,110 @@ fn typed_response(value: &Value) -> SubscribeResponse {
         })),
         extension: Vec::new(),
     }
+}
+
+fn sha256_text(text: &str) -> String {
+    hex::encode(sha2::Sha256::digest(text.as_bytes()))
+}
+
+fn rfc3339_ns(ns: i64) -> String {
+    chrono::DateTime::from_timestamp_nanos(ns).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn eos_test_command_capture(
+    key: &str,
+    command: &str,
+    output: Option<String>,
+    started_ns: u64,
+    outcome: &str,
+) -> bonsai::enrichment::eos_l2::EosCommandCapture {
+    let completed_ns = started_ns + 100_000_000;
+    let canonical_output = output.and_then(|text| {
+        serde_json::from_str::<Value>(&text)
+            .ok()
+            .map(|value| serde_json::to_string(&value).expect("canonical json"))
+    });
+    let digest = canonical_output.as_ref().map(|text| sha256_text(text));
+    let output_len = canonical_output.as_ref().map(|text| text.len());
+    bonsai::enrichment::eos_l2::EosCommandCapture {
+        command_key: key.into(),
+        command: command.into(),
+        gnmi_path: format!("cli:/{command}"),
+        outcome: outcome.into(),
+        failure_detail: (outcome != "complete").then(|| "controlled family failure".into()),
+        started_at: rfc3339_ns(started_ns as i64),
+        completed_at: rfc3339_ns(completed_ns as i64),
+        started_at_ns: started_ns,
+        completed_at_ns: completed_ns,
+        output: canonical_output,
+        output_bytes: output_len,
+        output_sha256: digest.clone(),
+        output_digest_semantics: "sha256_extracted_reserialized_canonical_json".into(),
+        wire_output_bytes: output_len,
+        wire_output_sha256: digest,
+    }
+}
+
+fn eos_test_observation(
+    device_id: &str,
+    address: &str,
+    batch_started_ns: u64,
+    fail_arp: bool,
+    collector_id: &str,
+) -> bonsai::enrichment::eos_l2::EosL2Observation {
+    use bonsai::enrichment::eos_l2::{
+        EOS_ARPND_COMMAND, EOS_LLDP_COMMAND, EOS_MAC_COMMAND, EOS_VERSION_COMMAND, EOS_VLAN_COMMAND,
+    };
+    let outputs = [
+        (
+            "version",
+            EOS_VERSION_COMMAND,
+            r#"{"version":"4.37.0F","modelName":"cEOSLab"}"#,
+        ),
+        (
+            "lldp",
+            EOS_LLDP_COMMAND,
+            include_str!("fixtures/bn024/lldp/eos-leaf02-show-lldp-neighbors-detail.json"),
+        ),
+        (
+            "arpnd",
+            EOS_ARPND_COMMAND,
+            include_str!("fixtures/bn024/neighbor/eos-leaf02-show-arp-vrf-all.json"),
+        ),
+        (
+            "mac",
+            EOS_MAC_COMMAND,
+            include_str!("fixtures/bn024/neighbor/eos-leaf02-show-mac-address-table-unicast.json"),
+        ),
+        (
+            "vlan",
+            EOS_VLAN_COMMAND,
+            include_str!("fixtures/bn024/vlan/eos-leaf02-show-vlan-brief.json"),
+        ),
+    ];
+    let commands = outputs
+        .iter()
+        .enumerate()
+        .map(|(index, (key, command, output))| {
+            let failed = *key == "arpnd" && fail_arp;
+            eos_test_command_capture(
+                key,
+                command,
+                (!failed).then(|| (*output).to_string()),
+                batch_started_ns + (index as u64 + 1) * 200_000_000,
+                if failed { "failed" } else { "complete" },
+            )
+        })
+        .collect();
+    bonsai::enrichment::eos_l2::observation_from_command_captures(
+        device_id,
+        address,
+        collector_id,
+        7,
+        Some(3),
+        commands,
+    )
+    .expect("construct EOS mixed-generation observation")
 }
 
 fn eos_cli_payload(command: &str) -> Option<String> {
@@ -677,6 +782,27 @@ async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_control
         "expected two retained interface facts: {retained}"
     );
 
+    // Authorized inventory corroboration for EOS LLDP. The hostname and
+    // management address corroborate one candidate only; they are not treated
+    // as subtype-aware chassis proof or reciprocal evidence.
+    state
+        .registry
+        .add_device_with_audit(
+            TargetConfig {
+                address: "10.0.0.21:6030".into(),
+                enabled: true,
+                vendor: Some("arista.eos".into()),
+                hostname: Some("spine01".into()),
+                external_id: Some("netbox:device:spine01".into()),
+                inventory_platform: Some("arista.eos".into()),
+                security: Some(GnmiSecurityMode::Plaintext),
+                ..Default::default()
+            },
+            "bn024-spine-inventory",
+            "test_add",
+        )
+        .expect("register authorized spine inventory candidate");
+
     // EOS/cEOS positive production-path browser journey. The second controlled
     // server accepts only the fixed CLI-origin GET contract for EOS while
     // replaying genuine offline fixture bytes; this is controlled production
@@ -795,6 +921,44 @@ stderr:
                 .any(|fact| fact["fact_kind"] == "lldp.neighbor")),
         "expected retained EOS LLDP shadow facts: {eos_retained}"
     );
+    let eos_assessment = reqwest::Client::new()
+        .get(format!(
+            "{base}/api/devices/{eos_gnmi_address}/native-interfaces/assessment"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("EOS assessment request");
+    assert_eq!(eos_assessment.status(), reqwest::StatusCode::OK);
+    let eos_assessment: Value = eos_assessment.json().await.unwrap();
+    let adjacency_rows = eos_assessment["assessment"]["lldp_adjacency"]["assessments"]
+        .as_array()
+        .expect("EOS assessment adjacency rows");
+    assert!(
+        adjacency_rows.iter().any(|row| {
+            row["remote_device_resolution"]["status"] == "candidate"
+                && row["remote_device_resolution"]["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("corroborating only"))
+        }),
+        "authorized hostname/management inventory evidence must remain candidate-only corroboration: {eos_assessment}"
+    );
+    assert!(
+        adjacency_rows
+            .iter()
+            .any(|row| row["remote_device_resolution"]["status"] == "unresolved"),
+        "a remote system without authorized inventory corroboration remains unresolved: {eos_assessment}"
+    );
+    assert!(
+        adjacency_rows.iter().all(|row| {
+            matches!(
+                row["reverse_evidence"].as_str(),
+                Some("coverage_unknown" | "not_resolvable")
+            )
+        }),
+        "missing reciprocal production evidence must be unavailable/unknown, never positively established absence: {eos_assessment}"
+    );
+
     let recorded_gets = eos_get_requests.lock().unwrap();
     assert_eq!(recorded_gets.len(), 5, "exact fixed EOS GET sequence");
     let expected_commands = [
@@ -810,6 +974,138 @@ stderr:
         assert_eq!(request.path[0].elem.len(), 1);
         assert_eq!(request.path[0].elem[0].name, expected_commands[index]);
     }
+
+    // Real stored EOS mixed-generation assessment browser acceptance. This
+    // device is intentionally not a controlled gNMI server: no acquisition is
+    // triggered. Two vendor-shaped retained observations are persisted through
+    // the EOS producer contract, then the browser exercises the production
+    // authenticated assessment API against the independently retained families.
+    let mixed_address = "198.51.100.166:6030".to_string();
+    let mixed_target = TargetConfig {
+        address: mixed_address.clone(),
+        enabled: true,
+        vendor: Some("arista.eos".into()),
+        hostname: Some("eos-mixed".into()),
+        external_id: Some("netbox:device:eos-mixed".into()),
+        inventory_platform: Some("arista.eos".into()),
+        security: Some(GnmiSecurityMode::Plaintext),
+        ..Default::default()
+    };
+    state
+        .registry
+        .add_device_with_audit(mixed_target.clone(), "bn024-eos-mixed-browser", "test_add")
+        .expect("register EOS mixed-generation target");
+    let mixed_canonical = bonsai::registry::device_identity_key(&mixed_target);
+    let first_start = 1_767_000_000_000_000_000u64;
+    let mut first = eos_test_observation(
+        &mixed_canonical,
+        &mixed_address,
+        first_start,
+        false,
+        "collector-original",
+    );
+    first
+        .families
+        .iter_mut()
+        .find(|family| family.fact_kind == "arpnd.neighbor")
+        .expect("ARP family")
+        .acquisition_started_at_ns = None;
+    bonsai::enrichment::eos_l2::persist_observation(&store, &first)
+        .await
+        .expect("persist first EOS mixed-generation observation");
+    let second = eos_test_observation(
+        &mixed_canonical,
+        &mixed_address,
+        first_start + 20_000_000_000,
+        true,
+        "collector-successor",
+    );
+    bonsai::enrichment::eos_l2::persist_observation(&store, &second)
+        .await
+        .expect("persist mixed-generation EOS observation");
+
+    let mixed_assessment = reqwest::Client::new()
+        .get(format!(
+            "{base}/api/devices/{mixed_address}/native-interfaces/assessment"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("mixed-generation EOS assessment request");
+    assert_eq!(mixed_assessment.status(), reqwest::StatusCode::OK);
+    let mixed_assessment: Value = mixed_assessment.json().await.unwrap();
+    assert_eq!(mixed_assessment["evidence_available"], true);
+    assert_eq!(
+        mixed_assessment["promotion"], "shadow_only",
+        "mixed-generation assessment remains shadow-only: {mixed_assessment}"
+    );
+    let envelopes = mixed_assessment["envelopes"]
+        .as_array()
+        .expect("mixed-generation envelope array");
+    let arp_envelope = envelopes
+        .iter()
+        .find(|envelope| envelope["evidence_family"] == "arpnd.eos_json")
+        .expect("retained historical ARP envelope");
+    let lldp_envelope = envelopes
+        .iter()
+        .find(|envelope| envelope["evidence_family"] == "lldp.eos_json")
+        .expect("retained current LLDP envelope");
+    assert_ne!(
+        arp_envelope["originating_capture_id"], lldp_envelope["originating_capture_id"],
+        "historical ARP evidence must not inherit newer LLDP capture identity: {mixed_assessment}"
+    );
+    assert_eq!(
+        arp_envelope["local_acquisition_started_ns"],
+        Value::Null,
+        "missing historical ARP start must remain explicit: {mixed_assessment}"
+    );
+    assert!(
+        arp_envelope["provenance_limitations"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "historical provenance limitation must be disclosed on the originating family envelope: {mixed_assessment}"
+    );
+
+    let mixed_output = Command::new("npx")
+        .args([
+            "playwright",
+            "test",
+            "eos-mixed-assessment-controlled.spec.js",
+            "--config",
+            "playwright.config.js",
+            "--reporter=line",
+            "--workers=1",
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_driver"))
+        .env("BONSAI_URL", &base)
+        .env("EOS_OPERATOR_USERNAME", "xrdoperator")
+        .env("EOS_OPERATOR_PASSWORD", "xrd-operator-pass")
+        .env("EOS_DEVICE_ADDRESS", &mixed_address)
+        .env("EOS_EVIDENCE_DIR", &evidence)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn EOS mixed-generation playwright");
+    let mixed_stdout = String::from_utf8_lossy(&mixed_output.stdout);
+    let mixed_stderr = String::from_utf8_lossy(&mixed_output.stderr);
+    std::fs::write(
+        evidence.join("eos-mixed-playwright.stdout.log"),
+        mixed_stdout.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        evidence.join("eos-mixed-playwright.stderr.log"),
+        mixed_stderr.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        mixed_output.status.success(),
+        "EOS mixed-generation browser acceptance failed
+stdout:
+{mixed_stdout}
+stderr:
+{mixed_stderr}"
+    );
 
     // SR Linux positive production-path browser journey. The controlled server
     // supplies synthetic typed-protobuf model-contract payloads; this validates

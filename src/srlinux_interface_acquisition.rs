@@ -146,6 +146,15 @@ pub struct SrlinuxFamilyCapture {
     pub sync_at_ns: Option<u64>,
     #[serde(with = "ns_json::opt", default)]
     pub transport_completed_at_ns: Option<u64>,
+    /// Same-source notification event interval, when the normalized family
+    /// contains source-timestamped facts. These values are deliberately not
+    /// compared with the local acquisition interval: the clocks are separate.
+    #[serde(with = "ns_json::opt", default)]
+    pub source_event_min_ns: Option<u64>,
+    #[serde(with = "ns_json::opt", default)]
+    pub source_event_max_ns: Option<u64>,
+    #[serde(default)]
+    pub clock_qualification: crate::native_evidence::EvidenceClockQualification,
     pub response_count: usize,
     pub update_count: usize,
     pub capture_bytes: usize,
@@ -514,11 +523,59 @@ fn rfc3339_to_ns(value: &str) -> Option<u64> {
     Some(secs.saturating_mul(1_000_000_000) + u64::from(dt.timestamp_subsec_nanos()))
 }
 
+fn fact_source_event_interval(
+    facts: &[Value],
+) -> std::result::Result<(Option<u64>, Option<u64>), String> {
+    let mut min = None::<u64>;
+    let mut max = None::<u64>;
+    for value in facts {
+        let observed = value
+            .get("observed_at")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "typed fact lacks a source observation time".to_string())?;
+        let ns = rfc3339_to_ns(observed)
+            .ok_or_else(|| "typed fact source observation time is malformed".to_string())?;
+        min = Some(min.map_or(ns, |v: u64| v.min(ns)));
+        max = Some(max.map_or(ns, |v: u64| v.max(ns)));
+    }
+    Ok((min, max))
+}
+
 fn validate_retained_family_facts(
     family: &SrlinuxFamilyCapture,
     expected_device: &str,
     expected_namespace: &str,
 ) -> std::result::Result<(), String> {
+    family
+        .clock_qualification
+        .validate()
+        .map_err(|e| format!("retained family clock qualification is invalid: {e}"))?;
+    if family.source_event_min_ns.is_some() != family.source_event_max_ns.is_some() {
+        return Err("retained family source-event interval is half-populated".into());
+    }
+    if let (Some(min), Some(max)) = (family.source_event_min_ns, family.source_event_max_ns) {
+        if min > max {
+            return Err("retained family source-event interval is contradictory".into());
+        }
+        if family.clock_qualification.alignment
+            != crate::native_evidence::ClockAlignment::UnknownOffset
+        {
+            return Err(
+                "retained family source events lack explicit unknown clock-offset qualification"
+                    .into(),
+            );
+        }
+    } else if !family.typed_facts.is_empty() {
+        return Err("retained typed facts lack a family source-event interval".into());
+    } else if family.usable
+        && family.clock_qualification.alignment
+            != crate::native_evidence::ClockAlignment::NoSourceEvents
+    {
+        return Err(
+            "positive-empty retained family lacks explicit no-source-events clock qualification"
+                .into(),
+        );
+    }
     for value in &family.typed_facts {
         let fact: crate::typed_facts::TypedFact = serde_json::from_value(value.clone())
             .map_err(|_| "retained typed fact is not a valid typed-fact document".to_string())?;
@@ -571,9 +628,15 @@ fn validate_retained_family_facts(
         let Some(observed_ns) = rfc3339_to_ns(&fact.observed_at) else {
             return Err("retained typed fact observation time is malformed".into());
         };
-        if observed_ns > family.completed_at_ns {
+        // `observed_at` is device notification source time, while
+        // completion/receipt fields use the local acquisition clock. They are
+        // intentionally never ordered against one another. A fact may only be
+        // checked inside the same source-event interval carried by its family.
+        if let (Some(min), Some(max)) = (family.source_event_min_ns, family.source_event_max_ns)
+            && (observed_ns < min || observed_ns > max)
+        {
             return Err(
-                "retained typed fact observation time is later than family completion".into(),
+                "retained typed fact source observation time is outside its family source-event interval".into(),
             );
         }
         if fact.trust != crate::typed_facts::TrustClass::DeviceAsserted
@@ -731,17 +794,16 @@ pub fn validate_capture_contract(
             validate_retained_family_facts(family, expected_device, expected_namespace)?;
         }
     }
+    let usable_families = usize::from(capture.interface_family.usable)
+        + usize::from(capture.network_instance_family.usable);
     match capture.outcome.as_str() {
         "completed_within_scope" => {
-            if !capture.exact_artifact
-                || !capture.interface_family.usable
-                || !capture.network_instance_family.usable
-            {
+            if !capture.exact_artifact || usable_families != 2 {
                 return Err("batch completion contradicts family usability".into());
             }
         }
         "partial" => {
-            if capture.interface_family.usable == capture.network_instance_family.usable {
+            if usable_families != 1 {
                 return Err("partial batch outcome contradicts family usability".into());
             }
         }
@@ -757,7 +819,18 @@ pub fn validate_capture_contract(
         | "malformed_source_records"
         | "no_usable_records"
         | "truncated"
-        | "persistence_failed" => {}
+        | "persistence_failed" => {
+            // A failed/cancelled/otherwise non-admissible batch is retained
+            // as attempt evidence only. It must never introduce a newly usable
+            // family that a later read could mistake for current evidence.
+            // Previously retained independent family evidence remains owned by
+            // the observation transaction and is outside this batch's payload.
+            if usable_families != 0 {
+                return Err(
+                    "non-admissible batch outcome carries newly usable family evidence".into(),
+                );
+            }
+        }
         _ => return Err("capture outcome is outside the bounded outcome vocabulary".into()),
     }
     Ok(())
@@ -969,6 +1042,10 @@ async fn capture_family(
         last_response_received_at_ns: transport.last_response_received_at_ns,
         sync_at_ns: transport.sync_at_ns,
         transport_completed_at_ns: Some(transport.transport_completed_at_ns),
+        source_event_min_ns: None,
+        source_event_max_ns: None,
+        clock_qualification:
+            crate::native_evidence::EvidenceClockQualification::local_acquisition_only(),
         response_count: transport.response_count,
         update_count: transport.update_count,
         capture_bytes: transport.capture_bytes,
@@ -1062,6 +1139,39 @@ fn family_from_normalization(
         return family;
     }
 
+    match fact_source_event_interval(facts) {
+        Ok((min, max)) => {
+            family.source_event_min_ns = min;
+            family.source_event_max_ns = max;
+            family.clock_qualification = if min.is_some() {
+                crate::native_evidence::EvidenceClockQualification::unknown_device_offset()
+            } else {
+                crate::native_evidence::EvidenceClockQualification::no_source_events()
+            };
+        }
+        Err(detail) => {
+            family.source_event_min_ns = None;
+            family.source_event_max_ns = None;
+            family.clock_qualification =
+                crate::native_evidence::EvidenceClockQualification::local_acquisition_only();
+            family.outcome = "malformed_source_records".into();
+            family.failure_detail = Some(format!(
+                "{} family source observation time could not be validated: {detail}",
+                family.family
+            ));
+            family
+                .completeness
+                .insert("normalization_outcome".into(), "invalid_input".into());
+            family
+                .completeness
+                .insert("population_completeness".into(), "unavailable".into());
+            family.completeness.insert(
+                "latest_usable_evidence".into(),
+                "not_usable_failed_attempt".into(),
+            );
+            family.usable = false;
+        }
+    }
     family.typed_facts = facts.to_vec();
     family.normalizer_id = report
         .get("normalizer_id")
@@ -1275,6 +1385,10 @@ fn preflight_family(
         last_response_received_at_ns: None,
         sync_at_ns: None,
         transport_completed_at_ns: None,
+        source_event_min_ns: None,
+        source_event_max_ns: None,
+        clock_qualification:
+            crate::native_evidence::EvidenceClockQualification::local_acquisition_only(),
         response_count: 0,
         update_count: 0,
         capture_bytes: 0,
@@ -1849,9 +1963,9 @@ pub async fn persist_capture_evidence(
                 }
             }
             if represented_exact {
-                // Durable no-op. Do not update top-level observation replay or
-                // freshness metadata: in mixed-generation retention that would
-                // falsely refresh an unrelated older family.
+                // Observation-preserving replay. Do not update top-level
+                // observation replay or freshness metadata: in mixed-generation
+                // retention that would falsely refresh an unrelated older family.
                 return Ok((Vec::new(), SrlinuxEvidenceWriteDisposition::ReplayedSameCapture));
             }
 
@@ -2745,6 +2859,13 @@ mod production_path_tests {
             last_response_received_at_ns: Some(completed_ns),
             sync_at_ns: Some(completed_ns),
             transport_completed_at_ns: Some(completed_ns),
+            source_event_min_ns: (facts > 0).then_some(completed_ns),
+            source_event_max_ns: (facts > 0).then_some(completed_ns),
+            clock_qualification: if facts > 0 {
+                crate::native_evidence::EvidenceClockQualification::unknown_device_offset()
+            } else {
+                crate::native_evidence::EvidenceClockQualification::no_source_events()
+            },
             response_count: 1,
             update_count: facts,
             capture_bytes: 10,
@@ -2862,6 +2983,56 @@ mod production_path_tests {
             shadow_only: true,
             non_atomic_snapshot_disclosure: "independent".into(),
         }
+    }
+
+    #[test]
+    fn source_time_ahead_of_local_acquisition_clock_remains_structurally_valid() {
+        let mut capture = stored_capture(
+            "cap-clock",
+            "device-a",
+            20,
+            "completed_within_scope",
+            "completed_within_scope",
+        );
+        let future_ns = capture.interface_family.completed_at_ns + 5_000_000_000;
+        let fact_value = capture.interface_family.typed_facts[0].clone();
+        let mut fact: crate::typed_facts::TypedFact = serde_json::from_value(fact_value).unwrap();
+        fact.observed_at = rfc3339_from_ns(future_ns);
+        fact.seal();
+        capture.interface_family.typed_facts[0] = serde_json::to_value(fact).unwrap();
+        capture.interface_family.source_event_min_ns =
+            Some(capture.interface_family.completed_at_ns);
+        capture.interface_family.source_event_max_ns = Some(future_ns);
+        capture.interface_family.clock_qualification =
+            crate::native_evidence::EvidenceClockQualification::unknown_device_offset();
+        validate_capture_contract(&capture, "device-a", "default")
+            .expect("source clock ahead of local acquisition clock is qualified, not invalid");
+        assert_eq!(
+            capture.interface_family.clock_qualification.alignment,
+            crate::native_evidence::ClockAlignment::UnknownOffset
+        );
+    }
+
+    #[test]
+    fn non_admissible_batch_outcome_rejects_newly_usable_family() {
+        let mut capture = stored_capture(
+            "cap-negative-usability",
+            "device-a",
+            20,
+            "completed_within_scope",
+            "completed_within_scope",
+        );
+        capture.outcome = "failed".into();
+        let err = validate_capture_contract(&capture, "device-a", "default")
+            .expect_err("failed batch cannot introduce usable evidence");
+        assert!(err.contains("non-admissible batch"), "{err}");
+
+        capture.interface_family.usable = false;
+        capture.interface_family.outcome = "transport_failed".into();
+        capture.network_instance_family.usable = false;
+        capture.network_instance_family.outcome = "transport_failed".into();
+        validate_capture_contract(&capture, "device-a", "default")
+            .expect("failed batch with no newly usable family is legitimate attempt evidence");
     }
 
     #[tokio::test]
@@ -3014,6 +3185,10 @@ mod production_path_tests {
         );
         empty.interface_family.typed_facts.clear();
         empty.interface_family.update_count = 0;
+        empty.interface_family.source_event_min_ns = None;
+        empty.interface_family.source_event_max_ns = None;
+        empty.interface_family.clock_qualification =
+            crate::native_evidence::EvidenceClockQualification::no_source_events();
         if let Some(report) = empty
             .interface_family
             .normalization
