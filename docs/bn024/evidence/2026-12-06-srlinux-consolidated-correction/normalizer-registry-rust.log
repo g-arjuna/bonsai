@@ -1,0 +1,11 @@
+
+running 6 tests
+test normalizer_registry::tests::standalone_frr_json_rejects_wrong_release_and_namespace ... ok
+test normalizer_registry::tests::builtin_cli_profile_is_not_release_qualified ... ok
+test normalizer_registry::tests::same_git_version_with_different_build_artifact_is_not_qualified ... ok
+test normalizer_registry::tests::wrong_observation_input_shape_fails_closed ... ok
+test normalizer_registry::tests::xrd_openconfig_fixture_dispatch_is_experimental_shadow_only ... ok
+test normalizer_registry::tests::standalone_frr_json_exact_release_dispatch_is_qualified_and_shadow_only ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1305 filtered out; finished in 0.00s
+

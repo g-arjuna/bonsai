@@ -1,0 +1,20 @@
+
+Running 16 tests using 1 worker
+
+[1/16] native_eos_l2.spec.js:140:1 › operator sees multifamily shadow evidence and bounded qualification language
+[2/16] native_eos_l2.spec.js:156:1 › mixed retained family capture generations are explicit and not atomic snapshot evidence
+[3/16] native_eos_l2.spec.js:163:1 › malformed successful retrieval response is a contract error, not empty evidence
+[4/16] native_eos_l2.spec.js:170:1 › denied evidence access is explicit and never becomes positive empty evidence
+[5/16] native_eos_l2.spec.js:177:1 › switching devices fences stale EOS facts out of the next device view
+[6/16] native_eos_l2.spec.js:191:1 › delayed collection response is fenced when device selection changes
+[7/16] native_eos_l2.spec.js:208:1 › denied post-collection refresh suppresses the success claim and clears prior evidence
+[8/16] native_eos_l2.spec.js:219:1 › first partial acquisition remains prominently partial rather than complete coverage
+[9/16] native_eos_l2.spec.js:227:1 › previous complete evidence retained after a partial newer batch is explicit
+[10/16] native_eos_l2.spec.js:235:1 › genuine positive-empty replacement is distinguished from missing or failed evidence
+[11/16] native_eos_l2.spec.js:242:1 › explicit acquisition ineligibility removes collection affordance and preserves read-only evidence
+[12/16] native_eos_l2.spec.js:250:1 › viewer receives read-only evidence without collection affordance
+[13/16] native_eos_l2.spec.js:257:1 › malformed latest-attempt lifecycle metadata fails structural validation
+[14/16] native_eos_l2.spec.js:263:1 › foreign lifecycle identity is rejected rather than rendered as this device evidence
+[15/16] native_eos_l2.spec.js:269:1 › display-limit disclosure does not claim the visible rows are the complete population
+[16/16] native_eos_l2.spec.js:276:1 › failed acquisition remains explicit and a successful retry replaces the failure state
+  16 passed (11.1s)

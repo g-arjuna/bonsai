@@ -1,0 +1,136 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: sh -c env CARGO_BUILD_JOBS=2 cargo test -p bonsai --profile ci --lib srlinux --offline -- --nocapture && env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test bn02404_native_interface_api --profile ci --offline -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-srlinux)
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `remove_entity_facts_for_kind` is never used
+    --> src/enrichment/eos_l2.rs:3482:8
+     |
+3482 |     fn remove_entity_facts_for_kind(observation: &mut EosL2Observation, fact_kind: &str) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib test) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 6m 12s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 30 tests
+test srlinux_interface_acquisition::production_path_tests::fixed_manual_snapshot_requires_both_native_family_paths ... ok
+test srlinux_interface_acquisition::production_path_tests::exact_artifact_disabled_and_conflicting_platform_all_reject_before_network ... ok
+test srlinux_interface_acquisition::production_path_tests::cancellation_during_first_family_stops_batch_before_second_family ... ok
+test srlinux_native_interfaces::tests::contradictory_cross_instance_membership_is_not_positively_presented ... ok
+test srlinux_native_interfaces::tests::contradictory_same_entity_object_updates_make_family_unusable ... ok
+test srlinux_native_interfaces::tests::duplicate_json_keys_are_rejected_before_map_decoding ... ok
+test srlinux_native_interfaces::tests::excessive_json_nesting_is_rejected_as_resource_exhaustion ... ok
+test srlinux_native_interfaces::tests::failed_network_instance_family_does_not_erase_interface_normalization ... ok
+test srlinux_native_interfaces::tests::foreign_module_type_identity_is_not_recognized_by_local_suffix ... ok
+test srlinux_native_interfaces::tests::foreign_namespace_is_not_accepted_as_interface_evidence ... ok
+test srlinux_native_interfaces::tests::foreign_or_invalid_path_module_representation_of_consumed_leaf_is_not_missing ... ok
+test srlinux_native_interfaces::tests::genuine_style_module_prefixed_object_paths_without_response_origin_are_accepted ... ok
+test srlinux_native_interfaces::tests::key_payload_mismatch_is_rejected ... ok
+test srlinux_native_interfaces::tests::legacy_attachment_key_without_interface_ref_is_not_positive_subinterface_identity ... ok
+test srlinux_native_interfaces::tests::malformed_attachment_containers_are_distinct_from_absent_or_empty_population ... ok
+test srlinux_native_interfaces::tests::malformed_envelope_metadata_is_not_equivalent_to_omission ... ok
+test srlinux_native_interfaces::tests::malformed_ip_ethernet_and_optional_field_semantics_are_explicit ... ok
+test srlinux_native_interfaces::tests::missing_terminal_sync_is_incomplete_not_positive_empty ... ok
+test srlinux_native_interfaces::tests::opaque_legacy_attachment_key_is_not_split_or_cross_checked_when_interface_ref_is_exact ... ok
+test srlinux_native_interfaces::tests::output_fact_budget_is_enforced_before_base_and_family_accounting_is_local ... ok
+test srlinux_native_interfaces::tests::positive_structured_interfaces_addresses_and_attachments ... ok
+test srlinux_native_interfaces::tests::simultaneous_qualified_and_unqualified_consumed_leaf_is_contradictory ... ok
+test srlinux_native_interfaces::tests::unqualified_foreign_augmentation_and_unknown_extension_contracts_are_distinct ... ok
+test srlinux_interface_acquisition::production_path_tests::missing_required_native_model_fails_closed_before_that_family_subscribes ... ok
+test srlinux_interface_acquisition::production_path_tests::cancellation_after_first_success_during_second_family_blocks_partial_publication ... ok
+test srlinux_interface_acquisition::production_path_tests::production_once_path_uses_two_exact_native_scopes_and_preserves_independent_facts ... ok
+test srlinux_interface_acquisition::production_path_tests::malformed_network_instance_family_does_not_poison_valid_interface_family ... ok
+test srlinux_interface_acquisition::production_path_tests::cancelled_capture_publication_retains_failed_attempt_without_current_evidence ... ok
+test srlinux_interface_acquisition::production_path_tests::durable_independent_family_lifecycle_reopen_replay_and_failed_family_fence ... ok
+test srlinux_interface_acquisition::production_path_tests::durable_positive_empty_family_can_replace_prior_populated_family ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 1281 filtered out; finished in 5.03s
+
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-srlinux)
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `current_eligibility_json` is never used
+   --> src/http_server/eos_interfaces.rs:231:4
+    |
+231 | fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 6m 21s
+     Running tests/bn02404_native_interface_api.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn02404_native_interface_api-6781a410a7b0bc94)
+
+running 44 tests
+test canonical_identity_prevents_address_reuse_or_fact_transfer ... ok
+test degraded_interpretation_preserves_last_usable_evidence ... ok
+test concurrent_persistence_admits_newer_epoch_regardless_of_completion_order ... ok
+test eos_l2_authenticated_api_collects_exact_fixed_gnmi_cli_contract_and_retrieves_shadow ... ok
+test authorized_api_produces_positive_operational_neighbor_analysis ... ok
+test eos_l2_api_negative_controls_fail_closed ... ok
+test eos_l2_native_management_scope_matrix_is_not_widened_by_tenant_or_vrf_grants ... ok
+test eos_l2_explicit_authority_matrix_and_remote_assignment_fail_closed_before_network ... ok
+test failed_family_preserves_unrelated_last_good_and_positive_empty_can_replace_populated_vlan ... ok
+test interface_failure_does_not_discard_independently_valid_l2_families ... ok
+test authorized_device_surface_exposes_bounded_shadow_evidence_and_staleness ... ok
+test operator_collects_live_frr_shadow_evidence_through_production_api ... ignored, requires authorized live FRR lab, credential env and pinned SSH host key
+test eos_l2_independent_family_failure_preserves_other_usable_shadow_evidence ... ok
+test nonempty_vlan_facts_survive_production_construction_and_persistence ... ok
+test newer_interface_evidence_does_not_refresh_older_retained_vlan_evidence ... ok
+test invalid_stored_observation_is_not_presented_as_missing_evidence ... ok
+test production_constructor_rejects_contradictory_mandatory_version_evidence ... ok
+test per_family_retention_truncation_is_explicit_and_does_not_starve_l2_families ... ok
+test observation_older_than_operational_freshness_window_is_not_current_analysis ... ok
+test operator_surface_exposes_multifamily_coverage_and_bounded_l2_evidence ... ok
+test positive_empty_interface_population_is_coverage_not_a_fabricated_fact ... ok
+test pr89_interface_only_observation_remains_readable_replaceable_and_restart_safe ... ok
+test removal_invalidates_evidence_without_permanently_poisoning_identity ... ok
+test shadow_observation_and_acquisition_state_survive_store_restart ... ok
+test eos_l2_inflight_inventory_authority_mutation_is_not_admitted_as_current_evidence ... ok
+
+thread 'srlinux_lossless_nanosecond_api_transport_uses_decimal_strings' (834549) panicked at tests/bn02404_native_interface_api.rs:4510:10:
+persist high-precision evidence: candidate SR Linux capture failed evidence validation: family provenance does not agree with its originating batch
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test srlinux_lossless_nanosecond_api_transport_uses_decimal_strings ... FAILED
+test scoped_authorization_and_failed_attempt_visibility_are_enforced ... ok
+test stale_failure_success_and_exact_replay_are_fenced_at_persistence_boundary ... ok
+test eos_l2_inflight_explicit_revocation_and_credential_rotation_are_not_admitted ... ok
+test tampered_family_coverage_and_raw_output_are_rejected ... ok
+test srlinux_api_authorization_scope_and_independent_shadow_retrieval_are_enforced ... ok
+test srlinux_missing_remote_and_malformed_retained_evidence_fail_closed ... ok
+test srlinux_retained_fact_identity_and_family_slots_fail_closed_through_retrieval ... ok
+test xrd_openconfig_collect_follows_inventory_acquisition_authority ... ok
+test xrd_openconfig_api_authorization_scope_and_shadow_retrieval_are_enforced ... ok
+test xrd_openconfig_foreign_or_contradictory_retained_identity_fails_closed ... ok
+test xrd_openconfig_malformed_retained_evidence_is_explicit_not_empty ... ok
+test transport_failure_excludes_stale_last_good_from_current_operational_analysis ... ok
+test srlinux_bounded_large_retained_population_remains_retrievable ... ok
+test xrd_openconfig_remote_collector_assignment_fails_closed_without_local_fallback ... ok
+test xrd_openconfig_missing_device_and_missing_evidence_are_explicit ... ok
+test xrd_openconfig_prior_usable_evidence_survives_newer_failed_attempt_retrieval ... ok
+test xrd_openconfig_inflight_effective_authority_fencing_is_exact ... ok
+test xrd_openconfig_legitimate_failed_attempts_remain_retrievable ... ok
+
+failures:
+
+failures:
+    srlinux_lossless_nanosecond_api_transport_uses_decimal_strings
+
+test result: FAILED. 42 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 55.60s
+

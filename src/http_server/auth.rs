@@ -1408,7 +1408,8 @@ fn required_role(method: &str, path: &str) -> Role {
             || (path.starts_with("/api/devices/")
                 && (path.contains("/native-interfaces/frr")
                     || path.contains("/native-interfaces/eos-l2")
-                    || path.contains("/native-interfaces/xrd-openconfig")))
+                    || path.contains("/native-interfaces/xrd-openconfig")
+                    || path.contains("/native-interfaces/srlinux-native")))
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
             || (path.starts_with("/api/devices/") && path.contains("/failure-investigations"))
@@ -1904,7 +1905,8 @@ pub async fn auth_middleware(
         let native_interface_route = path.starts_with("/api/devices/")
             && (path.contains("/native-interfaces/frr")
                 || path.contains("/native-interfaces/eos-l2")
-                || path.contains("/native-interfaces/xrd-openconfig"));
+                || path.contains("/native-interfaces/xrd-openconfig")
+                || path.contains("/native-interfaces/srlinux-native"));
         let igp_evidence_route =
             path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");
         let oi5_reconciliation_route =

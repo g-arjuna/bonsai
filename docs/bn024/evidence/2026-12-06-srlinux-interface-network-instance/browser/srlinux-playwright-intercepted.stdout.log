@@ -1,0 +1,17 @@
+
+Running 13 tests using 1 worker
+
+[1/13] native_srlinux_interfaces.spec.js:232:1 › operator sees structured hierarchy, addresses, configured network-instance attachment, and collects once
+[2/13] native_srlinux_interfaces.spec.js:252:1 › viewer can inspect but cannot collect
+[3/13] native_srlinux_interfaces.spec.js:260:1 › unsupported artifact is explicit and collection action is withheld
+[4/13] native_srlinux_interfaces.spec.js:268:1 › missing evidence remains distinct from positive-empty family evidence
+[5/13] native_srlinux_interfaces.spec.js:275:1 › positive-empty family populations are explicit scoped observations
+[6/13] native_srlinux_interfaces.spec.js:283:1 › partial latest attempt is not rendered as complete current evidence
+[7/13] native_srlinux_interfaces.spec.js:290:1 › malformed successful retrieval response is a contract error, not empty evidence
+[8/13] native_srlinux_interfaces.spec.js:298:1 › mismatched retained device identity is rejected rather than rendered
+[9/13] native_srlinux_interfaces.spec.js:305:1 › duplicate collection clicks are admission-suppressed to one request
+[10/13] native_srlinux_interfaces.spec.js:315:1 › failed collection clears busy state and successful retry remains possible
+[11/13] native_srlinux_interfaces.spec.js:328:1 › malformed successful collection response is a contract error, not positive evidence
+[12/13] native_srlinux_interfaces.spec.js:337:1 › switching devices fences stale SR Linux facts out of the next device view
+[13/13] native_srlinux_interfaces.spec.js:354:1 › denied SR Linux evidence access remains explicit rather than empty or healthy
+  13 passed (8.8s)

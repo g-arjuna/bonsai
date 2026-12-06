@@ -26,6 +26,10 @@ use crate::nos_features::{
     AcquisitionKind, FeatureStatus, HardwareScope, ProfileRegistry, PromotionState,
     ReleaseConstraint, Selection, SelectionReceipt, SoftwareRelease,
 };
+use crate::srlinux_native_interfaces::{
+    SRLINUX_MAPPING_REVISION, SRLINUX_PARSER_REVISION, SrlinuxNativeObservation,
+    SrlinuxNormalizationBreakdown, normalize_srlinux_native_interfaces_with_breakdown,
+};
 use crate::xrd_openconfig_interfaces::{
     XRD_OC_MAPPING_REVISION, XRD_OC_PARSER_REVISION, XrdOpenConfigInterfaceObservation,
     normalize_xrd_openconfig_interfaces,
@@ -45,6 +49,9 @@ pub enum NormalizerKind {
     /// `interface_xrd_openconfig_normalizer` — Cisco XRd OpenConfig
     /// gNMI subscribe-once interface state.
     InterfaceXrdOpenConfig,
+    /// `interface_srlinux_native_normalizer` — Nokia SR Linux native
+    /// interface/subinterface/addressing plus network-instance families.
+    InterfaceSrlinuxNative,
 }
 
 /// Smallest useful versioned input extension for the interface feature:
@@ -54,6 +61,7 @@ pub enum InterfaceObservationInput<'a, 'src> {
     CliPair(&'a InterfaceObservation<'src>),
     FrrJson(&'a FrrInterfaceJsonObservation<'src>),
     XrdOpenConfig(&'a XrdOpenConfigInterfaceObservation<'src>),
+    SrlinuxNative(&'a SrlinuxNativeObservation<'src>),
 }
 
 /// One registered normalizer binding.
@@ -185,6 +193,9 @@ pub enum ExecutionQualification {
 /// `PromotionState::Active` on profile data.
 pub struct NormalizerRun {
     pub output: NormalizationOutput,
+    /// Exact per-family accounting produced by the same SR Linux normalization
+    /// execution as `output`. `None` for other input formats.
+    pub srlinux_family_breakdown: Option<SrlinuxNormalizationBreakdown>,
     /// Always true: promotion beyond shadow requires the separate
     /// qualification, authorization and projection gates.
     pub shadow_only: bool,
@@ -256,6 +267,18 @@ impl NormalizerRegistry {
                     acquisition_kind: AcquisitionKind::Gnmi,
                     acquisition_contracts: &["xrd_openconfig_gnmi_subscribe_once_interfaces"],
                 },
+                NormalizerEntry {
+                    id: "interface_srlinux_native_normalizer",
+                    kind: NormalizerKind::InterfaceSrlinuxNative,
+                    qualified_families: &["nokia.srlinux", "nokia_srlinux"],
+                    normalizer_revision: SRLINUX_PARSER_REVISION,
+                    mapping_revision: SRLINUX_MAPPING_REVISION,
+                    acquisition_kind: AcquisitionKind::Gnmi,
+                    acquisition_contracts: &[
+                        crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT,
+                        crate::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT,
+                    ],
+                },
             ],
         }
     }
@@ -278,7 +301,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrCli,
             None,
             DispatchMode::Qualified,
-            |limits| normalize_with_limits(obs, limits),
+            |limits| (normalize_with_limits(obs, limits), None),
         )
     }
 
@@ -303,7 +326,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrCli,
             None,
             DispatchMode::Experimental,
-            |limits| normalize_with_limits(obs, limits),
+            |limits| (normalize_with_limits(obs, limits), None),
         )
     }
 
@@ -322,6 +345,9 @@ impl NormalizerRegistry {
             }
             InterfaceObservationInput::XrdOpenConfig(obs) => {
                 self.dispatch_xrd_openconfig(receipt, feature, obs)
+            }
+            InterfaceObservationInput::SrlinuxNative(obs) => {
+                self.dispatch_srlinux_native(receipt, feature, obs)
             }
         }
     }
@@ -343,6 +369,9 @@ impl NormalizerRegistry {
             InterfaceObservationInput::XrdOpenConfig(obs) => {
                 self.dispatch_xrd_openconfig_experimental(receipt, feature, obs)
             }
+            InterfaceObservationInput::SrlinuxNative(obs) => {
+                self.dispatch_srlinux_native_experimental(receipt, feature, obs)
+            }
         }
     }
 
@@ -361,7 +390,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrJson,
             Some(obs.acquisition_contract),
             DispatchMode::Qualified,
-            |limits| normalize_frr_interface_json(obs, limits),
+            |limits| (normalize_frr_interface_json(obs, limits), None),
         )
     }
 
@@ -380,7 +409,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrJson,
             Some(obs.acquisition_contract),
             DispatchMode::Experimental,
-            |limits| normalize_frr_interface_json(obs, limits),
+            |limits| (normalize_frr_interface_json(obs, limits), None),
         )
     }
 
@@ -402,7 +431,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceXrdOpenConfig,
             Some(obs.acquisition_contract),
             DispatchMode::Qualified,
-            |limits| normalize_xrd_openconfig_interfaces(obs, limits),
+            |limits| (normalize_xrd_openconfig_interfaces(obs, limits), None),
         )
     }
 
@@ -421,7 +450,54 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceXrdOpenConfig,
             Some(obs.acquisition_contract),
             DispatchMode::Experimental,
-            |limits| normalize_xrd_openconfig_interfaces(obs, limits),
+            |limits| (normalize_xrd_openconfig_interfaces(obs, limits), None),
+        )
+    }
+
+    /// Qualified dispatch of Nokia SR Linux native interface and
+    /// network-instance families.
+    pub fn dispatch_srlinux_native(
+        &self,
+        receipt: &SelectionReceipt,
+        feature: &str,
+        obs: &SrlinuxNativeObservation,
+    ) -> Result<NormalizerRun, DispatchError> {
+        self.dispatch_inner(
+            receipt,
+            feature,
+            &obs.context,
+            None,
+            NormalizerKind::InterfaceSrlinuxNative,
+            Some(crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT),
+            DispatchMode::Qualified,
+            |limits| {
+                let (output, breakdown) =
+                    normalize_srlinux_native_interfaces_with_breakdown(obs, limits);
+                (output, Some(breakdown))
+            },
+        )
+    }
+
+    /// Explicit experimental dispatch of Nokia SR Linux native families.
+    pub fn dispatch_srlinux_native_experimental(
+        &self,
+        receipt: &SelectionReceipt,
+        feature: &str,
+        obs: &SrlinuxNativeObservation,
+    ) -> Result<NormalizerRun, DispatchError> {
+        self.dispatch_inner(
+            receipt,
+            feature,
+            &obs.context,
+            None,
+            NormalizerKind::InterfaceSrlinuxNative,
+            Some(crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT),
+            DispatchMode::Experimental,
+            |limits| {
+                let (output, breakdown) =
+                    normalize_srlinux_native_interfaces_with_breakdown(obs, limits);
+                (output, Some(breakdown))
+            },
         )
     }
 
@@ -437,7 +513,7 @@ impl NormalizerRegistry {
         invoke: F,
     ) -> Result<NormalizerRun, DispatchError>
     where
-        F: FnOnce(NormalizerLimits) -> NormalizationOutput,
+        F: FnOnce(NormalizerLimits) -> (NormalizationOutput, Option<SrlinuxNormalizationBreakdown>),
     {
         let Selection::Selected(profile) = receipt.selection() else {
             return Err(DispatchError::NotExecutableSelection);
@@ -520,7 +596,9 @@ impl NormalizerRegistry {
             }
         } else if !matches!(
             entry.kind,
-            NormalizerKind::InterfaceFrrJson | NormalizerKind::InterfaceXrdOpenConfig
+            NormalizerKind::InterfaceFrrJson
+                | NormalizerKind::InterfaceXrdOpenConfig
+                | NormalizerKind::InterfaceSrlinuxNative
         ) {
             return Err(DispatchError::PlatformNotQualified {
                 platform: profile.platform_family.clone(),
@@ -647,7 +725,7 @@ impl NormalizerRegistry {
                 .min(usize::try_from(v).unwrap_or(usize::MAX));
         }
 
-        let output = invoke(limits);
+        let (output, srlinux_family_breakdown) = invoke(limits);
         if flag.promotion == PromotionState::Active {
             limitations.push(
                 "declared PromotionState::Active ignored at this stage; output remains shadow-only"
@@ -656,6 +734,7 @@ impl NormalizerRegistry {
         }
         Ok(NormalizerRun {
             output,
+            srlinux_family_breakdown,
             shadow_only: true,
             qualification: match mode {
                 DispatchMode::Qualified => ExecutionQualification::Qualified,
@@ -703,6 +782,9 @@ fn input_kind_label(kind: NormalizerKind) -> &'static str {
         NormalizerKind::InterfaceFrrCli => "frr_cli_command_pair",
         NormalizerKind::InterfaceFrrJson => "frr_show_interface_json",
         NormalizerKind::InterfaceXrdOpenConfig => "xrd_openconfig_gnmi_interfaces",
+        NormalizerKind::InterfaceSrlinuxNative => {
+            "srlinux_native_gnmi_interfaces_network_instances"
+        }
     }
 }
 
