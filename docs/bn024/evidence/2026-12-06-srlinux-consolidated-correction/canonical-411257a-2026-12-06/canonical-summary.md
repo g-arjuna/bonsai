@@ -21,7 +21,7 @@ Outcome: **PASS** (`ALL REQUESTED GATES PASSED`).
     l0 l1 l2 l3
 ```
 
-The command was executed in trusted-local container mode through the existing shared build lane with the prebuilt, content-verified Ladybug native dependency. The raw output is `canonical-l0-l3.log` (SHA-256 `8ed6729109a4115aa052a58174c65a81120919111f116536c27bb2979f4b89d1`, 3,891 lines / 285,080 bytes). `time.log` SHA-256 is `4d5857c4a0864c31acc5151d4dfa972366efa2f4bc0b8d9bbcb3b63fa222589d`; `resource-samples.csv` SHA-256 is `a3cbe1f65cf0f2af06a76146bbe9f8980d8a8a86533faadd044117a74aa7cb6d`.
+The command was executed in trusted-local container mode through the existing shared build lane with the prebuilt, content-verified Ladybug native dependency. The raw output is `canonical-l0-l3.log` (SHA-256 `8ed6729109a4115aa052a58174c65a81120919111f116536c27bb2979f4b89d1`, 3,891 lines / 285,080 bytes). `time.log` SHA-256 is `4d5857c4a0864c31acc5151d4dfa972366efa2f4bc0b8d9bbcb3b63fa222589d`; `resource-samples.csv` (container-active samples plus the first post-exit no-container marker) SHA-256 is `36445b21d68ab73ffb4fd33491eb71a63d4626c970a0f0a89a6798fe0b36cf26`.
 
 ## Gate outcomes
 

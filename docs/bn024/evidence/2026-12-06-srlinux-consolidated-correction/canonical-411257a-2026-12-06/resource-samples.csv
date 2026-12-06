@@ -181,26 +181,3 @@ utc,container,mem_usage,mem_percent,cpu_percent,host_mem_available_mb
 2026-12-06T09:51:29Z,bonsai-ci-gates-863104,2.38GiB / 24GiB,9.92%,99.38%,34671
 2026-12-06T09:51:46Z,bonsai-ci-gates-863104,1.343GiB / 24GiB,5.60%,1.22%,35911
 2026-12-06T09:52:04Z,no-container,,,,36009
-2026-12-06T09:52:21Z,no-container,,,,36091
-2026-12-06T09:52:38Z,no-container,,,,36056
-2026-12-06T09:52:55Z,no-container,,,,36163
-2026-12-06T09:53:12Z,no-container,,,,36576
-2026-12-06T09:53:29Z,no-container,,,,36608
-2026-12-06T09:53:46Z,no-container,,,,36593
-2026-12-06T09:54:03Z,no-container,,,,36468
-2026-12-06T09:54:20Z,no-container,,,,36556
-2026-12-06T09:54:37Z,no-container,,,,36602
-2026-12-06T09:54:54Z,no-container,,,,36601
-2026-12-06T09:55:11Z,no-container,,,,36561
-2026-12-06T09:55:28Z,no-container,,,,36531
-2026-12-06T09:55:46Z,no-container,,,,36448
-2026-12-06T09:56:03Z,no-container,,,,36320
-2026-12-06T09:56:20Z,no-container,,,,36331
-2026-12-06T09:56:37Z,no-container,,,,36319
-2026-12-06T09:56:54Z,no-container,,,,36429
-2026-12-06T09:57:11Z,no-container,,,,36324
-2026-12-06T09:57:28Z,no-container,,,,36291
-2026-12-06T09:57:45Z,no-container,,,,36422
-2026-12-06T09:58:02Z,no-container,,,,36327
-2026-12-06T09:58:19Z,no-container,,,,36376
-2026-12-06T09:58:36Z,no-container,,,,36291
