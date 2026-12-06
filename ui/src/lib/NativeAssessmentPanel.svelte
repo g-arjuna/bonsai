@@ -1,7 +1,8 @@
 <script>
+  import { onDestroy } from 'svelte';
   import { absoluteTime, relativeTime } from '$lib/timeutil.js';
 
-  let { address, refreshToken = 0 } = $props();
+  let { address, refreshToken = 0, expectedCanonicalDevice = '' } = $props();
   let seenRefreshToken = 0;
 
   let assessment = $state(null);
@@ -9,6 +10,7 @@
   let error = $state('');
   let requestedFor = $state('');
   let generation = 0;
+  let activeController = null;
 
   function errorText(status, text) {
     if (status === 401 || status === 403) return 'Native assessment evidence is denied for this scope or role.';
@@ -17,23 +19,117 @@
     return 'Native assessment request failed.';
   }
 
-  function validPayload(value) {
-    return value
-      && typeof value === 'object'
-      && typeof value.canonical_device === 'string'
-      && value.assessment
-      && typeof value.assessment === 'object'
-      && value.assessment.interface_relationships
-      && typeof value.assessment.interface_relationships === 'object';
+  function isPlainObject(value) {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
   }
+
+  function validEnvelope(value) {
+    const completeness = new Set([
+      'complete_scoped_population', 'positive_empty_population', 'partially_usable_population',
+      'malformed_population', 'resource_truncated_population', 'unsupported_population',
+      'unavailable_population', 'unknown_population'
+    ]);
+    return isPlainObject(value)
+      && value.schema === 'bonsai-native-evidence-envelope-v1'
+      && typeof value.canonical_device === 'string'
+      && typeof value.vendor === 'string'
+      && typeof value.evidence_family === 'string'
+      && typeof value.originating_capture_id === 'string'
+      && (value.collector_id === undefined || value.collector_id === null || typeof value.collector_id === 'string')
+      && typeof value.capture_digest === 'string'
+      && typeof value.usable === 'boolean'
+      && value.shadow_only === true
+      && completeness.has(value.population_completeness)
+      && (value.provenance_limitations === undefined || Array.isArray(value.provenance_limitations))
+      && (value.resource_limitations === undefined || Array.isArray(value.resource_limitations));
+  }
+
+  function validAssessmentRows(value) {
+    return Array.isArray(value.interfaces)
+      && Array.isArray(value.network_instance_attachments)
+      && Array.isArray(value.limitations)
+      && typeof value.assessment_disposition === 'string'
+      && typeof value.truncated === 'boolean'
+      && isPlainObject(value.input_coverage)
+      && value.interfaces.every((row) => isPlainObject(row)
+        && typeof row.interface === 'string'
+        && typeof row.canonical_interface === 'string'
+        && typeof row.fact_id === 'string'
+        && typeof row.capture_id === 'string')
+      && value.network_instance_attachments.every((row) => isPlainObject(row)
+        && typeof row.interface === 'string'
+        && typeof row.subinterface_index === 'number'
+        && typeof row.network_instance === 'string'
+        && typeof row.disposition === 'string');
+  }
+
+  function validLifecycle(value) {
+    if (!isPlainObject(value)) return false;
+    if (!(value.latest_attempt === undefined || value.latest_attempt === null || isPlainObject(value.latest_attempt))) return false;
+    if (!(value.never_acquired === undefined || typeof value.never_acquired === 'boolean')) return false;
+    if (value.family_lifecycle !== undefined) {
+      if (!Array.isArray(value.family_lifecycle)) return false;
+      if (!value.family_lifecycle.every((family) => isPlainObject(family)
+        && (family.feature === undefined || typeof family.feature === 'string')
+        && (family.fact_kind === undefined || typeof family.fact_kind === 'string')
+        && (family.lifecycle === undefined || typeof family.lifecycle === 'string'))) return false;
+    }
+    return true;
+  }
+
+  function validOmissionCounters(value) {
+    return isPlainObject(value)
+      && ['interfaces', 'network_instance_attachments', 'lldp_assessments']
+        .every((key) => typeof value[key] === 'number' && Number.isFinite(value[key]) && value[key] >= 0);
+  }
+
+  function validResourceBounds(value) {
+    return ['max_input_facts', 'max_inventory_candidates', 'max_concurrent_assessments', 'assessment_deadline_seconds', 'max_output_bytes']
+      .every((key) => typeof value[key] === 'number' && Number.isFinite(value[key]) && value[key] > 0);
+  }
+
+  function validPayload(value, targetAddress) {
+    const states = new Set(['complete_scoped_assessment', 'incomplete_bounded_scan', 'evidence_unavailable', 'unsupported_feature']);
+    if (!isPlainObject(value)
+      || value.schema !== 'bonsai-native-interface-assessment-v1'
+      || !states.has(value.state)
+      || typeof value.canonical_device !== 'string'
+      || typeof value.device_address !== 'string'
+      || typeof value.vendor !== 'string' || !value.vendor
+      || value.promotion !== 'shadow_only'
+      || value.authoritative_projection !== 'none'
+      || typeof value.evidence_available !== 'boolean'
+      || !isPlainObject(value.authorization_scope)
+      || !isPlainObject(value.feature_states)
+      || !Array.isArray(value.envelopes)
+      || !isPlainObject(value.assessment)
+      || !validLifecycle(value.acquisition_lifecycle)
+      || !isPlainObject(value.resource_bounds)
+      || !validResourceBounds(value.resource_bounds)
+      || !validOmissionCounters(value.output_omissions)) return false;
+    if (expectedCanonicalDevice && value.canonical_device !== expectedCanonicalDevice) return false;
+    if (!expectedCanonicalDevice && value.device_address !== targetAddress) return false;
+    return validAssessmentRows(value.assessment)
+      && isPlainObject(value.assessment.interface_relationships)
+      && value.envelopes.every(validEnvelope)
+      && (value.assessment.lldp_adjacency === null
+        || value.assessment.lldp_adjacency === undefined
+        || (isPlainObject(value.assessment.lldp_adjacency)
+          && Array.isArray(value.assessment.lldp_adjacency.assessments)
+          && isPlainObject(value.assessment.lldp_adjacency.report)));
+  }
+
 
   async function load(targetAddress) {
     const requestGeneration = ++generation;
     loading = true;
     error = '';
     assessment = null;
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
     try {
-      const response = await fetch('/api/devices/' + encodeURIComponent(targetAddress) + '/native-interfaces/assessment');
+      const response = await fetch('/api/devices/' + encodeURIComponent(targetAddress) + '/native-interfaces/assessment', { signal: controller.signal });
       const text = await response.text();
       if (requestGeneration !== generation || targetAddress !== address) return;
       if (!response.ok) {
@@ -45,18 +141,13 @@
         error = 'Native assessment returned malformed JSON; no evidence state was inferred.';
         return;
       }
-      if (!validPayload(payload)) {
+      if (!validPayload(payload, targetAddress)) {
         error = 'Native assessment returned a malformed success response; no evidence state was inferred.';
         return;
       }
-      if (payload.canonical_device !== targetAddress && payload.device_address !== targetAddress) {
-        // Canonical identity can intentionally differ from the inventory address;
-        // the typed backend contract remains authoritative. No client-side
-        // identity correction is attempted.
-      }
       assessment = payload;
-    } catch {
-      if (requestGeneration === generation && targetAddress === address) {
+    } catch (err) {
+      if (err?.name !== 'AbortError' && requestGeneration === generation && targetAddress === address) {
         error = 'Native assessment request failed.';
       }
     } finally {
@@ -64,8 +155,22 @@
     }
   }
 
+  onDestroy(() => {
+    generation += 1;
+    activeController?.abort();
+  });
+
   $effect(() => {
-    if (!address) return;
+    if (!address) {
+      generation += 1;
+      activeController?.abort();
+      activeController = null;
+      requestedFor = '';
+      assessment = null;
+      loading = false;
+      error = '';
+      return;
+    }
     if (requestedFor !== address) {
       requestedFor = address;
       seenRefreshToken = refreshToken;
@@ -77,6 +182,14 @@
       load(address);
     }
   });
+
+  function inputCoverageStats(coverage) {
+    const groups = ['interface', 'network_instance', 'lldp', 'other'];
+    return {
+      admitted: groups.reduce((total, key) => total + (coverage?.[key]?.admitted_facts ?? coverage?.[key]?.admitted ?? 0), 0),
+      omitted: groups.reduce((total, key) => total + (coverage?.[key]?.omitted_relevant_facts ?? coverage?.[key]?.omitted ?? 0), 0),
+    };
+  }
 
   function nsTime(value) {
     if (!value) return '';
@@ -164,6 +277,42 @@
       {/each}
     </div>
 
+    {#if assessment.acquisition_lifecycle}
+      <details class="block">
+        <summary>Acquisition lifecycle</summary>
+        <div class="state note">
+          Latest attempt: {assessment.acquisition_lifecycle.latest_attempt_outcome || assessment.acquisition_lifecycle.latest_attempt?.outcome || 'none recorded'}
+          · latest usable retained evidence: {assessment.acquisition_lifecycle.latest_usable_evidence_available ? 'available' : 'unavailable'}
+          · attempt and retained-evidence identities are independent
+        </div>
+        {#if assessment.acquisition_lifecycle.family_lifecycle?.length}
+          <div class="table-wrap"><table>
+            <thead><tr><th>Family</th><th>Latest attempt</th><th>Retained evidence</th><th>Population</th></tr></thead>
+            <tbody>
+              {#each assessment.acquisition_lifecycle.family_lifecycle as family}
+                <tr>
+                  <td><code>{family.fact_kind || family.feature}</code></td>
+                  <td>{family.acquisition_outcome || family.latest_attempt?.outcome || 'unknown'}</td>
+                  <td>{family.lifecycle?.replaceAll('_', ' ') || (family.retained ? 'retained evidence' : 'attempt without retained evidence')}</td>
+                  <td>{family.positive_empty_population === true ? 'positive empty' : (family.facts_retained ?? family.retained?.facts_retained ?? 'unknown') + ' retained'}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table></div>
+        {/if}
+      </details>
+    {/if}
+
+    {#if result.input_coverage}
+      {@const inputStats = inputCoverageStats(result.input_coverage)}
+      <div class="state note">
+        Bounded input: {inputStats.admitted} admitted
+        {#if inputStats.omitted} · {inputStats.omitted} relevant facts omitted from analytical input{/if}
+        {#if result.input_coverage.relevant_fact_omissions?.length} · relevant omissions: {result.input_coverage.relevant_fact_omissions.join(', ')}{/if}
+        {#if result.input_coverage.inventory_identity_scan_complete === false} · authorized inventory scan incomplete{/if}
+      </div>
+    {/if}
+
     {#if assessment.envelopes?.length}
       <details open class="block">
         <summary>Retained evidence provenance ({assessment.envelopes.length})</summary>
@@ -248,6 +397,7 @@
     {#if result.lldp_adjacency}
       <details open class="block">
         <summary>LLDP adjacency evidence ({adjacencyRows(result).length})</summary>
+        <div class="state note">Production qualification: one-sided retained local LLDP evidence with authorized inventory corroboration. Exact remote interface/chassis resolution and reciprocal evidence remain unavailable unless independently validated source evidence is present; missing reciprocal evidence is not positively established absence.</div>
         {#if adjacencyRows(result).length}
           <div class="table-wrap"><table>
             <thead><tr><th>Local interface</th><th>Remote identity</th><th>Resolution</th><th>Reciprocal/freshness</th></tr></thead>

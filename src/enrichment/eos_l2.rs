@@ -188,6 +188,45 @@ pub struct EosFamilyResult {
     /// It can differ from the observation's latest batch capture when a newer
     /// family failed and prior independently usable evidence was preserved.
     pub capture_id: String,
+    /// Original fixed-batch identity in which this family was acquired. In the
+    /// current fixed CLI contract this is the same generation as `capture_id`;
+    /// retaining it separately prevents a merged observation header from
+    /// becoming the provenance authority for historical families.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_capture_id: Option<String>,
+    /// Collector identity that originated this family. Historical records that
+    /// predate per-family provenance leave this unknown rather than inheriting
+    /// the newest batch collector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collector_id: Option<String>,
+    /// Inventory authority revision applicable when this family was acquired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_revision_ns: Option<u64>,
+    /// Collector execution generation applicable when this family was acquired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_generation: Option<u64>,
+    /// Start of the command acquisition that originated this family. This is
+    /// intentionally independent from the newest batch start in mixed-generation
+    /// retained evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquisition_started_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "ns_json::serialize_opt",
+        deserialize_with = "ns_json::deserialize_opt"
+    )]
+    pub acquisition_started_at_ns: Option<u64>,
+    /// Originating normalizer/parser/mapping provenance for this independent
+    /// family. It is retained per family because mixed-generation evidence must
+    /// not inherit parser identity from a newer batch after software revision
+    /// advancement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalizer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalizer_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping_revision: Option<String>,
     pub observed_at: String,
     #[serde(
         serialize_with = "ns_json::serialize",
@@ -309,6 +348,34 @@ fn fixed_cli_contracts() -> [(&'static str, &'static str, &'static str, &'static
             VLAN_MAPPING_REVISION,
         ),
     ]
+}
+
+fn fixed_family_normalizer_provenance(
+    feature: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match feature {
+        EOS_LLDP_FEATURE => Some((
+            "lldp_arista_eos_json_normalizer",
+            LLDP_PARSER_REVISION,
+            LLDP_MAPPING_REVISION,
+        )),
+        EOS_ARPND_FEATURE => Some((
+            "arpnd_eos_show_arp_vrf_all_json_normalizer",
+            NEIGHBOR_PARSER_REVISION,
+            NEIGHBOR_MAPPING_REVISION,
+        )),
+        EOS_MAC_FEATURE => Some((
+            "mac_eos_show_mac_address_table_unicast_json_normalizer",
+            NEIGHBOR_PARSER_REVISION,
+            NEIGHBOR_MAPPING_REVISION,
+        )),
+        EOS_VLAN_FEATURE => Some((
+            "vlan_eos_show_vlan_brief_json_normalizer",
+            VLAN_PARSER_REVISION,
+            VLAN_MAPPING_REVISION,
+        )),
+        _ => None,
+    }
 }
 
 fn fixed_commands() -> [(&'static str, &'static str); 5] {
@@ -1280,6 +1347,15 @@ pub fn observation_from_command_captures(
         fact_kind: "lldp.neighbor".into(),
         command_key: "lldp".into(),
         capture_id: capture_id.clone(),
+        batch_capture_id: Some(capture_id.clone()),
+        collector_id: Some(collector_id.to_string()),
+        inventory_revision_ns: Some(inventory_revision_ns),
+        execution_generation,
+        acquisition_started_at: Some(lldp_cmd.started_at.clone()),
+        acquisition_started_at_ns: Some(lldp_cmd.started_at_ns),
+        normalizer_id: Some("lldp_arista_eos_json_normalizer".into()),
+        normalizer_revision: Some(LLDP_PARSER_REVISION.into()),
+        mapping_revision: Some(LLDP_MAPPING_REVISION.into()),
         observed_at: lldp_cmd.completed_at.clone(),
         observed_at_ns: lldp_cmd.completed_at_ns,
         output_bytes: lldp_cmd.output_bytes,
@@ -1357,6 +1433,15 @@ pub fn observation_from_command_captures(
         fact_kind: "arpnd.neighbor".into(),
         command_key: "arpnd".into(),
         capture_id: capture_id.clone(),
+        batch_capture_id: Some(capture_id.clone()),
+        collector_id: Some(collector_id.to_string()),
+        inventory_revision_ns: Some(inventory_revision_ns),
+        execution_generation,
+        acquisition_started_at: Some(arp_cmd.started_at.clone()),
+        acquisition_started_at_ns: Some(arp_cmd.started_at_ns),
+        normalizer_id: Some("arpnd_eos_show_arp_vrf_all_json_normalizer".into()),
+        normalizer_revision: Some(NEIGHBOR_PARSER_REVISION.into()),
+        mapping_revision: Some(NEIGHBOR_MAPPING_REVISION.into()),
         observed_at: arp_cmd.completed_at.clone(),
         observed_at_ns: arp_cmd.completed_at_ns,
         output_bytes: arp_cmd.output_bytes,
@@ -1430,6 +1515,15 @@ pub fn observation_from_command_captures(
         fact_kind: "mac.forwarding".into(),
         command_key: "mac".into(),
         capture_id: capture_id.clone(),
+        batch_capture_id: Some(capture_id.clone()),
+        collector_id: Some(collector_id.to_string()),
+        inventory_revision_ns: Some(inventory_revision_ns),
+        execution_generation,
+        acquisition_started_at: Some(mac_cmd.started_at.clone()),
+        acquisition_started_at_ns: Some(mac_cmd.started_at_ns),
+        normalizer_id: Some("mac_eos_show_mac_address_table_unicast_json_normalizer".into()),
+        normalizer_revision: Some(NEIGHBOR_PARSER_REVISION.into()),
+        mapping_revision: Some(NEIGHBOR_MAPPING_REVISION.into()),
         observed_at: mac_cmd.completed_at.clone(),
         observed_at_ns: mac_cmd.completed_at_ns,
         output_bytes: mac_cmd.output_bytes,
@@ -1502,6 +1596,15 @@ pub fn observation_from_command_captures(
         fact_kind: "vlan.bridge_domain".into(),
         command_key: "vlan".into(),
         capture_id: capture_id.clone(),
+        batch_capture_id: Some(capture_id.clone()),
+        collector_id: Some(collector_id.to_string()),
+        inventory_revision_ns: Some(inventory_revision_ns),
+        execution_generation,
+        acquisition_started_at: Some(vlan_cmd.started_at.clone()),
+        acquisition_started_at_ns: Some(vlan_cmd.started_at_ns),
+        normalizer_id: Some("vlan_eos_show_vlan_brief_json_normalizer".into()),
+        normalizer_revision: Some(VLAN_PARSER_REVISION.into()),
+        mapping_revision: Some(VLAN_MAPPING_REVISION.into()),
         observed_at: vlan_cmd.completed_at.clone(),
         observed_at_ns: vlan_cmd.completed_at_ns,
         output_bytes: vlan_cmd.output_bytes,
@@ -1534,6 +1637,16 @@ pub fn observation_from_command_captures(
         coverage: Some(serde_json::to_value(&vlan_run.coverage)?),
     });
 
+    for family in &mut families {
+        let Some((normalizer_id, parser_revision, mapping_revision)) =
+            fixed_family_normalizer_provenance(&family.feature)
+        else {
+            bail!("internal EOS L2 fixed family normalizer provenance is unavailable")
+        };
+        family.normalizer_id = Some(normalizer_id.into());
+        family.normalizer_revision = Some(parser_revision.into());
+        family.mapping_revision = Some(mapping_revision.into());
+    }
     // Canonical command output is retained once in the command capture
     // lifecycle. Family entries carry digest/byte accounting and point back to
     // that capture rather than duplicating up to four additional copies of
@@ -1740,10 +1853,15 @@ fn validate_retained_typed_facts(observation: &EosL2Observation) -> Result<()> {
             .context(
                 "retained EOS L2 family capture identity is outside the fixed generation format",
             )?;
-        if fact.source.collector_id != observation.collector_id
-            || fact.source.capture_id != family.capture_id
+        if fact.source.capture_id != family.capture_id
             || fact.source.session_epoch != family_session_epoch
             || fact.observed_at != family.observed_at
+            || family
+                .collector_id
+                .as_deref()
+                .is_some_and(|collector| fact.source.collector_id != collector)
+            || (family.capture_id == observation.capture_id
+                && fact.source.collector_id != observation.collector_id)
         {
             bail!("retained EOS L2 typed fact provenance does not match its family capture")
         }
@@ -1771,6 +1889,34 @@ fn validate_retained_typed_facts(observation: &EosL2Observation) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn expected_eos_family_normalizer(
+    fact_kind: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match fact_kind {
+        "lldp.neighbor" => Some((
+            "lldp_arista_eos_json_normalizer",
+            LLDP_PARSER_REVISION,
+            LLDP_MAPPING_REVISION,
+        )),
+        "arpnd.neighbor" => Some((
+            "arpnd_eos_show_arp_vrf_all_json_normalizer",
+            NEIGHBOR_PARSER_REVISION,
+            NEIGHBOR_MAPPING_REVISION,
+        )),
+        "mac.forwarding" => Some((
+            "mac_eos_show_mac_address_table_unicast_json_normalizer",
+            NEIGHBOR_PARSER_REVISION,
+            NEIGHBOR_MAPPING_REVISION,
+        )),
+        "vlan.bridge_domain" => Some((
+            "vlan_eos_show_vlan_brief_json_normalizer",
+            VLAN_PARSER_REVISION,
+            VLAN_MAPPING_REVISION,
+        )),
+        _ => None,
+    }
 }
 
 fn validate_observation(observation: &EosL2Observation) -> Result<()> {
@@ -1875,6 +2021,65 @@ fn validate_observation(observation: &EosL2Observation) -> Result<()> {
         {
             bail!("EOS L2 family provenance or support state is inconsistent for {feature}")
         }
+        if family
+            .collector_id
+            .as_deref()
+            .is_some_and(|collector| collector.trim().is_empty())
+            || family
+                .batch_capture_id
+                .as_deref()
+                .is_some_and(|capture| capture.trim().is_empty())
+        {
+            bail!("EOS L2 family retained provenance identity is malformed for {feature}")
+        }
+        if let Some(started) = family.acquisition_started_at_ns {
+            if started == 0 || started > family.observed_at_ns {
+                bail!("EOS L2 family acquisition timing is contradictory for {feature}")
+            }
+        }
+        if family.normalizer_id.as_deref().is_some_and(str::is_empty)
+            || family
+                .normalizer_revision
+                .as_deref()
+                .is_some_and(str::is_empty)
+            || family
+                .mapping_revision
+                .as_deref()
+                .is_some_and(str::is_empty)
+        {
+            bail!("EOS L2 family normalizer provenance is malformed for {feature}")
+        }
+        let Some((expected_normalizer, expected_parser, expected_mapping)) =
+            expected_eos_family_normalizer(fact_kind)
+        else {
+            bail!("EOS L2 internal normalizer contract is missing for {feature}")
+        };
+        if family
+            .normalizer_id
+            .as_deref()
+            .is_some_and(|value| value != expected_normalizer)
+            || family
+                .normalizer_revision
+                .as_deref()
+                .is_some_and(|value| value != expected_parser)
+            || family
+                .mapping_revision
+                .as_deref()
+                .is_some_and(|value| value != expected_mapping)
+        {
+            bail!(
+                "EOS L2 family normalizer provenance contradicts the qualified parser contract for {feature}"
+            )
+        }
+        if family
+            .batch_capture_id
+            .as_deref()
+            .is_some_and(|batch| batch != family.capture_id)
+        {
+            bail!(
+                "EOS L2 family originating batch identity contradicts its capture generation for {feature}"
+            )
+        }
         if !matches!(
             family.normalization_outcome.as_str(),
             "complete_usable"
@@ -1886,11 +2091,45 @@ fn validate_observation(observation: &EosL2Observation) -> Result<()> {
                 | "capture_unavailable"
                 | "capture_timed_out"
                 | "unsupported_release_or_format"
+        ) || !matches!(
+            family.acquisition_outcome.as_str(),
+            "complete" | "failed" | "timed_out" | "unsupported" | "not_attempted"
         ) {
-            bail!("EOS L2 family normalization outcome is outside the contract for {feature}")
+            bail!("EOS L2 family outcome is outside the contract for {feature}")
         }
         if !usable_family(family) && family.facts_retained != 0 {
             bail!("unusable EOS L2 family contributes contradictory typed facts for {feature}")
+        }
+        let acquisition_complete = family.acquisition_outcome == "complete";
+        if acquisition_complete {
+            if family.output_sha256.is_none()
+                || family.output_bytes.is_none()
+                || matches!(
+                    family.normalization_outcome.as_str(),
+                    "capture_failed"
+                        | "capture_unavailable"
+                        | "capture_timed_out"
+                        | "unsupported_release_or_format"
+                )
+            {
+                bail!(
+                    "EOS L2 complete command acquisition lacks captured-output evidence for {feature}"
+                )
+            }
+        } else if family.output_sha256.is_some()
+            || family.output_bytes.is_some()
+            || matches!(
+                family.normalization_outcome.as_str(),
+                "complete_usable"
+                    | "partial_usable"
+                    | "genuine_complete_empty"
+                    | "invalid_input"
+                    | "no_usable_records"
+            )
+            || family.facts_emitted != 0
+            || family.facts_retained != 0
+        {
+            bail!("EOS L2 non-complete command acquisition is contradictory for {feature}")
         }
         if family.positive_empty_population
             && family.normalization_outcome != "genuine_complete_empty"
@@ -1937,6 +2176,19 @@ fn validate_observation(observation: &EosL2Observation) -> Result<()> {
                 || family.output_bytes != command.output_bytes
                 || family.output_sha256 != command.output_sha256
                 || family.acquisition_outcome != command.outcome
+                || family
+                    .acquisition_started_at_ns
+                    .is_some_and(|started| started != command.started_at_ns)
+                || family
+                    .collector_id
+                    .as_deref()
+                    .is_some_and(|collector| collector != observation.collector_id)
+                || family
+                    .inventory_revision_ns
+                    .is_some_and(|revision| revision != observation.inventory_revision_ns)
+                || family
+                    .execution_generation
+                    .is_some_and(|generation| Some(generation) != observation.execution_generation)
             {
                 bail!(
                     "EOS L2 current-generation family does not corroborate command evidence for {}",
@@ -2342,6 +2594,38 @@ fn validate_family_lifecycle(families: &[EosFamilyResult], what: &str) -> Result
             )
         }
         if family
+            .collector_id
+            .as_deref()
+            .is_some_and(|collector| collector.trim().is_empty())
+            || family
+                .batch_capture_id
+                .as_deref()
+                .is_some_and(|capture| capture.trim().is_empty())
+            || family
+                .batch_capture_id
+                .as_deref()
+                .is_some_and(|batch| batch != family.capture_id)
+        {
+            bail!("{what} family retained provenance identity is malformed for {feature}")
+        }
+        if let Some(started) = family.acquisition_started_at_ns {
+            if started == 0 || started > family.observed_at_ns {
+                bail!("{what} family acquisition timing is contradictory for {feature}")
+            }
+        }
+        if family.normalizer_id.as_deref().is_some_and(str::is_empty)
+            || family
+                .normalizer_revision
+                .as_deref()
+                .is_some_and(str::is_empty)
+            || family
+                .mapping_revision
+                .as_deref()
+                .is_some_and(str::is_empty)
+        {
+            bail!("{what} family normalizer provenance is malformed for {feature}")
+        }
+        if family
             .capture_id
             .strip_prefix("eos-l2-capture-")
             .and_then(|suffix| suffix.parse::<u64>().ok())
@@ -2365,6 +2649,37 @@ fn validate_family_lifecycle(families: &[EosFamilyResult], what: &str) -> Result
             "complete" | "failed" | "timed_out" | "unsupported" | "not_attempted"
         ) {
             bail!("{what} family outcome is outside the contract for {feature}")
+        }
+        let acquisition_complete = family.acquisition_outcome == "complete";
+        if acquisition_complete {
+            if family.output_sha256.is_none()
+                || family.output_bytes.is_none()
+                || matches!(
+                    family.normalization_outcome.as_str(),
+                    "capture_failed"
+                        | "capture_unavailable"
+                        | "capture_timed_out"
+                        | "unsupported_release_or_format"
+                )
+            {
+                bail!(
+                    "{what} complete command acquisition lacks captured-output evidence for {feature}"
+                )
+            }
+        } else if family.output_sha256.is_some()
+            || family.output_bytes.is_some()
+            || matches!(
+                family.normalization_outcome.as_str(),
+                "complete_usable"
+                    | "partial_usable"
+                    | "genuine_complete_empty"
+                    | "invalid_input"
+                    | "no_usable_records"
+            )
+            || family.facts_emitted != 0
+            || family.facts_retained != 0
+        {
+            bail!("{what} non-complete command acquisition is contradictory for {feature}")
         }
         if family.positive_empty_population
             && (family.normalization_outcome != "genuine_complete_empty"
@@ -3477,25 +3792,6 @@ mod tests {
             commands,
         )
         .unwrap()
-    }
-
-    fn remove_entity_facts_for_kind(observation: &mut EosL2Observation, fact_kind: &str) {
-        observation
-            .facts
-            .retain(|fact| fact["fact_kind"].as_str() != Some(fact_kind));
-        for family in &mut observation.families {
-            if family.fact_kind == fact_kind {
-                family.facts_emitted = 0;
-                family.facts_retained = 0;
-                family.facts_omitted_by_retention = 0;
-            }
-        }
-        observation.facts_retained = observation.facts.len();
-        observation.facts_emitted = observation
-            .families
-            .iter()
-            .map(|family| family.facts_emitted)
-            .sum();
     }
 
     fn observation_at(started_at_ns: u64, failed_lldp: bool) -> EosL2Observation {

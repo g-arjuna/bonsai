@@ -125,7 +125,8 @@ pub struct RetainedEvidenceEnvelope {
     pub originating_capture_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_capture_id: Option<String>,
-    pub collector_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collector_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inventory_revision_ns: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,6 +158,10 @@ pub struct RetainedEvidenceEnvelope {
     pub retention_disposition: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resource_limitations: Vec<String>,
+    /// Explicit producer-history limitations. Missing optional provenance is
+    /// unknown evidence, not a value copied forward from a newer batch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provenance_limitations: Vec<String>,
 }
 
 pub fn validate_retained_evidence_envelope(
@@ -169,7 +174,6 @@ pub fn validate_retained_evidence_envelope(
         || envelope.feature_profile.trim().is_empty()
         || envelope.evidence_family.trim().is_empty()
         || envelope.originating_capture_id.trim().is_empty()
-        || envelope.collector_id.trim().is_empty()
         || envelope.population_completeness.trim().is_empty()
         || envelope.field_coverage.trim().is_empty()
         || envelope.latest_attempt_outcome.trim().is_empty()
@@ -183,6 +187,22 @@ pub fn validate_retained_evidence_envelope(
             .all(|b| b.is_ascii_hexdigit())
     {
         return Err("native evidence envelope identity/provenance is incomplete".into());
+    }
+    if envelope.collector_id.as_deref().is_some_and(str::is_empty) {
+        return Err("native evidence collector identity is malformed".into());
+    }
+    if !matches!(
+        envelope.population_completeness.as_str(),
+        "complete_scoped_population"
+            | "positive_empty_population"
+            | "partially_usable_population"
+            | "malformed_population"
+            | "resource_truncated_population"
+            | "unsupported_population"
+            | "unavailable_population"
+            | "unknown_population"
+    ) {
+        return Err("native evidence population completeness is not categorical".into());
     }
     if let (Some(min), Some(max)) = (envelope.source_event_min_ns, envelope.source_event_max_ns)
         && min > max
@@ -275,6 +295,87 @@ fn completeness_value(
         .unwrap_or_else(|| "unknown".into())
 }
 
+fn srlinux_shared_population(
+    family: &crate::srlinux_interface_acquisition::SrlinuxFamilyCapture,
+) -> String {
+    let population = completeness_value(family, "population_completeness");
+    let normalization = completeness_value(family, "normalization_outcome");
+    match population.as_str() {
+        "positive_empty" => "positive_empty_population".into(),
+        "complete_within_scope" => "complete_scoped_population".into(),
+        "partial_capture" if normalization == "resource_exhausted" => {
+            "resource_truncated_population".into()
+        }
+        "partial_capture" | "partial" => "partially_usable_population".into(),
+        "unavailable" if normalization == "invalid_input" || normalization == "failed_closed" => {
+            "malformed_population".into()
+        }
+        "unavailable" => "unavailable_population".into(),
+        _ => "unknown_population".into(),
+    }
+}
+
+fn xrd_shared_population(capture: &crate::xrd_interface_acquisition::XrdCaptureResult) -> String {
+    match capture.completeness.population_completeness.as_str() {
+        "positively_empty" | "positive_empty" => "positive_empty_population".into(),
+        "complete" => "complete_scoped_population".into(),
+        "partial" => "partially_usable_population".into(),
+        "truncated" => "resource_truncated_population".into(),
+        "no_usable_records" if capture.completeness.normalization_outcome == "malformed_input" => {
+            "malformed_population".into()
+        }
+        "no_usable_records" => "unavailable_population".into(),
+        _ => "unknown_population".into(),
+    }
+}
+
+fn eos_shared_population(family: &crate::enrichment::eos_l2::EosFamilyResult) -> String {
+    if family.positive_empty_population {
+        return "positive_empty_population".into();
+    }
+    if family.facts_omitted_by_retention > 0 {
+        return "resource_truncated_population".into();
+    }
+    match family.normalization_outcome.as_str() {
+        "complete_usable" => "complete_scoped_population".into(),
+        "partial_usable" => "partially_usable_population".into(),
+        "invalid_input" => "malformed_population".into(),
+        "unsupported_release_or_format" => "unsupported_population".into(),
+        "capture_failed" | "capture_unavailable" | "capture_timed_out" | "no_usable_records" => {
+            "unavailable_population".into()
+        }
+        _ => "unknown_population".into(),
+    }
+}
+
+fn frr_shared_population(
+    retained: &crate::enrichment::frr_interfaces::FamilyRetainedEvidenceState,
+) -> String {
+    if retained.positive_empty_population {
+        return "positive_empty_population".into();
+    }
+    if retained.retention_truncated {
+        return "resource_truncated_population".into();
+    }
+    match retained.evidence_state.as_str() {
+        "current" => "complete_scoped_population".into(),
+        "partial_current" => "partially_usable_population".into(),
+        // Staleness is freshness/lifecycle, not population absence. Without a
+        // retained normalization-outcome field the exact original completeness
+        // is unknown; do not erase usable historical evidence as unavailable.
+        "stale_last_usable" => "unknown_population".into(),
+        _ => "unknown_population".into(),
+    }
+}
+
+fn missing_provenance(limitations: &mut Vec<String>, field: &str, missing: bool) {
+    if missing {
+        limitations.push(format!(
+            "{field}_not_retained_historical_provenance_unknown"
+        ));
+    }
+}
+
 /// Validated read envelope for one independently retained SR Linux family.
 pub fn envelope_from_srlinux_family(
     family: &crate::srlinux_interface_acquisition::SrlinuxFamilyCapture,
@@ -294,7 +395,7 @@ pub fn envelope_from_srlinux_family(
         fact_kind,
         originating_capture_id: family.capture_id.clone(),
         batch_capture_id: Some(family.batch_capture_id.clone()),
-        collector_id: family.collector_id.clone(),
+        collector_id: Some(family.collector_id.clone()),
         inventory_revision_ns: Some(family.inventory_revision_ns),
         execution_generation: family.execution_generation,
         source_event_min_ns: family.source_event_min_ns,
@@ -305,8 +406,12 @@ pub fn envelope_from_srlinux_family(
         normalizer_id: family.normalizer_id.clone(),
         normalizer_revision: family.normalizer_revision.clone(),
         mapping_revision: family.mapping_revision.clone(),
-        population_completeness: completeness_value(family, "population_completeness"),
-        field_coverage: completeness_value(family, "field_coverage"),
+        population_completeness: srlinux_shared_population(family),
+        field_coverage: if family.completeness.contains_key("field_coverage") {
+            completeness_value(family, "field_coverage")
+        } else {
+            "unknown".into()
+        },
         latest_attempt_outcome: family.outcome.clone(),
         latest_usable_evidence: completeness_value(family, "latest_usable_evidence"),
         usable: family.usable,
@@ -319,6 +424,7 @@ pub fn envelope_from_srlinux_family(
             "bounded_response_update_byte_and_typed_fact_retention".into(),
             "independent_family_retention_not_atomic_snapshot".into(),
         ],
+        provenance_limitations: vec![],
     };
     validate_retained_evidence_envelope(&envelope)?;
     Ok(envelope)
@@ -360,7 +466,7 @@ pub fn envelope_from_xrd_capture(
         fact_kind: Some(crate::interface_facts::FACT_KIND_INTERFACE_STATE.into()),
         originating_capture_id: capture.capture_id.clone(),
         batch_capture_id: None,
-        collector_id: capture.collector_id.clone(),
+        collector_id: Some(capture.collector_id.clone()),
         inventory_revision_ns: (capture.inventory_revision_ns != 0)
             .then_some(capture.inventory_revision_ns),
         execution_generation: capture.execution_generation,
@@ -381,8 +487,12 @@ pub fn envelope_from_xrd_capture(
             .normalization
             .as_ref()
             .and_then(|n| n.mapping_revision.clone()),
-        population_completeness: capture.completeness.population_completeness.clone(),
-        field_coverage: capture.completeness.field_coverage.clone(),
+        population_completeness: xrd_shared_population(capture),
+        field_coverage: if capture.completeness.field_coverage.trim().is_empty() {
+            "unknown".into()
+        } else {
+            capture.completeness.field_coverage.clone()
+        },
         latest_attempt_outcome: capture.outcome.clone(),
         latest_usable_evidence: capture.completeness.latest_usable_evidence.clone(),
         usable: capture
@@ -398,6 +508,7 @@ pub fn envelope_from_xrd_capture(
             "single_family_once_capture".into(),
             "bounded_response_update_and_fact_retention".into(),
         ],
+        provenance_limitations: vec![],
     };
     validate_retained_evidence_envelope(&envelope)?;
     Ok(envelope)
@@ -427,38 +538,27 @@ pub fn envelope_from_eos_family(
         evidence_family: family.feature.clone(),
         fact_kind: Some(family.fact_kind.clone()),
         originating_capture_id: family.capture_id.clone(),
-        batch_capture_id: Some(observation.capture_id.clone()),
-        collector_id: observation.collector_id.clone(),
-        inventory_revision_ns: Some(observation.inventory_revision_ns),
-        execution_generation: observation.execution_generation,
+        batch_capture_id: family
+            .batch_capture_id
+            .clone()
+            .or_else(|| Some(family.capture_id.clone())),
+        collector_id: family.collector_id.clone(),
+        inventory_revision_ns: family.inventory_revision_ns,
+        execution_generation: family.execution_generation,
         source_event_min_ns: None,
         source_event_max_ns: None,
-        local_acquisition_started_ns: Some(observation.started_at_ns),
+        local_acquisition_started_ns: family.acquisition_started_at_ns,
         local_acquisition_completed_ns: Some(family.observed_at_ns),
         clock_qualification: EvidenceClockQualification::local_acquisition_only(),
-        normalizer_id: Some(format!("{}_normalizer", family.feature)),
-        normalizer_revision: family
-            .report
-            .get("parser_revision")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        mapping_revision: family
-            .report
-            .get("mapping_revision")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        population_completeness: if family.positive_empty_population {
-            "positive_empty".into()
-        } else if family.facts_omitted_by_retention == 0 {
-            "complete_within_scope".into()
-        } else {
-            "retention_truncated".into()
-        },
+        normalizer_id: family.normalizer_id.clone(),
+        normalizer_revision: family.normalizer_revision.clone(),
+        mapping_revision: family.mapping_revision.clone(),
+        population_completeness: eos_shared_population(family),
         field_coverage: family
             .report
             .get("field_coverage")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("explicitly_reported")
+            .unwrap_or("unknown")
             .into(),
         latest_attempt_outcome: family.acquisition_outcome.clone(),
         latest_usable_evidence: family.retention_basis.clone(),
@@ -477,6 +577,30 @@ pub fn envelope_from_eos_family(
             "bounded_output_and_fact_retention".into(),
             "sequential_non_atomic_family_batch".into(),
         ],
+        provenance_limitations: {
+            let mut limitations = Vec::new();
+            missing_provenance(
+                &mut limitations,
+                "collector_id",
+                family.collector_id.is_none(),
+            );
+            missing_provenance(
+                &mut limitations,
+                "inventory_revision_ns",
+                family.inventory_revision_ns.is_none(),
+            );
+            missing_provenance(
+                &mut limitations,
+                "acquisition_started_at_ns",
+                family.acquisition_started_at_ns.is_none(),
+            );
+            missing_provenance(
+                &mut limitations,
+                "normalizer_revision",
+                family.normalizer_revision.is_none(),
+            );
+            limitations
+        },
     };
     validate_retained_evidence_envelope(&envelope)?;
     Ok(envelope)
@@ -497,7 +621,7 @@ pub fn envelope_from_frr_family(
         .ok_or_else(|| "FRR retained family lacks output digest".to_string())?;
     let usable = matches!(
         retained.evidence_state.as_str(),
-        "current" | "partial_current"
+        "current" | "partial_current" | "stale_last_usable"
     );
     let envelope = RetainedEvidenceEnvelope {
         schema: NATIVE_EVIDENCE_ENVELOPE_SCHEMA.into(),
@@ -508,30 +632,43 @@ pub fn envelope_from_frr_family(
         evidence_family: family.feature.clone(),
         fact_kind: Some(family.fact_kind.clone()),
         originating_capture_id: retained.capture_id.clone(),
-        batch_capture_id: Some(observation.capture_id.clone()),
-        collector_id: if observation.collector_id.is_empty() {
-            "bonsai-local".into()
-        } else {
-            observation.collector_id.clone()
-        },
+        batch_capture_id: retained
+            .batch_capture_id
+            .clone()
+            .or_else(|| Some(retained.capture_id.clone())),
+        collector_id: retained.collector_id.clone(),
         inventory_revision_ns: None,
         execution_generation: None,
         source_event_min_ns: None,
         source_event_max_ns: None,
-        local_acquisition_started_ns: u64::try_from(observation.capture_started_at_ns).ok(),
-        local_acquisition_completed_ns: u64::try_from(observation.captured_at_ns).ok(),
+        local_acquisition_started_ns: retained
+            .acquisition_started_at_ns
+            .and_then(|value| u64::try_from(value).ok()),
+        local_acquisition_completed_ns: retained
+            .acquisition_completed_at_ns
+            .and_then(|value| u64::try_from(value).ok())
+            .or_else(|| {
+                chrono::DateTime::parse_from_rfc3339(&retained.observed_at)
+                    .ok()
+                    .and_then(|dt| {
+                        u64::try_from(dt.timestamp()).ok().map(|secs| {
+                            secs.saturating_mul(1_000_000_000)
+                                + u64::from(dt.timestamp_subsec_nanos())
+                        })
+                    })
+            }),
         clock_qualification: EvidenceClockQualification::local_acquisition_only(),
-        normalizer_id: Some(observation.normalizer_id.clone()),
-        normalizer_revision: Some(observation.normalizer_revision.clone()),
-        mapping_revision: observation.mapping_revision.clone(),
-        population_completeness: if retained.positive_empty_population {
-            "positive_empty".into()
-        } else if retained.retention_truncated {
-            "retention_truncated".into()
-        } else {
-            "complete_within_scope".into()
-        },
-        field_coverage: "explicitly_reported".into(),
+        normalizer_id: retained.normalizer_id.clone(),
+        normalizer_revision: retained.normalizer_revision.clone(),
+        mapping_revision: retained.mapping_revision.clone(),
+        population_completeness: frr_shared_population(retained),
+        field_coverage: retained
+            .report
+            .as_ref()
+            .and_then(|report| report.get("field_coverage"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .into(),
         latest_attempt_outcome: family.latest_attempt.outcome.clone(),
         latest_usable_evidence: retained.evidence_state.clone(),
         usable,
@@ -548,6 +685,26 @@ pub fn envelope_from_frr_family(
             "bounded_output_and_fact_retention".into(),
             "sequential_non_atomic_family_batch".into(),
         ],
+        provenance_limitations: {
+            let mut limitations = Vec::new();
+            missing_provenance(
+                &mut limitations,
+                "collector_id",
+                retained.collector_id.is_none(),
+            );
+            missing_provenance(
+                &mut limitations,
+                "acquisition_started_at_ns",
+                retained.acquisition_started_at_ns.is_none(),
+            );
+            missing_provenance(
+                &mut limitations,
+                "normalizer_revision",
+                retained.normalizer_revision.is_none(),
+            );
+            limitations.push("inventory_revision_and_execution_generation_not_part_of_frr_ssh_retention_contract".into());
+            limitations
+        },
     };
     validate_retained_evidence_envelope(&envelope)?;
     Ok(envelope)

@@ -112,10 +112,10 @@
         "ledger_capabilities": 4,
         "bonsai_equivalent": 0,
         "existing_equivalent": 0,
-        "native_port_implemented": 0,
+        "native_port_implemented": 1,
         "completed_improvement": 0,
         "planned_improvement": 0,
-        "partial": 3,
+        "partial": 2,
         "missing": 1,
         "unassessed": 0,
         "deliberately_excluded": 0
@@ -6158,7 +6158,8 @@
           "tests/fixtures/bn024/interface-cumulus",
           "tests/fixtures/bn024/interface-frr-json",
           "tests/fixtures/bn025/xrd-openconfig-interfaces",
-          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; canonical L0-L3 PASS on frozen implementation 411257a67225e983b51bf522f2c74755163be735; synthetic model-contract payloads, not live vendor capture"
+          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; canonical L0-L3 PASS on frozen implementation 411257a67225e983b51bf522f2c74755163be735; synthetic model-contract payloads, not live vendor capture",
+          "BN-024 cross-NOS retained assessment correction: authenticated bounded per-device API and DeviceDrawer expose validated FRR/XRd/SR Linux interface evidence with exact structured subinterface/network-instance qualification; controlled production-path browser evidence in docs/bn024/evidence/2026-12-06-cross-nos-assessment/ is shadow evidence only, not live fleet qualification"
         ],
         "missing_functionality": [
           "broad NOS coverage",
@@ -6166,7 +6167,9 @@
           "canonical/live vendor qualification and denominator-aware operational interface query breadth beyond exact-XRd shadow retrieval",
           "structured subinterface and configured network-instance attachment coverage beyond the bounded Nokia SR Linux exact-artifact shadow slice",
           "live SR Linux interface/network-instance payload qualification",
-          "leaf-level granular SR Linux update merging if required by actual device responses"
+          "leaf-level granular SR Linux update merging if required by actual device responses",
+          "denominator-aware operational fleet query/filter API beyond the bounded per-device assessment surface",
+          "live cross-NOS vendor qualification and complete interface operational breadth"
         ],
         "beyond_upstream": [
           "typed FieldAvailability",
@@ -6610,12 +6613,16 @@
           "src/http_server/native_assessment.rs (authenticated scoped per-device adjacency evidence assessment API)",
           "ui/src/lib/NativeAssessmentPanel.svelte (operator evidence rendering)"
         ],
-        "actual_qualification_evidence": [],
+        "actual_qualification_evidence": [
+          "BN-024 cross-NOS retained assessment correction: production per-device assessment exposes existing typed EOS LLDP adjacency evidence as one-sided retained local evidence plus authorized inventory corroboration candidates; exact remote chassis/interface and reciprocal production resolution are explicitly unavailable without independently validated authorized remote evidence; evidence docs/bn024/evidence/2026-12-06-cross-nos-assessment/"
+        ],
         "missing_functionality": [
           "coverage/error/unknown states",
           "multi-NOS unified behavior",
           "complete typed fleet filter semantics and denominator-aware summary remain unimplemented; current exposure is per-device detail only",
-          "complete typed fleet filter semantics, historical/as-of query breadth and denominator-aware fleet summary"
+          "complete typed fleet filter semantics, historical/as-of query breadth and denominator-aware fleet summary",
+          "exact remote chassis/interface resolution from independently established subtype-aware identity evidence in the production path",
+          "authorized remote fact populations required for reciprocal production assessment"
         ],
         "beyond_upstream": [],
         "implementation_state": "partially_implemented",

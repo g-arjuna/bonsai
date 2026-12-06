@@ -144,15 +144,17 @@ replaced with a competing subsystem.
 Focused validation in this implementation candidate: both JSON artifacts parse;
 domain/disposition summary counts recompute exactly from the capability
 entries; the capability ledger contains 68 entries with exactly the
-disposition counts shown above (37 `PORT_REQUIRED`,
-26 `EXISTING_PARTIAL`, 1
+disposition counts shown above (36 `PORT_REQUIRED`,
+27 `EXISTING_PARTIAL`, 1
 `NATIVE_PORT_IMPLEMENTED`, 1 `EXISTING_EQUIVALENT`,
 3 `IMPROVE_UPON_UPSTREAM`); implementation completion counts
 recompute exactly as 1 completed existing equivalent,
-1 completed narrow native port, 0
+0 completed narrow native ports, 0
 completed improvements, 1 planned-but-incomplete improvement,
-28 partial and 37
-not-implemented port-required capabilities; every capability has the required
+30 partially implemented entries and 36
+not-implemented port-required capabilities; the two partial IGP improvement
+entries remain partial rather than planned or completed improvement credit.
+Every capability has the required
 mapping fields and non-empty acceptance scenarios. This is structural
 consistency validation, not proof of semantic correctness or production
 qualification.

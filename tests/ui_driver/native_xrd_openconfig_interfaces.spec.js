@@ -107,7 +107,7 @@ function assessmentBody(state = {}, externalId = 'netbox:device:xrd1', address =
   }];
   return {
     schema: 'bonsai-native-interface-assessment-v1',
-    state: 'complete_scoped_assessment',
+    state: state.noEvidence ? 'evidence_unavailable' : (state.incompleteScan ? 'incomplete_bounded_scan' : 'complete_scoped_assessment'),
     canonical_device: externalId,
     device_address: address,
     vendor: 'cisco.xrd',
@@ -126,11 +126,41 @@ function assessmentBody(state = {}, externalId = 'netbox:device:xrd1', address =
       interface_relationships: { scopes: [] },
       network_instance_attachments: [],
       lldp_adjacency: null,
-      assessment_disposition: 'complete_scoped_assessment',
+      assessment_disposition: state.noEvidence ? 'evidence_unavailable' : (state.incompleteScan ? 'incomplete_bounded_scan' : 'complete_scoped_assessment'),
       limitations: ['retained shadow evidence assessment only; not a current atomic network snapshot'],
-      truncated: false,
+      truncated: !!state.incompleteScan,
+      input_coverage: {
+        interface: { admitted_facts: interfaces.length, omitted_relevant_facts: 0 },
+        network_instance: { admitted_facts: 0, omitted_relevant_facts: 0 },
+        lldp: { admitted_facts: 0, omitted_relevant_facts: state.incompleteScan ? 3 : 0 },
+        other: { admitted_facts: 0, omitted_relevant_facts: 0 },
+        relevant_fact_omissions: state.incompleteScan ? ['lldp.neighbor'] : [],
+        inventory_identity_scan_complete: !state.incompleteScan,
+      },
+    },
+    acquisition_lifecycle: {
+      latest_attempt_outcome: state.latestOutcome || (state.noEvidence ? 'none' : 'success'),
+      latest_usable_evidence_available: !state.noEvidence,
+      attempt_capture_id: state.noEvidence ? null : 'xrd-assessment-browser-cap',
+      retained_capture_id: state.noEvidence ? null : 'xrd-assessment-browser-cap',
+      independent_attempt_and_retained_identity: true,
+      family_lifecycle: [],
+    },
+    resource_bounds: {
+      max_input_facts: 2048,
+      max_inventory_candidates: 128,
+      max_inventory_remote_identity_candidates: 64,
+      max_concurrent_assessments: 4,
+      assessment_deadline_seconds: 10,
+      max_output_bytes: 262144,
     },
     output_truncated: false,
+    output_omissions: {
+      interfaces: 0,
+      network_instance_attachments: 0,
+      lldp_assessments: 0,
+      lifecycle_rows: 0,
+    },
     authoritative_projection: 'none',
     promotion: 'shadow_only',
   };
@@ -178,9 +208,22 @@ async function install(page, state = {}) {
     }
     return route.fulfill({ json: payload });
   });
-  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/assessment`, (route) => {
+  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/assessment`, async (route) => {
+    state.assessmentGets = (state.assessmentGets || 0) + 1;
+    if (state.assessmentDelayMs) await new Promise((resolve) => setTimeout(resolve, state.assessmentDelayMs));
     if (state.denied) return route.fulfill({ status: 403, json: { error: 'routing_scope_violation' } });
-    return route.fulfill({ json: assessmentBody(state) });
+    if (state.assessmentStatus) return route.fulfill({ status: state.assessmentStatus, json: { error: state.assessmentError || 'native_assessment_unavailable' } });
+    if (state.malformedAssessment) return route.fulfill({ json: { schema: 'bonsai-native-interface-assessment-v1', state: 'complete_scoped_assessment' } });
+    const payload = assessmentBody(state);
+    if (state.mismatchedAssessment) {
+      payload.canonical_device = 'netbox:device:foreign';
+      payload.device_address = '198.51.100.99';
+    }
+    if (state.losslessIdentity) {
+      payload.assessment.interfaces[0].observed_at_ns = '9007199254740993';
+      payload.assessment.interfaces[0].capture_id = 'capture-9007199254740993';
+    }
+    return route.fulfill({ json: payload });
   });
 }
 
@@ -413,4 +456,93 @@ test('current eligibility suppression is server-driven and distinct from retaine
   await expect(panel).toContainText('disabled acquisition');
   await expect(panel).toContainText('MgmtEth0/RP0/CPU0/0');
   await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toHaveCount(0);
+});
+
+test('malformed successful assessment response is a contract error rather than inferred evidence', async ({ page }) => {
+  await install(page, { role: 'operator', malformedAssessment: true });
+  await openPanel(page);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('malformed success response');
+  await expect(assessment).not.toContainText('complete scoped assessment');
+  await expect(assessment).not.toContainText('MgmtEth0/RP0/CPU0/0');
+});
+
+test('foreign mismatched assessment response identity is rejected rather than rendered', async ({ page }) => {
+  await install(page, { role: 'operator', mismatchedAssessment: true });
+  await openPanel(page);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('malformed success response');
+  await expect(assessment).not.toContainText('complete scoped assessment');
+  await expect(assessment).not.toContainText('MgmtEth0/RP0/CPU0/0');
+});
+
+test('incomplete bounded assessment scan is explicit and not complete absence', async ({ page }) => {
+  await install(page, { role: 'operator', incompleteScan: true });
+  await openPanel(page);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('incomplete bounded scan');
+  await expect(assessment).toContainText('3 relevant facts omitted');
+  await expect(assessment).toContainText('relevant omissions: lldp.neighbor');
+  await expect(assessment).toContainText('authorized inventory scan incomplete');
+  await expect(assessment).not.toContainText('complete scoped assessment');
+});
+
+test('lossless assessment identity values remain exact browser transport strings', async ({ page }) => {
+  await install(page, { role: 'operator', losslessIdentity: true });
+  await openPanel(page);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('complete scoped assessment');
+  await expect(assessment).toContainText('MgmtEth0/RP0/CPU0/0');
+  const text = await page.evaluate(async (device) => {
+    const response = await fetch('/api/devices/' + encodeURIComponent(device) + '/native-interfaces/assessment');
+    return response.text();
+  }, DEVICE_ADDR);
+  expect(text).toContain('\"observed_at_ns\":\"9007199254740993\"');
+  expect(text).toContain('capture-9007199254740993');
+});
+
+test('assessment capacity and timeout failures remain explicit rather than empty evidence', async ({ page }) => {
+  const state = { role: 'operator', assessmentStatus: 503, assessmentError: 'assessment_capacity_exhausted' };
+  await install(page, state);
+  await openPanel(page);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('assessment_capacity_exhausted');
+  await expect(assessment).not.toContainText('No usable retained native evidence');
+});
+
+test('assessment refresh is token-driven without a reactive request loop', async ({ page }) => {
+  const state = { role: 'operator' };
+  await install(page, state);
+  const panel = await openPanel(page);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('complete scoped assessment');
+  expect(state.assessmentGets).toBe(1);
+  await page.waitForTimeout(150);
+  expect(state.assessmentGets).toBe(1);
+  await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+  await expect(panel).toContainText('Capture completed within scope');
+  await expect(assessment).toContainText('complete scoped assessment');
+  expect(state.assessmentGets).toBe(2);
+});
+
+test('delayed assessment response cannot populate the next device subject', async ({ page }) => {
+  const other = '198.51.100.25';
+  const encOther = encodeURIComponent(other);
+  const state = { role: 'operator', assessmentDelayMs: 250 };
+  await install(page, state);
+  await page.route(`**/api/devices/${encOther}`, (route) => route.fulfill({
+    json: device(ARTIFACT, other, 'xrd2', 'netbox:device:xrd2'),
+  }));
+  await page.route(`**/api/devices/${encOther}/native-interfaces/xrd-openconfig`, (route) => route.fulfill({
+    json: body({ noEvidence: true }),
+  }));
+  await page.route(`**/api/devices/${encOther}/native-interfaces/assessment`, (route) => route.fulfill({
+    json: assessmentBody({ noEvidence: true }, 'netbox:device:xrd2', other),
+  }));
+  await openPanel(page);
+  await page.goto(`/#/devices/${encOther}`);
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('No usable retained native evidence');
+  await expect(assessment).not.toContainText('MgmtEth0/RP0/CPU0/0');
+  await expect(assessment).not.toContainText('complete scoped assessment');
 });

@@ -42,6 +42,7 @@ test('operator collects and inspects controlled EOS L2 shadow evidence through p
   await expect(assessment).toContainText('spine01');
   await expect(assessment).toContainText('mac_address:44:38:39:ba:d2:34');
   await expect(assessment).toContainText('interface_name');
+  await expect(assessment).toContainText('candidate');
   await expect(assessment).toContainText('unresolved');
   await expect(assessment).toContainText('stale');
   await expect(assessment).toContainText('not a current atomic network snapshot');

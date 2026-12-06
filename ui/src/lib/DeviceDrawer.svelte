@@ -697,9 +697,16 @@
     }
   }
 
-  function canonicalEosDeviceId() {
+  function canonicalDeviceIdentity() {
     if (device?.external_id) return device.external_id;
-    return String(address || '').replace(/:\d+$/, '').toLowerCase();
+    const raw = String(address || '').trim();
+    if (raw.startsWith('[')) {
+      const end = raw.indexOf(']');
+      if (end > 0) return raw.slice(1, end).toLowerCase();
+    }
+    const colonCount = (raw.match(/:/g) || []).length;
+    if (colonCount === 1) return raw.split(':')[0].toLowerCase();
+    return raw.toLowerCase();
   }
 
   function srlEvidence() {
@@ -724,7 +731,7 @@
   }
 
   function canonicalSrlDeviceId() {
-    return canonicalEosDeviceId();
+    return canonicalDeviceIdentity();
   }
 
   function optionalExactNs(value) {
@@ -1035,7 +1042,7 @@
   function validEosLatestAttempt(attempt) {
     return isPlainObject(attempt)
       && typeof attempt.attempt_id === 'string' && attempt.attempt_id.length > 0
-      && attempt.device_id === canonicalEosDeviceId()
+      && attempt.device_id === canonicalDeviceIdentity()
       && attempt.network_namespace === 'default'
       && ['success', 'partial_success', 'degraded', 'failed'].includes(attempt.outcome)
       && validNs(attempt.started_at_ns)
@@ -1046,7 +1053,7 @@
 
   function validEosAcquisitionState(state) {
     return isPlainObject(state)
-      && state.device_id === canonicalEosDeviceId()
+      && state.device_id === canonicalDeviceIdentity()
       && state.network_namespace === 'default'
       && validNs(state.updated_at_ns)
       && validNs(state.last_attempt_started_at_ns)
@@ -1058,7 +1065,7 @@
 
   function validEosObservation(evidence) {
     if (!isPlainObject(evidence)
-      || evidence.device_id !== canonicalEosDeviceId()
+      || evidence.device_id !== canonicalDeviceIdentity()
       || evidence.profile !== 'eos-cli-gnmi-l2-shadow-v1'
       || evidence.acquisition_contract !== 'eos_gnmi_cli_l2_read_only_v1'
       || evidence.transport !== 'gnmi_cli_origin_get'
@@ -1120,7 +1127,7 @@
       && ['success', 'partial_success'].includes(d.outcome)
       && typeof d.observation_id === 'string' && d.observation_id.length > 0
       && typeof d.capture_id === 'string' && d.capture_id.length > 0
-      && d.device_id === canonicalEosDeviceId()
+      && d.device_id === canonicalDeviceIdentity()
       && Array.isArray(d.families)
       && isPlainObject(d.current_eligibility)
       && d.authoritative_projection === 'none';
@@ -1549,7 +1556,7 @@
           </table>
         {/if}
 
-        <NativeAssessmentPanel {address} refreshToken={nativeAssessmentRefresh} />
+        <NativeAssessmentPanel {address} refreshToken={nativeAssessmentRefresh} expectedCanonicalDevice={canonicalDeviceIdentity()} />
 
         {#if isStandaloneFrrDevice()}
           <section class="native-iface-panel" aria-label="Native FRR interface evidence">
