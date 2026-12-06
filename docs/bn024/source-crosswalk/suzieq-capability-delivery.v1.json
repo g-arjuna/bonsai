@@ -343,14 +343,14 @@
         "actual_vendor_cleaner_exists": true,
         "vendor_cleaner": "_clean_eos_data",
         "actual_version_specific_extraction_exists": false,
-        "native_bonsai_implementation_exists": false,
-        "genuine_bonsai_fixture_exists": false,
-        "independent_expected_value_test_exists": false,
-        "production_acquisition_exists": false,
+        "native_bonsai_implementation_exists": true,
+        "genuine_bonsai_fixture_exists": true,
+        "independent_expected_value_test_exists": true,
+        "production_acquisition_exists": true,
         "operational_query_exists": false,
         "assertion_exists": false,
-        "ui_api_exposure_exists": false,
-        "qualification_note": "Conservative family-level view. Exact Bonsai qualification remains release/source scoped in the cross-NOS matrix; SONiC must not inherit standalone FRR/Linux semantics merely because upstream copies a cleaner."
+        "ui_api_exposure_exists": true,
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native ARP/IPv4-neighbor acquisition exists for the bounded fixture-backed shadow slice only. Genuine pinned EOS leaf02 evidence and controlled production replay do not establish live EOS, complete IPv6 ND, fleet parity or physical-platform qualification."
       },
       "junos-qfx": {
         "upstream_service_exists": true,
@@ -2600,14 +2600,14 @@
         "actual_vendor_cleaner_exists": true,
         "vendor_cleaner": "_clean_eos_data",
         "actual_version_specific_extraction_exists": false,
-        "native_bonsai_implementation_exists": false,
-        "genuine_bonsai_fixture_exists": false,
-        "independent_expected_value_test_exists": false,
-        "production_acquisition_exists": false,
+        "native_bonsai_implementation_exists": true,
+        "genuine_bonsai_fixture_exists": true,
+        "independent_expected_value_test_exists": true,
+        "production_acquisition_exists": true,
         "operational_query_exists": false,
         "assertion_exists": false,
-        "ui_api_exposure_exists": false,
-        "qualification_note": "Conservative family-level view. Exact Bonsai qualification remains release/source scoped in the cross-NOS matrix; SONiC must not inherit standalone FRR/Linux semantics merely because upstream copies a cleaner."
+        "ui_api_exposure_exists": true,
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native implementation exists for the bounded fixture-backed shadow slice only: fixed CLI-origin gNMI acquisition, typed normalization, durable per-family shadow retention and authenticated API/UI exposure. Canonical L0–L3 passed on the controlled shadow implementation, but controlled replay of the genuine pinned EOS leaf02 artifact is not live EOS qualification; exact cEOS release, multi-device population completeness and physical-platform qualification remain unestablished."
       },
       "iosxr": {
         "upstream_service_exists": true,
@@ -3181,14 +3181,14 @@
         "actual_vendor_cleaner_exists": true,
         "vendor_cleaner": "_clean_eos_data",
         "actual_version_specific_extraction_exists": true,
-        "native_bonsai_implementation_exists": false,
-        "genuine_bonsai_fixture_exists": false,
-        "independent_expected_value_test_exists": false,
-        "production_acquisition_exists": false,
+        "native_bonsai_implementation_exists": true,
+        "genuine_bonsai_fixture_exists": true,
+        "independent_expected_value_test_exists": true,
+        "production_acquisition_exists": true,
         "operational_query_exists": false,
         "assertion_exists": false,
-        "ui_api_exposure_exists": false,
-        "qualification_note": "Conservative family-level view. Exact Bonsai qualification remains release/source scoped in the cross-NOS matrix; SONiC must not inherit standalone FRR/Linux semantics merely because upstream copies a cleaner."
+        "ui_api_exposure_exists": true,
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native unicast MAC/FDB observation acquisition exists for the bounded fixture-backed shadow slice only. Observations are not installed-forwarding or reachability proof; exact-release live qualification, broad table semantics and physical-platform qualification remain unestablished."
       }
     },
     "mlag": {
@@ -4578,14 +4578,14 @@
         "actual_vendor_cleaner_exists": true,
         "vendor_cleaner": "_clean_eos_data",
         "actual_version_specific_extraction_exists": false,
-        "native_bonsai_implementation_exists": false,
-        "genuine_bonsai_fixture_exists": false,
-        "independent_expected_value_test_exists": false,
-        "production_acquisition_exists": false,
+        "native_bonsai_implementation_exists": true,
+        "genuine_bonsai_fixture_exists": true,
+        "independent_expected_value_test_exists": true,
+        "production_acquisition_exists": true,
         "operational_query_exists": false,
         "assertion_exists": false,
-        "ui_api_exposure_exists": false,
-        "qualification_note": "Conservative family-level view. Exact Bonsai qualification remains release/source scoped in the cross-NOS matrix; SONiC must not inherit standalone FRR/Linux semantics merely because upstream copies a cleaner."
+        "ui_api_exposure_exists": true,
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native VLAN/bridge-domain acquisition exists for the bounded fixture-backed shadow slice only. Genuine pinned EOS leaf02 evidence and controlled production replay do not establish live EOS, complete interface-state binding, LAG/MLAG semantics or physical-platform qualification."
       },
       "ios": {
         "upstream_service_exists": true,
@@ -4828,6 +4828,7 @@
         "implementation_source_locations": [
           "src/neighbor_facts.rs (arpnd.neighbor typed payload contract)",
           "src/neighbor_normalizer.rs (offline EOS/NXOS structured JSON and Cumulus/Linux ip-neigh normalization)",
+          "src/enrichment/eos_l2.rs and src/http_server/eos_interfaces.rs (bounded EOS fixed CLI-origin gNMI acquisition, shadow persistence and authenticated retrieval)",
           "src/neighbor_reconciliation.rs (scoped temporal ARP/ND to MAC cross-table consistency reconciliation); src/semantic_evidence.rs (shared freshness/coverage/envelope eligibility)",
           "tests/fixtures/bn024/neighbor (six genuine pinned upstream ARP/MAC capture slices)"
         ],
@@ -4835,10 +4836,12 @@
           "genuine pinned upstream EOS leaf02 show arp vrf all slice sha256:fdc21a4ac43c2e84e5ffd744b4ea4e04e5223495efa5ae14bdbd121d95d6a4e7: seven IPv4 neighbors with VRF, compound Vlan/Vxlan interface evidence and age preserved",
           "genuine pinned upstream NXOS leaf03 show ip arp detail vrf all | json-native slice sha256:3d05db6aebb4d63dcf5432f9a6997c90a69677f7e3d482c29beb05cb0a834dde: six adjacencies with physical-interface evidence and ISO-8601 age normalization",
           "genuine pinned upstream Cumulus spine02 ip neigh show slice sha256:7ec5a58b267fd6f4544ac4965e4cdaee1becb14900e4b2764a65c7961f273077: thirteen IPv4/IPv6 neighbor records preserving router/proto/permanent/stale state distinctions",
-          "failed/incomplete Linux neighbor states do not fabricate zero MAC addresses or reachable states; malformed input and duplicate JSON keys are explicit refusals"
+          "failed/incomplete Linux neighbor states do not fabricate zero MAC addresses or reachable states; malformed input and duplicate JSON keys are explicit refusals",
+          "controlled production acquisition replaying genuine EOS ARP fixture bytes; independent ARP family lifecycle retained separately from LLDP/MAC/VLAN"
         ],
         "missing_functionality": [
-          "production/live acquisition qualification and authorized read path",
+          "authoritative fleet/service parity, historical lifecycle promotion and denominator-aware query/assert behavior",
+          "actual live vendor acquisition and exact-release operational qualification",
           "operator/API query exposure and denominator-aware operational summary",
           "complete IPv6 ND source-specific qualification beyond the pinned Linux neighbor fixture evidence",
           "durable lifecycle persistence/replay integration and broader multi-release qualification"
@@ -6486,6 +6489,7 @@
         "implementation_source_locations": [
           "src/lldp_facts.rs (registered lldp.neighbor typed payload contract)",
           "src/lldp_normalizer.rs (offline Cumulus lldpd JSON and Arista EOS structured JSON normalization)",
+          "src/enrichment/eos_l2.rs and src/http_server/eos_interfaces.rs (bounded EOS fixed CLI-origin gNMI acquisition, shadow persistence and authenticated retrieval)",
           "src/lldp_relationships.rs (deterministic subtype-aware adjacency reconciliation)",
           "src/telemetry.rs (existing SR Linux/OpenConfig/XR-native LLDP event extraction; semantic corrections still incomplete)",
           "src/subscriber.rs (existing capability-driven LLDP subscription selection)",
@@ -6501,10 +6505,12 @@
           "genuine pinned upstream EOS leaf02 show lldp neighbors detail slice sha256:0cc3d0b79e8cf2a2757dc8b261c0402d95ba324c85658962fef5e76a5464113b: seven interface keys, four neighbors and three positive empty interfaces; local EOS release unknown in upstream metadata",
           "parallel Ethernet5/Ethernet6 observations remain distinct; MAC, interface-name and ifindex subtype handling is explicit; unresolved locally assigned identifiers are not coerced",
           "offline reconciliation classifies confirmed, one-sided coverage-unknown, missing reverse, stale, withdrawn, conflicting, duplicate, ambiguous and unresolved evidence at an explicit analysis time",
-          "explicitly synthetic XR-shaped operational regression: two detail entries in one native envelope persist as distinct active rows, and path deletion withdraws both rows without erasing evidence (tests/bn024_lldp_operational.rs); this is write-path evidence, not genuine XRd fixture or live qualification"
+          "explicitly synthetic XR-shaped operational regression: two detail entries in one native envelope persist as distinct active rows, and path deletion withdraws both rows without erasing evidence (tests/bn024_lldp_operational.rs); this is write-path evidence, not genuine XRd fixture or live qualification",
+          "controlled production acquisition replaying genuine EOS fixture bytes through typed gNMI CLI-origin server; independent family failure/persistence/API controls in the EOS review candidate"
         ],
         "missing_functionality": [
-          "production/live acquisition qualification and authorized read path",
+          "authoritative fleet/service parity, historical lifecycle promotion and denominator-aware query/assert behavior",
+          "actual live vendor acquisition and exact-release operational qualification",
           "operator/API query exposure and denominator-aware fleet summary",
           "canonical interface entity adoption in live producers",
           "generic current Cumulus, SONiC, EOS or IOS XR qualification beyond the pinned evidence",
@@ -6710,6 +6716,7 @@
         "implementation_source_locations": [
           "src/neighbor_facts.rs (mac.forwarding typed payload contract)",
           "src/neighbor_normalizer.rs (offline EOS/NXOS structured JSON and Linux bridge-fdb normalization)",
+          "src/enrichment/eos_l2.rs and src/http_server/eos_interfaces.rs (bounded EOS fixed CLI-origin gNMI acquisition, shadow persistence and authenticated retrieval)",
           "src/neighbor_reconciliation.rs (bounded scoped forwarding-domain VLAN+MAC candidate indexing and temporal consistency reconciliation); src/semantic_evidence.rs (shared freshness/coverage/envelope eligibility)",
           "tests/fixtures/bn024/neighbor (six genuine pinned upstream ARP/MAC capture slices)"
         ],
@@ -6717,10 +6724,12 @@
           "genuine pinned upstream EOS leaf02 show mac-address-table unicast slice sha256:d764e964fa1f435e6861062a717c5485c0493e2ce06dac7e281f2d9ac34f8a46: eleven unicast entries with VLAN, type, interface and move/last-move evidence normalized",
           "genuine pinned upstream NXOS leaf03 show mac address-table | json-native slice sha256:3c277fe8d571dc77c6b6633a3678c914a0ef6f6810eefe9ec7e7cfc74f2a9046: fifteen entries preserving vPC peer-link and NVE remote-VTEP compound interface evidence without overinterpretation",
           "genuine pinned upstream Cumulus leaf01 bridge fdb show slice sha256:b22ee1afffa93cab5c42092b360d9a2410540eda2f704e6986d3a6e3f77036e5: nine entries preserving static/permanent flags, unknown VLAN applicability and VXLAN/backend evidence",
-          "bounded deterministic reconciliation evaluates scoped forwarding-domain VLAN+MAC candidates without cross-device, cross-tenant, cross-ASIC or cross-bridge-domain matching; distinguishes consistency, comparable-interface conflict, multiple/truncated candidates and incompatible observations; absence requires exact current complete coverage"
+          "bounded deterministic reconciliation evaluates scoped forwarding-domain VLAN+MAC candidates without cross-device, cross-tenant, cross-ASIC or cross-bridge-domain matching; distinguishes consistency, comparable-interface conflict, multiple/truncated candidates and incompatible observations; absence requires exact current complete coverage",
+          "controlled production acquisition replaying genuine EOS unicast MAC fixture bytes; observations remain shadow evidence, not installed-forwarding or reachability proof"
         ],
         "missing_functionality": [
-          "production/live acquisition qualification and authorized read path",
+          "authoritative fleet/service parity, historical lifecycle promotion and denominator-aware query/assert behavior",
+          "actual live vendor acquisition and exact-release operational qualification",
           "operator/API query exposure and denominator-aware operational summary",
           "temporal movement analysis across snapshots",
           "complete EVPN local/remote control-plane separation and broader multi-release qualification",
@@ -7548,6 +7557,7 @@
         "implementation_source_locations": [
           "src/vlan_facts.rs",
           "src/vlan_normalizer.rs",
+          "src/enrichment/eos_l2.rs and src/http_server/eos_interfaces.rs (bounded EOS fixed CLI-origin gNMI acquisition, shadow persistence and authenticated retrieval)",
           "src/forwarding_domain_derivation.rs",
           "tests/fixtures/bn024/vlan/PROVENANCE.md",
           "docs/bn024/provenance/upstream-sources.json"
@@ -7555,9 +7565,12 @@
         "actual_qualification_evidence": [
           "offline genuine EOS/NXOS/Cumulus fixture normalization unit tests in src/vlan_normalizer.rs",
           "same-device EOS and NXOS VLAN\u2192forwarding-domain\u2192neighbor reconciliation tests in src/forwarding_domain_derivation.rs",
-          "canonical provenance validator: python3 scripts/bn024/upstream_provenance.py validate docs/bn024/provenance/upstream-sources.json"
+          "canonical provenance validator: python3 scripts/bn024/upstream_provenance.py validate docs/bn024/provenance/upstream-sources.json",
+          "controlled production acquisition replaying genuine EOS VLAN fixture bytes; positive-empty/missing/failed states remain distinct"
         ],
         "missing_functionality": [
+          "authoritative fleet/service parity, historical lifecycle promotion and denominator-aware query/assert behavior",
+          "actual live vendor acquisition and exact-release operational qualification",
           "live acquisition transport integration and durable collection pipeline",
           "broader NOS/version coverage beyond the qualified offline fixture shapes",
           "complete routed/SVI/VRF attachment acquisition for all supported sources"

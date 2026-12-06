@@ -1,0 +1,16 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn02404_native_interface_api --offline eos_l2 -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+sccache: warning: The server looks like it shut down unexpectedly, compiling locally instead
+    Finished `ci` profile [optimized] target(s) in 18m 55s
+     Running tests/bn02404_native_interface_api.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn02404_native_interface_api-6781a410a7b0bc94)
+
+running 4 tests
+test eos_l2_authenticated_api_collects_exact_fixed_gnmi_cli_contract_and_retrieves_shadow ... ok
+test eos_l2_api_negative_controls_fail_closed ... ok
+test eos_l2_independent_family_failure_preserves_other_usable_shadow_evidence ... ok
+test eos_l2_inflight_inventory_authority_mutation_is_not_admitted_as_current_evidence ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 9.08s
+

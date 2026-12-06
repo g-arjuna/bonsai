@@ -60,12 +60,21 @@
   let xrdIfaceBusy = $state(false);
   let xrdIfaceMessage = $state('');
   let xrdIfaceRequestedFor = $state('');
+  let eosIfaceApplicable = $state(false);
+  let eosIfaceEvidenceResponse = $state(null);
+  let eosIfaceLoading = $state(false);
+  let eosIfaceError = $state('');
+  let eosIfaceBusy = $state(false);
+  let eosIfaceMessage = $state('');
+  let eosIfaceRequestedFor = $state('');
   // Monotonic fences for asynchronous device/native-evidence requests. They
   // are not rendered state; incrementing one makes every older response stale.
   let deviceGeneration = 0;
   let nativeIfaceGeneration = 0;
   let xrdIfaceLoadGeneration = 0;
   let xrdIfaceCollectGeneration = 0;
+  let eosIfaceLoadGeneration = 0;
+  let eosIfaceCollectGeneration = 0;
 
   const TABS = ['interfaces', 'peers', 'paths', 'schema', 'recommendations', 'events', 'detections', 'readiness', 'config', 'enrichment', 'cmdb', 'telemetry', 'flows', 'audit'];
 
@@ -104,6 +113,15 @@
       xrdIfaceBusy = false;
       xrdIfaceLoadGeneration += 1;
       xrdIfaceCollectGeneration += 1;
+      eosIfaceApplicable = false;
+      eosIfaceEvidenceResponse = null;
+      eosIfaceError = '';
+      eosIfaceMessage = '';
+      eosIfaceRequestedFor = '';
+      eosIfaceLoading = false;
+      eosIfaceBusy = false;
+      eosIfaceLoadGeneration += 1;
+      eosIfaceCollectGeneration += 1;
       nativeIfaceLoading = false;
       nativeIfaceBusy = false;
       configHistory = { snapshots: [], changes: [] };
@@ -127,6 +145,7 @@
           nativeIfaceApplicable = vendor.includes('frr') || platform.includes('frr');
           const build = (d?.software_build || '').toLowerCase();
           xrdIfaceApplicable = vendor.includes('xrd') || platform.includes('xrd') || build.includes('xrd-control-plane');
+          eosIfaceApplicable = vendor.includes('eos') || vendor.includes('arista') || platform.includes('eos') || platform.includes('arista') || platform.includes('ceos');
           loading = false;
         })
         .catch(e => {
@@ -655,6 +674,274 @@
     }
   }
 
+  function canonicalEosDeviceId() {
+    if (device?.external_id) return device.external_id;
+    return String(address || '').replace(/:\d+$/, '').toLowerCase();
+  }
+
+  function eosEvidence() {
+    return eosIfaceEvidenceResponse?.evidence || null;
+  }
+
+  function eosFacts() {
+    return eosEvidence()?.facts || [];
+  }
+
+  function eosFamilies() {
+    return eosEvidence()?.families || [];
+  }
+
+  function eosFactsByKind(kind) {
+    return eosFacts().filter(f => f.fact_kind === kind);
+  }
+
+  function eosFactSummary(fact) {
+    const fields = fact?.payload?.fields || {};
+    const parts = [];
+    for (const key of ['system_name', 'port_id', 'neighbor_address', 'mac_address', 'vlan_id', 'interface', 'local_interface', 'vrf']) {
+      const observed = fields[key]?.value ?? fields[key];
+      if (observed !== undefined && observed !== null && observed !== '') parts.push(`${key} ${Array.isArray(observed) ? observed.join(', ') : observed}`);
+    }
+    return parts.length ? parts.join(' · ') : (fact?.payload?.state || 'structured typed fact');
+  }
+
+  function exactNs(value) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+    if (typeof value === 'string' && /^[0-9]+$/.test(value)) return BigInt(value);
+    return null;
+  }
+
+  function validNs(value) {
+    return exactNs(value) !== null;
+  }
+
+  function nsDisplayValue(value) {
+    const exact = exactNs(value);
+    return exact === null ? null : Number(exact);
+  }
+
+  function validEosFamilyLifecycle(family, feature, factKind, commandKey, requireIdentity = true) {
+    return isPlainObject(family)
+      && family.feature === feature
+      && family.fact_kind === factKind
+      && family.command_key === commandKey
+      && (!requireIdentity || (typeof family.capture_id === 'string' && family.capture_id.length > 0))
+      && validNs(family.observed_at_ns)
+      && exactNs(family.observed_at_ns) > 0n
+      && typeof family.facts_emitted === 'number'
+      && typeof family.facts_retained === 'number'
+      && family.facts_retained <= family.facts_emitted
+      && typeof family.retention_basis === 'string'
+      && typeof family.output_digest_semantics === 'string';
+  }
+
+  function validEosLifecycleFamilies(families) {
+    const contract = [
+      ['lldp.eos_json', 'lldp.neighbor', 'lldp'],
+      ['arpnd.eos_json', 'arpnd.neighbor', 'arpnd'],
+      ['mac.eos_table', 'mac.forwarding', 'mac'],
+      ['vlan.eos_json', 'vlan.bridge_domain', 'vlan'],
+    ];
+    return Array.isArray(families)
+      && (families.length === 0 || families.length === 4)
+      && (families.length === 0 || contract.every(([feature, factKind, commandKey], index) => validEosFamilyLifecycle(families[index], feature, factKind, commandKey)));
+  }
+
+  function validEosLatestAttempt(attempt) {
+    return isPlainObject(attempt)
+      && typeof attempt.attempt_id === 'string' && attempt.attempt_id.length > 0
+      && attempt.device_id === canonicalEosDeviceId()
+      && attempt.network_namespace === 'default'
+      && ['success', 'partial_success', 'degraded', 'failed'].includes(attempt.outcome)
+      && validNs(attempt.started_at_ns)
+      && validNs(attempt.finished_at_ns)
+      && exactNs(attempt.finished_at_ns) >= exactNs(attempt.started_at_ns)
+      && validEosLifecycleFamilies(attempt.families);
+  }
+
+  function validEosAcquisitionState(state) {
+    return isPlainObject(state)
+      && state.device_id === canonicalEosDeviceId()
+      && state.network_namespace === 'default'
+      && validNs(state.updated_at_ns)
+      && validNs(state.last_attempt_started_at_ns)
+      && validNs(state.last_attempt_finished_at_ns)
+      && exactNs(state.last_attempt_finished_at_ns) >= exactNs(state.last_attempt_started_at_ns)
+      && ['none', 'success', 'partial_success', 'degraded', 'failed'].includes(state.last_attempt_outcome)
+      && validEosLifecycleFamilies(state.families);
+  }
+
+  function validEosObservation(evidence) {
+    if (!isPlainObject(evidence)
+      || evidence.device_id !== canonicalEosDeviceId()
+      || evidence.profile !== 'eos-cli-gnmi-l2-shadow-v1'
+      || evidence.acquisition_contract !== 'eos_gnmi_cli_l2_read_only_v1'
+      || evidence.transport !== 'gnmi_cli_origin_get'
+      || evidence.platform !== 'arista.eos'
+      || evidence.network_namespace !== 'default'
+      || evidence.shadow_only !== true
+      || evidence.atomic_snapshot !== false
+      || typeof evidence.capture_id !== 'string' || !evidence.capture_id
+      || !Array.isArray(evidence.commands) || evidence.commands.length !== 5
+      || !Array.isArray(evidence.families) || evidence.families.length !== 4
+      || !Array.isArray(evidence.facts)
+      || !validNs(evidence.started_at_ns)
+      || !validNs(evidence.completed_at_ns)
+      || exactNs(evidence.completed_at_ns) < exactNs(evidence.started_at_ns)) return false;
+    const commandContract = [
+      ['version', 'show version'],
+      ['lldp', 'show lldp neighbors detail'],
+      ['arpnd', 'show arp vrf all'],
+      ['mac', 'show mac-address-table unicast'],
+      ['vlan', 'show vlan brief'],
+    ];
+    if (!commandContract.every(([key, command], index) => {
+      const capture = evidence.commands[index];
+      return isPlainObject(capture)
+        && capture.command_key === key
+        && capture.command === command
+        && capture.gnmi_path === `cli:/${command}`
+        && validNs(capture.started_at_ns)
+        && validNs(capture.completed_at_ns)
+        && exactNs(capture.completed_at_ns) >= exactNs(capture.started_at_ns);
+    })) return false;
+    const familyContract = [
+      ['lldp.eos_json', 'lldp.neighbor', 'lldp'],
+      ['arpnd.eos_json', 'arpnd.neighbor', 'arpnd'],
+      ['mac.eos_table', 'mac.forwarding', 'mac'],
+      ['vlan.eos_json', 'vlan.bridge_domain', 'vlan'],
+    ];
+    return familyContract.every(([feature, factKind, commandKey], index) => validEosFamilyLifecycle(evidence.families[index], feature, factKind, commandKey));
+  }
+
+  function validEosRetrievalResponse(d) {
+    if (!isPlainObject(d)
+      || !['available', 'no_usable_retained_evidence', 'evidence_unavailable'].includes(d.state)
+      || !isPlainObject(d.support)
+      || !isPlainObject(d.current_eligibility)
+      || typeof d.current_eligibility.state !== 'string'
+      || d.promotion !== 'shadow_only'
+      || d.authoritative_projection !== 'none') return false;
+    if (d.latest_attempt !== null && !validEosLatestAttempt(d.latest_attempt)) return false;
+    if (d.acquisition !== null && !validEosAcquisitionState(d.acquisition)) return false;
+    if (d.state === 'evidence_unavailable') return d.evidence === null;
+    if (d.state === 'no_usable_retained_evidence') return d.evidence === null;
+    return validEosObservation(d.evidence);
+  }
+
+  function validEosCollectionResponse(d) {
+    return isPlainObject(d)
+      && d.state === 'completed'
+      && ['success', 'partial_success'].includes(d.outcome)
+      && typeof d.observation_id === 'string' && d.observation_id.length > 0
+      && typeof d.capture_id === 'string' && d.capture_id.length > 0
+      && d.device_id === canonicalEosDeviceId()
+      && Array.isArray(d.families)
+      && isPlainObject(d.current_eligibility)
+      && d.authoritative_projection === 'none';
+  }
+
+  async function loadEosInterfaces(force = false) {
+    if (!address || (!force && eosIfaceRequestedFor === address)) return;
+    const requestedAddress = address;
+    const generation = ++eosIfaceLoadGeneration;
+    eosIfaceRequestedFor = requestedAddress;
+    eosIfaceLoading = true;
+    eosIfaceError = '';
+    try {
+      const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/eos-l2');
+      if (generation !== eosIfaceLoadGeneration || requestedAddress !== address) return;
+      const text = await r.text();
+      if (generation !== eosIfaceLoadGeneration || requestedAddress !== address) return;
+      let d = null;
+      try { d = JSON.parse(text); } catch { d = null; }
+      if (r.status === 401 || r.status === 403) {
+        eosIfaceEvidenceResponse = null;
+        eosIfaceError = 'EOS L2 evidence is denied for this scope or role.';
+      } else if (!r.ok) {
+        eosIfaceEvidenceResponse = null;
+        eosIfaceError = nativeErrorText(text, 'EOS L2 evidence request failed.');
+      } else if (!validEosRetrievalResponse(d)) {
+        eosIfaceEvidenceResponse = null;
+        eosIfaceError = 'EOS L2 evidence returned a malformed or mismatched success response; no empty evidence state was inferred.';
+      } else {
+        eosIfaceEvidenceResponse = d;
+        if (!d.evidence) eosIfaceError = d.state === 'no_usable_retained_evidence'
+          ? 'No usable retained EOS L2 evidence; the latest attempt remains explicit below.'
+          : 'No retained EOS L2 evidence yet. Missing evidence is not an empty topology or forwarding population.';
+      }
+    } catch {
+      if (generation === eosIfaceLoadGeneration && requestedAddress === address) eosIfaceError = 'EOS L2 evidence request failed.';
+    } finally {
+      if (generation === eosIfaceLoadGeneration && requestedAddress === address) eosIfaceLoading = false;
+    }
+  }
+
+  function eosLatestAttemptFamily(feature) {
+    return (eosIfaceEvidenceResponse?.latest_attempt?.families || []).find((family) => family?.feature === feature) || null;
+  }
+
+  function eosFamilyObservedLabel(family) {
+    const suffix = family?.freshness === 'stale' ? ' (stale)' : '';
+    const observedNs = nsDisplayValue(family?.observed_at_ns);
+    if (observedNs !== null) return relativeTime(observedNs) + suffix;
+    return (family?.observed_at || 'no retained observation') + suffix;
+  }
+
+  function eosCollectionAvailable() {
+    return !!me
+      && ['operator', 'admin'].includes(me.role)
+      && eosIfaceEvidenceResponse?.current_eligibility?.state === 'eligible'
+      && !eosIfaceBusy;
+  }
+
+  async function collectEosInterfaces() {
+    if (!address || eosIfaceBusy) return;
+    const requestedAddress = address;
+    const generation = ++eosIfaceCollectGeneration;
+    eosIfaceBusy = true;
+    eosIfaceMessage = '';
+    eosIfaceError = '';
+    try {
+      const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/eos-l2/collect', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}'
+      });
+      const text = await r.text();
+      if (generation !== eosIfaceCollectGeneration || requestedAddress !== address) return;
+      let d = null;
+      try { d = JSON.parse(text); } catch { d = null; }
+      let outcomeError = '';
+      let outcomeMessage = '';
+      if (!r.ok) {
+        if (r.status === 401 || r.status === 403) eosIfaceEvidenceResponse = null;
+        outcomeError = nativeErrorText(text, 'EOS L2 collection did not complete.');
+      } else if (!validEosCollectionResponse(d)) {
+        outcomeError = 'EOS L2 collection returned a malformed or mismatched success response; no empty or partial evidence was inferred.';
+      } else {
+        outcomeMessage = `Capture ${String(d.outcome).replaceAll('_', ' ')}: ${d.facts_retained}/${d.facts_emitted} typed facts retained (experimental EOS shadow only).`;
+      }
+      eosIfaceRequestedFor = '';
+      await loadEosInterfaces(true);
+      if (generation === eosIfaceCollectGeneration && requestedAddress === address) {
+        const refreshError = eosIfaceEvidenceResponse === null ? eosIfaceError : '';
+        eosIfaceError = outcomeError || refreshError;
+        eosIfaceMessage = outcomeError || refreshError ? '' : outcomeMessage;
+      }
+    } catch {
+      if (generation === eosIfaceCollectGeneration && requestedAddress === address) eosIfaceError = 'EOS L2 collection request failed.';
+    } finally {
+      if (generation === eosIfaceCollectGeneration && requestedAddress === address) eosIfaceBusy = false;
+    }
+  }
+
+  $effect(() => {
+    if (activeTab === 'interfaces' && device && eosIfaceApplicable && eosIfaceRequestedFor !== address) {
+      loadEosInterfaces();
+    }
+  });
+
   $effect(() => {
     if (activeTab === 'interfaces' && device && xrdIfaceApplicable && xrdIfaceRequestedFor !== address) {
       loadXrdInterfaces();
@@ -666,6 +953,8 @@
     nativeIfaceGeneration += 1;
     xrdIfaceLoadGeneration += 1;
     xrdIfaceCollectGeneration += 1;
+    eosIfaceLoadGeneration += 1;
+    eosIfaceCollectGeneration += 1;
   });
 
   onMount(async () => {
@@ -1150,6 +1439,82 @@
                   </tbody>
                 </table>
                 {#if xrdFacts().length > 64}<div class="native-note warn">Presentation limited to 64 of {xrdFacts().length} retained typed facts; this is a display limit, not the interface population size.</div>{/if}
+              {/if}
+            {/if}
+          </section>
+        {/if}
+
+        {#if eosIfaceApplicable}
+          {@const evidence = eosEvidence()}
+          {@const support = eosIfaceEvidenceResponse?.support || {}}
+          {@const eligibility = eosIfaceEvidenceResponse?.current_eligibility || {}}
+          <section class="native-iface-panel" aria-label="EOS L2 shadow evidence">
+            <div class="native-iface-head">
+              <div>
+                <h4 class="section-head" style="margin:0;">EOS/cEOS L2 shadow evidence</h4>
+                <div class="muted" style="font-size:11px;">fixed read-only gNMI CLI-origin GET · experimental fixture-backed format support · no topology, reachability or forwarding promotion</div>
+              </div>
+              {#if !me || !['operator', 'admin'].includes(me.role)}
+                <span class="meta-chip">operator role required</span>
+              {:else if eligibility.state !== 'eligible'}
+                <span class="meta-chip">{String(eligibility.state || 'not eligible').replaceAll('_', ' ')}</span>
+              {:else}
+                <button class="ghost" onclick={collectEosInterfaces} disabled={!eosCollectionAvailable()}>
+                  {eosIfaceBusy ? 'Collecting…' : 'Collect EOS L2 snapshot'}
+                </button>
+              {/if}
+            </div>
+            {#if eosIfaceMessage}<div class="native-note success">{eosIfaceMessage}</div>{/if}
+            {#if eosIfaceLoading}
+              <div class="loading">Loading EOS L2 evidence…</div>
+            {:else}
+              {#if eosIfaceError}<div class="native-note warn">{eosIfaceError}</div>{/if}
+              <div class="native-summary">
+                <span class="badge info">shadow only</span>
+                <span class="badge warn">experimental EOS qualification</span>
+                {#if eosIfaceEvidenceResponse?.freshness}<span class="badge {eosIfaceEvidenceResponse.freshness === 'stale' ? 'warn' : 'info'}">{eosIfaceEvidenceResponse.freshness}</span>{/if}
+                {#if evidence}<span class="muted">{evidence.release_raw} · {evidence.facts_retained}/{evidence.facts_emitted} facts retained</span>{/if}
+              </div>
+              <div class="audit-grid" style="margin:8px 0 10px;">
+                <span class="muted">Profile</span><span><code>{support.profile || 'eos-cli-gnmi-l2-shadow-v1'}</code></span>
+                <span class="muted">Transport</span><span>gNMI GET using fixed EOS <code>cli</code> origin; not a generic command executor</span>
+                <span class="muted">Current eligibility</span><span>{eligibility.state || 'unknown'} · {eligibility.reason || 'eligibility unavailable'}</span>
+                <span class="muted">Snapshot semantics</span><span>five independent bounded GET operations; not atomic across the device</span>
+                <span class="muted">Latest attempt</span><span>{eosIfaceEvidenceResponse?.latest_attempt ? `${eosIfaceEvidenceResponse.latest_attempt.outcome} · ${eosIfaceEvidenceResponse.latest_attempt.failure_class || eosIfaceEvidenceResponse.latest_attempt.interpretation_outcome || 'no failure class'}` : 'not attempted'}</span>
+                <span class="muted">Retained population</span><span>{evidence ? `${String(evidence.interpretation_outcome || 'unknown').replaceAll('_', ' ')} · latest batch ${String(evidence.normalization_report?.latest_batch_interpretation_outcome || evidence.interpretation_outcome || 'unknown').replaceAll('_', ' ')}` : 'no usable retained population'}</span>
+              </div>
+              {#if evidence}
+                <div class="audit-grid" style="margin:0 0 10px;">
+                  {#each eosFamilies() as family}
+                    {@const attemptFamily = eosLatestAttemptFamily(family.feature)}
+                    <span class="muted"><code>{family.feature}</code></span>
+                    <span><strong>{String(family.normalization_outcome || 'unknown').replaceAll('_', ' ')}</strong> · retained acquisition {family.acquisition_outcome || 'unknown'} · {family.facts_retained}/{family.facts_emitted} facts · positive empty {family.positive_empty_population ? 'yes' : 'no'} · {String(family.retention_basis || 'retention basis unavailable').replaceAll('_', ' ')}{family.facts_omitted_by_retention ? ` · ${family.facts_omitted_by_retention} facts omitted by bounded retention` : ''} · observed {eosFamilyObservedLabel(family)}{#if attemptFamily}<br><span class="muted" style="font-size:10px;">latest attempt: {String(attemptFamily.normalization_outcome || attemptFamily.acquisition_outcome || 'unknown').replaceAll('_', ' ')} · acquisition {attemptFamily.acquisition_outcome || 'unknown'} · {attemptFamily.facts_retained ?? 0}/{attemptFamily.facts_emitted ?? 0} facts</span>{/if}</span>
+                  {/each}
+                </div>
+                {#if eosIfaceEvidenceResponse?.retained_evidence?.mixed_family_capture_generations}
+                  <div class="native-note warn">Families were retained from different capture generations because independent family failure preserved prior usable evidence. Use each family's observed time; the batch is not an atomic snapshot.</div>
+                {/if}
+                {#if eosFacts().length === 0}
+                  <div class="empty">No typed EOS L2 facts retained. This is explicit evidence absence, not a proven empty topology or forwarding table.</div>
+                {:else}
+                  <table>
+                    <thead><tr><th>Family</th><th>Entity</th><th>Observed evidence</th><th>Fact</th></tr></thead>
+                    <tbody>
+                      {#each eosFacts().slice(0, 48) as fact}
+                        <tr>
+                          <td><code>{fact.fact_kind}</code></td>
+                          <td><code>{fact.subject?.entity || fact.payload?.state || 'population'}</code><div class="muted" style="font-size:10px;">{fact.subject?.network_namespace || 'default'}</div></td>
+                          <td style="max-width:240px; overflow-wrap:anywhere;">{eosFactSummary(fact)}</td>
+                          <td title={fact.fact_id}><code>{String(fact.fact_id || '').slice(0, 12)}…</code><div class="muted" style="font-size:10px;">{fact.quality?.completeness || 'unknown'} · shadow</div></td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                  {#if eosFacts().length > 48}<div class="native-note warn">Presentation limited to 48 of {eosFacts().length} retained typed facts; this is a display limit, not the source population size.</div>{/if}
+                {/if}
+                <div class="native-note warn">LLDP adjacency, neighbor, MAC and VLAN records remain retained shadow observations. They are not verified physical topology, measured reachability or independent installed forwarding proof.</div>
+              {:else if !eosIfaceError}
+                <div class="empty">No usable EOS L2 evidence retained.</div>
               {/if}
             {/if}
           </section>

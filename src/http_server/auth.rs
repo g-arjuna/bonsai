@@ -1407,6 +1407,7 @@ fn required_role(method: &str, path: &str) -> Role {
         if path.starts_with("/api/routing/")
             || (path.starts_with("/api/devices/")
                 && (path.contains("/native-interfaces/frr")
+                    || path.contains("/native-interfaces/eos-l2")
                     || path.contains("/native-interfaces/xrd-openconfig")))
             || (path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr"))
             || (path.starts_with("/api/devices/") && path.contains("/oi5-reconciliation"))
@@ -1902,6 +1903,7 @@ pub async fn auth_middleware(
         // Restrict scoped keys to an explicit allowlist of scope-aware HTTP routes
         let native_interface_route = path.starts_with("/api/devices/")
             && (path.contains("/native-interfaces/frr")
+                || path.contains("/native-interfaces/eos-l2")
                 || path.contains("/native-interfaces/xrd-openconfig"));
         let igp_evidence_route =
             path.starts_with("/api/devices/") && path.contains("/igp-evidence/frr");

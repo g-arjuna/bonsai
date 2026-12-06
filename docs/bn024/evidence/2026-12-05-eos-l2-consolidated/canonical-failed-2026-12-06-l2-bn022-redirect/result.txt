@@ -1,0 +1,4 @@
+wall=2584s rc=1
+failed_tier=l2
+failed_test=bn022_sec19_sec20::credential_bearing_routing_clients_never_follow_redirects
+failure=mcp_prefix_journey status 301: authorized endpoint missing GET /internal/routing/v1/prefix-journey with credential; saw []

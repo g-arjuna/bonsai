@@ -9,6 +9,7 @@
 //!   - Are environment-aware (can declare which archetypes they apply to)
 //!   - Are idempotent — re-running is always safe
 
+pub mod eos_l2;
 pub mod factory;
 pub mod frr_interfaces;
 pub mod igp;

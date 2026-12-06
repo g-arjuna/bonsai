@@ -1,0 +1,53 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test --profile ci --lib --offline enrichment::eos_l2::tests -- --nocapture
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `remove_entity_facts_for_kind` is never used
+    --> src/enrichment/eos_l2.rs:3482:8
+     |
+3482 |     fn remove_entity_facts_for_kind(observation: &mut EosL2Observation, fact_kind: &str) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib test) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 6m 57s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 24 tests
+test enrichment::eos_l2::tests::controlled_server_foreign_or_malformed_response_identities_fail_closed ... ok
+test enrichment::eos_l2::tests::eos_fixture_batch_normalizes_all_four_independent_l2_families ... ok
+test enrichment::eos_l2::tests::failed_lldp_family_does_not_erase_independent_mac_vlan_and_arp_facts ... ok
+test enrichment::eos_l2::tests::fixed_batch_authorization_matrix_is_exact_and_fail_closed ... ok
+test enrichment::eos_l2::tests::fixed_cli_response_identity_accepts_only_exact_direct_or_prefix_relative_shape ... ok
+test enrichment::eos_l2::tests::in_flight_get_cancellation_stops_fixed_batch_before_remaining_commands ... ok
+test enrichment::eos_l2::tests::controlled_family_failure_preserves_other_family_outcomes ... ok
+test enrichment::eos_l2::tests::malformed_successful_version_is_fail_closed ... ok
+test enrichment::eos_l2::tests::nanosecond_timestamps_serialize_as_lossless_decimal_strings ... ok
+test enrichment::eos_l2::tests::controlled_gnmi_cli_origin_gets_exact_fixed_sequence_and_normalizes ... ok
+test enrichment::eos_l2::tests::controlled_server_valid_prefix_relative_response_is_accepted ... ok
+test enrichment::eos_l2::tests::pre_cancelled_acquisition_fails_before_transport_connection ... ok
+test enrichment::eos_l2::tests::rejected_mandatory_version_identity_prevents_feature_commands ... ok
+test enrichment::eos_l2::tests::retained_foreign_or_tampered_typed_fact_is_rejected_without_identifier_disclosure ... ok
+test enrichment::eos_l2::tests::strict_json_and_wrapper_controls_reject_ambiguous_or_wrong_payloads ... ok
+test enrichment::eos_l2::tests::tampered_command_digest_and_fact_accounting_are_fail_closed ... ok
+test enrichment::eos_l2::tests::version_platform_admission_matrix_is_fail_closed ... ok
+test enrichment::eos_l2::tests::exact_replay_is_durable_noop_and_contradictory_replay_fails_closed ... ok
+test enrichment::eos_l2::tests::newer_failed_lldp_family_preserves_prior_usable_lldp_evidence ... ok
+test enrichment::eos_l2::tests::coherent_bundle_rejects_incomplete_or_foreign_lifecycle_records ... ok
+test enrichment::eos_l2::tests::partial_newer_family_does_not_replace_complete_prior_family ... ok
+test enrichment::eos_l2::tests::malformed_first_partial_and_positive_empty_family_retention_are_explicit ... ok
+test enrichment::eos_l2::tests::coherent_retrieval_during_publication_never_composes_mixed_revisions ... ok
+test enrichment::eos_l2::tests::durable_persistence_survives_restart_and_rejects_stale_replay ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 1256 filtered out; finished in 4.01s
+
+wall_seconds=431

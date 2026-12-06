@@ -1,0 +1,68 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: cargo test --profile ci --test bn02404_native_interface_api --offline -- --nocapture
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `current_eligibility_json` is never used
+   --> src/http_server/eos_interfaces.rs:231:4
+    |
+231 | fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib) generated 2 warnings
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+    Finished `ci` profile [optimized] target(s) in 16.71s
+     Running tests/bn02404_native_interface_api.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn02404_native_interface_api-6781a410a7b0bc94)
+
+running 39 tests
+test canonical_identity_prevents_address_reuse_or_fact_transfer ... ok
+test concurrent_persistence_admits_newer_epoch_regardless_of_completion_order ... ok
+test degraded_interpretation_preserves_last_usable_evidence ... ok
+test eos_l2_authenticated_api_collects_exact_fixed_gnmi_cli_contract_and_retrieves_shadow ... ok
+test authorized_api_produces_positive_operational_neighbor_analysis ... ok
+test eos_l2_api_negative_controls_fail_closed ... ok
+test eos_l2_explicit_authority_matrix_and_remote_assignment_fail_closed_before_network ... ok
+test eos_l2_native_management_scope_matrix_is_not_widened_by_tenant_or_vrf_grants ... ok
+test failed_family_preserves_unrelated_last_good_and_positive_empty_can_replace_populated_vlan ... ok
+test interface_failure_does_not_discard_independently_valid_l2_families ... ok
+test eos_l2_independent_family_failure_preserves_other_usable_shadow_evidence ... ok
+test operator_collects_live_frr_shadow_evidence_through_production_api ... ignored, requires authorized live FRR lab, credential env and pinned SSH host key
+test nonempty_vlan_facts_survive_production_construction_and_persistence ... ok
+test authorized_device_surface_exposes_bounded_shadow_evidence_and_staleness ... ok
+test invalid_stored_observation_is_not_presented_as_missing_evidence ... ok
+test newer_interface_evidence_does_not_refresh_older_retained_vlan_evidence ... ok
+test production_constructor_rejects_contradictory_mandatory_version_evidence ... ok
+test observation_older_than_operational_freshness_window_is_not_current_analysis ... ok
+test per_family_retention_truncation_is_explicit_and_does_not_starve_l2_families ... ok
+test positive_empty_interface_population_is_coverage_not_a_fabricated_fact ... ok
+test removal_invalidates_evidence_without_permanently_poisoning_identity ... ok
+test pr89_interface_only_observation_remains_readable_replaceable_and_restart_safe ... ok
+test operator_surface_exposes_multifamily_coverage_and_bounded_l2_evidence ... ok
+test shadow_observation_and_acquisition_state_survive_store_restart ... ok
+test stale_failure_success_and_exact_replay_are_fenced_at_persistence_boundary ... ok
+test eos_l2_inflight_inventory_authority_mutation_is_not_admitted_as_current_evidence ... ok
+test tampered_family_coverage_and_raw_output_are_rejected ... ok
+test scoped_authorization_and_failed_attempt_visibility_are_enforced ... ok
+test transport_failure_excludes_stale_last_good_from_current_operational_analysis ... ok
+test xrd_openconfig_collect_follows_inventory_acquisition_authority ... ok
+test eos_l2_inflight_explicit_revocation_and_credential_rotation_are_not_admitted ... ok
+test xrd_openconfig_api_authorization_scope_and_shadow_retrieval_are_enforced ... ok
+test xrd_openconfig_foreign_or_contradictory_retained_identity_fails_closed ... ok
+test xrd_openconfig_malformed_retained_evidence_is_explicit_not_empty ... ok
+test xrd_openconfig_missing_device_and_missing_evidence_are_explicit ... ok
+test xrd_openconfig_remote_collector_assignment_fails_closed_without_local_fallback ... ok
+test xrd_openconfig_prior_usable_evidence_survives_newer_failed_attempt_retrieval ... ok
+test xrd_openconfig_inflight_effective_authority_fencing_is_exact ... ok
+test xrd_openconfig_legitimate_failed_attempts_remain_retrievable ... ok
+
+test result: ok. 38 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 52.36s
+
+wall_seconds=79

@@ -142,7 +142,7 @@ pub(crate) fn unix_ns_now() -> u64 {
         .as_nanos() as u64
 }
 
-async fn connect_channel(
+pub(crate) async fn connect_channel(
     conn_security: &ConnSecurity,
     target: &str,
     timeout: Duration,
@@ -168,7 +168,7 @@ async fn connect_channel(
     Ok(channel)
 }
 
-fn auth_request<T>(
+pub(crate) fn auth_request<T>(
     mut req: tonic::Request<T>,
     username: Option<&str>,
     password: Option<&str>,
@@ -407,7 +407,7 @@ fn phase_timeout(
     remaining_deadline(started, limits.overall_deadline).map(|remaining| remaining.min(phase))
 }
 
-async fn cancellation_observed(rx: &mut tokio::sync::watch::Receiver<bool>) {
+pub(crate) async fn cancellation_observed(rx: &mut tokio::sync::watch::Receiver<bool>) {
     loop {
         if *rx.borrow() {
             return;

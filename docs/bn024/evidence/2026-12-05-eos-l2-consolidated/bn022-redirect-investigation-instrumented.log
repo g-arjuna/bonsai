@@ -1,0 +1,71 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci --test bn022_sec19_sec20 --offline -- --nocapture
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `current_eligibility_json` is never used
+   --> src/http_server/eos_interfaces.rs:231:4
+    |
+231 | fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib) generated 2 warnings
+   Compiling bonsai v0.2.0 (/home/arjuna/Desktop/bonsai-oi7)
+    Finished `ci` profile [optimized] target(s) in 14.96s
+     Running tests/bn022_sec19_sec20.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn022_sec19_sec20-ed6610a36ed2826f)
+
+running 13 tests
+test generic_upsert_cannot_create_retired_credential_classes ... ok
+test fabricated_tombstone_without_counterpart_is_rejected ... ok
+test generic_upsert_cannot_mutate_existing_credential_records ... ok
+test routing_service_url_validation_fails_closed ... ok
+test authorized_upsert_denies_operator_under_concurrency ... ok
+test tombstone_with_extra_credential_field_fails_certification ... ok
+redirect-consumer-timing status=301 consumer=routing_get elapsed_ms=2197
+redirect-consumer-timing status=301 consumer=routing_post elapsed_ms=1966
+test operator_cannot_write_routing_service_destination ... ok
+mcp_prefix_journey controlled error: routing service HTTP 301 Moved Permanently: remote routing tool error
+redirect-consumer-timing status=301 consumer=mcp_prefix_journey elapsed_ms=3695
+redirect-consumer-timing status=301 consumer=change_capture elapsed_ms=3532
+test malformed_restored_tombstone_fails_closed_at_startup ... ok
+test valid_certified_tombstones_pass_restart_certification ... ok
+redirect-consumer-timing status=301 consumer=routing_projection elapsed_ms=1329
+redirect-consumer-timing status=302 consumer=routing_get elapsed_ms=1228
+test legitimate_post_migration_mutations_keep_certification_valid ... ok
+redirect-consumer-timing status=302 consumer=routing_post elapsed_ms=1157
+mcp_prefix_journey controlled error: routing service HTTP 302 Found: remote routing tool error
+redirect-consumer-timing status=302 consumer=mcp_prefix_journey elapsed_ms=2054
+redirect-consumer-timing status=302 consumer=change_capture elapsed_ms=2839
+test failed_certification_blocks_graph_serving_and_preserves_confidentiality ... ok
+redirect-consumer-timing status=302 consumer=routing_projection elapsed_ms=886
+redirect-consumer-timing status=303 consumer=routing_get elapsed_ms=1046
+redirect-consumer-timing status=303 consumer=routing_post elapsed_ms=1022
+mcp_prefix_journey controlled error: routing service HTTP 303 See Other: remote routing tool error
+redirect-consumer-timing status=303 consumer=mcp_prefix_journey elapsed_ms=2172
+redirect-consumer-timing status=303 consumer=change_capture elapsed_ms=1788
+redirect-consumer-timing status=303 consumer=routing_projection elapsed_ms=1068
+test incorrect_disposition_and_missing_evidence_fail_certification ... ok
+redirect-consumer-timing status=307 consumer=routing_get elapsed_ms=1189
+redirect-consumer-timing status=307 consumer=routing_post elapsed_ms=1018
+mcp_prefix_journey controlled error: routing service HTTP 307 Temporary Redirect: remote routing tool error
+redirect-consumer-timing status=307 consumer=mcp_prefix_journey elapsed_ms=1501
+redirect-consumer-timing status=307 consumer=change_capture elapsed_ms=1552
+redirect-consumer-timing status=307 consumer=routing_projection elapsed_ms=1134
+redirect-consumer-timing status=308 consumer=routing_get elapsed_ms=903
+redirect-consumer-timing status=308 consumer=routing_post elapsed_ms=880
+mcp_prefix_journey controlled error: routing service HTTP 308 Permanent Redirect: remote routing tool error
+redirect-consumer-timing status=308 consumer=mcp_prefix_journey elapsed_ms=1647
+redirect-consumer-timing status=308 consumer=change_capture elapsed_ms=1929
+redirect-consumer-timing status=308 consumer=routing_projection elapsed_ms=1042
+test credential_bearing_routing_clients_never_follow_redirects ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.53s
+

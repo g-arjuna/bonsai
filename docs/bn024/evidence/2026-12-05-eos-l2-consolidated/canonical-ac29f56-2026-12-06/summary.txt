@@ -1,0 +1,21 @@
+canonical_l0_l3_eos_consolidated_correction
+implementation_sha=ac29f560cc814805c76cdb278a0a4fe87e657db1
+integration_base=4b1a4c76e3c9d8c26840b3e9d8227aad951637a1
+exit_status=0
+wall_time_seconds=3288
+l0=PASS
+l1=PASS
+l2=PASS
+l3=PASS
+rust_result_lines=69
+rust_passed=2164
+rust_failed=0
+rust_ignored=18
+eos_library_in_full_lib_suite=24 correction tests included in 1268 passed / 0 failed / 12 ignored library result
+bn022_sec19_sec20=13 passed / 0 failed in 69.44s
+bn02404_native_interface_api=38 passed / 0 failed / 1 ignored in 69.95s
+bn024_xrd_openconfig_browser=1 passed / 0 failed in 34.57s
+python_l3=4 passed; 61 passed / 25 skipped; 316 passed / 3 skipped / 1 deselected
+resource_measurement=docker stats/host samples every ~10s; minimum host MemAvailable 31358508 kB (~29.90 GiB) at 2026-12-06T03:22:52+05:30; maximum sampled leading CI container memory 6713 MiB at the same sample; raw resource-docker-stats.log and resource-cgroup.log preserved
+disk_post_run=107 GiB available on /
+notes=trusted shared build lane; prebuilt lbug native; CARGO_BUILD_JOBS=2; one heavyweight Cargo owner; exact snapshot ac29f560cc814805c76cdb278a0a4fe87e657db1; no L4 executed

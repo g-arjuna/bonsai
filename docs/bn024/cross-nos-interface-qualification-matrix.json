@@ -27,7 +27,7 @@
       "source_availability": "genuine XRd 24.4.2 gNMI subscribe-once evidence, immutable image sha256:b3bd8e8ea4892d4dd9b0a32c223990965f6f874b6b7ebf732b27dd5ab3ca487f",
       "implementation": "offline Rust OpenConfig normalizer merged in PR #90 plus current candidate reusable model-driven typed-protobuf Subscribe ONCE production acquisition, durable shadow persistence, authenticated API and contextual DeviceDrawer exposure; experimental exact-XRd shadow only",
       "release_qualification": "exact inventory artifact ios-xr/xrd-control-plane:24.4.2 plus device-advertised exact model revisions are required for the controlled shadow path; device-reported release/build remains absent, so positively established exact-release qualification is not claimed",
-      "acquisition_status": "controlled production-path validation replays genuine XRd 24.4.2 typed responses through recording gNMI servers; no new live vendor acquisition; canonical L0-L3 NOT_EXECUTED on this candidate",
+      "acquisition_status": "controlled production-path validation replays genuine XRd 24.4.2 typed responses through recording gNMI servers; no new live vendor acquisition; canonical L0-L3 PASS on merged final implementation 8dd6ea4e11d95779232cd64f09300f27da7396b1",
       "semantic_coverage": [
         "base interface identity",
         "admin/oper state",
@@ -43,7 +43,7 @@
         "network-instance/VRF attachment",
         "LAG relationships"
       ],
-      "blocker": "independent review and canonical validation, live vendor requalification, structured subinterface identity, network-instance/VRF attachment and LAG extraction"
+      "blocker": "live vendor requalification, structured subinterface identity, network-instance/VRF attachment and LAG extraction"
     },
     {
       "family": "nokia.srlinux",
@@ -56,12 +56,25 @@
     },
     {
       "family": "arista.eos",
-      "source_availability": "cEOS 4.37.0F explicit acquisition evidence and CLI fixture",
-      "implementation": "not implemented",
-      "release_qualification": "none for common typed interface feature",
-      "acquisition_status": "explicit acquisition only; not schema-bound authority",
-      "semantic_coverage": [],
-      "blocker": "choose structured EOS JSON/OpenConfig source and implement adapter"
+      "source_availability": "genuine pinned SuzieQ-derived EOS leaf02 structured LLDP/ARP/MAC/VLAN fixtures at upstream revision 75198b5585ebef91f0659b6b1ec3c964cc2cd1ad; cEOS 4.37.0F explicit gNMI connectivity evidence exists but is not structured L2 qualification",
+      "implementation": "canonically validated production fixed CLI-origin gNMI GET acquisition, typed normalization, durable shadow persistence, authenticated API and contextual DeviceDrawer exposure for LLDP/ARP/MAC/VLAN only",
+      "release_qualification": "experimental fixture-backed structured-format support only; device-reported release is captured, but exact live EOS/cEOS release and physical-platform qualification are not established",
+      "acquisition_status": "controlled production wiring canonically validated on frozen implementation ac29f560cc814805c76cdb278a0a4fe87e657db1; no new live vendor acquisition; canonical L0-L3 PASS",
+      "semantic_coverage": [
+        "LLDP adjacency shadow facts",
+        "ARP neighbor resolution shadow facts",
+        "unicast MAC/FDB observation shadow facts",
+        "VLAN database/membership shadow facts",
+        "independent per-family outcome and positive-empty distinctions"
+      ],
+      "blocker": "owner merge acceptance, live exact-release qualification, base interface identity and authoritative-promotion gates",
+      "explicitly_unsupported": [
+        "base interface-state acquisition",
+        "cross-family topology/forwarding reconciliation",
+        "VXLAN remote MAC table",
+        "physical EOS platform qualification",
+        "authoritative graph projection"
+      ]
     },
     {
       "family": "cisco.iosxe",

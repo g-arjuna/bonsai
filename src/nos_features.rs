@@ -21,6 +21,7 @@ pub const FRR_1061_STRUCTURED_ARTIFACT: &str =
     "quay.io/frrouting/frr@sha256:813497af103e972600f6161012b3bf2a2a1c5ea10d09cd1eacd74f1dc510a57b";
 use crate::igp::IGP_PARSER_REVISION;
 use crate::interface_normalizer::{INTERFACE_CLI_MAPPING_REVISION, INTERFACE_CLI_PARSER_REVISION};
+use crate::lldp_normalizer::{LLDP_MAPPING_REVISION, LLDP_PARSER_REVISION};
 use crate::neighbor_normalizer::{NEIGHBOR_MAPPING_REVISION, NEIGHBOR_PARSER_REVISION};
 use crate::vlan_normalizer::{VLAN_MAPPING_REVISION, VLAN_PARSER_REVISION};
 use crate::xrd_openconfig_interfaces::{XRD_OC_MAPPING_REVISION, XRD_OC_PARSER_REVISION};
@@ -1321,6 +1322,43 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
             claim: SupportState::Unknown,
         }]
     };
+    let eos_l2_feature = |feature: &str,
+                          parser: &str,
+                          normalizer_id: &str,
+                          revision: &str,
+                          mapping_revision: &str,
+                          fixture: &str,
+                          contract: &str| {
+        FeatureFlag {
+            enabled: true,
+            parsers: vec![parser.into()],
+            scope_notes: vec![
+                "Arista EOS structured JSON acquired only through the fixed read-only gNMI CLI-origin contract".into(),
+                "offline fixture-qualified shadow evidence; not exact physical-platform or live-vendor qualification".into(),
+                "no topology, reachability, forwarding installation or authoritative graph projection claim".into(),
+            ],
+            requires: vec![],
+            conflicts: vec![],
+            support: SupportState::Supported,
+            evidence: vec![ApplicabilityEvidence {
+                kind: "observed_capture".into(),
+                source: fixture.into(),
+                revision: Some("75198b5585ebef91f0659b6b1ec3c964cc2cd1ad".into()),
+                scope: Some(format!("platform=arista.eos namespace=default feature={feature}")),
+                claim: SupportState::Supported,
+            }],
+            acquisition: vec![AcquisitionContract {
+                kind: AcquisitionKind::Gnmi,
+                contracts: vec!["eos_gnmi_cli_l2_read_only_v1".into(), contract.into()],
+            }],
+            normalizer: Some(NormalizerRef {
+                id: normalizer_id.into(),
+                revision: revision.into(),
+                mapping_revision: Some(mapping_revision.into()),
+            }),
+            promotion: PromotionState::Shadow,
+        }
+    };
     vec![
         NosFeatureProfile {
             profile_id: "sonic-1".into(),
@@ -1729,6 +1767,74 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
             ),
         ]),
             verification: "release_qualified".into(),
+        },
+        NosFeatureProfile {
+            profile_id: "eos-cli-gnmi-l2-shadow-v1".into(),
+            platform_family: "arista.eos".into(),
+            // The genuine upstream EOS fixtures do not carry an exact immutable
+            // release identity. `*` therefore means profile discovery only; it
+            // must not be read as all-release or all-hardware qualification.
+            version_match: "*".into(),
+            release_constraint: None,
+            hardware_constraints: vec![],
+            verified_namespaces: vec!["default".into()],
+            device_roles: vec![],
+            resource_budget: ResourceBudget {
+                max_input_bytes: Some(4 * 1024 * 1024),
+                max_entities: Some(4096),
+                max_output_facts: Some(4096),
+            },
+            features: BTreeMap::from([
+                (
+                    "lldp.eos_json".into(),
+                    eos_l2_feature(
+                        "lldp.eos_json",
+                        "native_rust_json",
+                        "lldp_arista_eos_json_normalizer",
+                        LLDP_PARSER_REVISION,
+                        LLDP_MAPPING_REVISION,
+                        "suzieq eos-leaf02 show lldp neighbors detail JSON @75198b5 (offline genuine vendor fixture)",
+                        "cli_show_lldp_neighbors_detail",
+                    ),
+                ),
+                (
+                    "arpnd.eos_json".into(),
+                    eos_l2_feature(
+                        "arpnd.eos_json",
+                        "native_rust_json",
+                        "arpnd_eos_show_arp_vrf_all_json_normalizer",
+                        NEIGHBOR_PARSER_REVISION,
+                        NEIGHBOR_MAPPING_REVISION,
+                        "suzieq eos-leaf02 show arp vrf all JSON @75198b5 (offline genuine vendor fixture)",
+                        "cli_show_arp_vrf_all",
+                    ),
+                ),
+                (
+                    "mac.eos_table".into(),
+                    eos_l2_feature(
+                        "mac.eos_table",
+                        "native_rust_json",
+                        "mac_eos_show_mac_address_table_unicast_json_normalizer",
+                        NEIGHBOR_PARSER_REVISION,
+                        NEIGHBOR_MAPPING_REVISION,
+                        "suzieq eos-leaf02 show mac-address-table unicast JSON @75198b5 (offline genuine vendor fixture)",
+                        "cli_show_mac_address_table_unicast",
+                    ),
+                ),
+                (
+                    "vlan.eos_json".into(),
+                    eos_l2_feature(
+                        "vlan.eos_json",
+                        "native_rust_json",
+                        "vlan_eos_show_vlan_brief_json_normalizer",
+                        VLAN_PARSER_REVISION,
+                        VLAN_MAPPING_REVISION,
+                        "suzieq eos-leaf02 show vlan brief JSON @75198b5 (offline genuine vendor fixture)",
+                        "cli_show_vlan_brief",
+                    ),
+                ),
+            ]),
+            verification: "fixture_only".into(),
         },
         NosFeatureProfile {
             profile_id: "cisco-iosxr-xrd-24.4.2-openconfig-interfaces".into(),

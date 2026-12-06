@@ -48,6 +48,7 @@ pub mod auth;
 mod change_capture;
 mod ddos;
 mod device;
+mod eos_interfaces;
 mod failure_investigation;
 mod frr_interfaces;
 mod governance;
@@ -1888,6 +1889,14 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/native-interfaces/frr/collect",
             post(frr_interfaces::collect),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/eos-l2",
+            get(eos_interfaces::latest),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/eos-l2/collect",
+            post(eos_interfaces::collect),
         )
         .route(
             "/api/devices/{address}/native-interfaces/xrd-openconfig",

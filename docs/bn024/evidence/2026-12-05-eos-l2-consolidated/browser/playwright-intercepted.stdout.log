@@ -1,0 +1,23 @@
+
+Running 19 tests using 1 worker
+
+[1/19] native_xrd_openconfig_interfaces.spec.js:139:1 › operator sees exact-qualified shadow evidence, typed facts, and can collect once
+[2/19] native_xrd_openconfig_interfaces.spec.js:161:1 › viewer can inspect but cannot collect
+[3/19] native_xrd_openconfig_interfaces.spec.js:169:1 › unsupported artifact is explicit and collection action is withheld
+[4/19] native_xrd_openconfig_interfaces.spec.js:177:1 › partial latest attempt is not rendered as complete healthy evidence
+[5/19] native_xrd_openconfig_interfaces.spec.js:184:1 › missing evidence remains distinct from positive empty evidence
+[6/19] native_xrd_openconfig_interfaces.spec.js:191:1 › synchronized empty scoped population is explicit and not missing evidence
+[7/19] native_xrd_openconfig_interfaces.spec.js:199:1 › duplicate collection clicks are admission-suppressed to one request
+[8/19] native_xrd_openconfig_interfaces.spec.js:209:1 › denied XRd evidence access remains explicit rather than empty or healthy
+[9/19] native_xrd_openconfig_interfaces.spec.js:217:1 › switching devices fences stale XRd facts out of the next device view
+[10/19] native_xrd_openconfig_interfaces.spec.js:240:1 › two consecutive successful collections clear busy state and issue exactly two requests
+[11/19] native_xrd_openconfig_interfaces.spec.js:253:1 › failed collection clears busy state and successful retry remains possible
+[12/19] native_xrd_openconfig_interfaces.spec.js:266:1 › malformed successful collection response is a contract error, not positive empty evidence
+[13/19] native_xrd_openconfig_interfaces.spec.js:276:1 › delayed collection response cannot populate or disable the next device subject
+[14/19] native_xrd_openconfig_interfaces.spec.js:297:1 › degraded latest attempt retains prior usable evidence without claiming current completeness
+[15/19] native_xrd_openconfig_interfaces.spec.js:306:1 › display limit is disclosed as presentation-only when retained facts exceed 64
+[16/19] native_xrd_openconfig_interfaces.spec.js:314:1 › malformed successful retrieval response is a contract error, not empty evidence
+[17/19] native_xrd_openconfig_interfaces.spec.js:322:1 › mismatched retained device identity is rejected rather than rendered
+[18/19] native_xrd_openconfig_interfaces.spec.js:329:1 › denied post-collection refresh clears prior evidence and suppresses the success claim
+[19/19] native_xrd_openconfig_interfaces.spec.js:340:1 › current eligibility suppression is server-driven and distinct from retained evidence
+  19 passed (13.9s)
