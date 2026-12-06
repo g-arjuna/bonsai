@@ -3871,3 +3871,494 @@ async fn eos_l2_inflight_explicit_revocation_and_credential_rotation_are_not_adm
         );
     }
 }
+
+fn srl_family(
+    family: &str,
+    capture_id: &str,
+    usable: bool,
+) -> bonsai::srlinux_interface_acquisition::SrlinuxFamilyCapture {
+    let interfaces = family == "interfaces";
+    bonsai::srlinux_interface_acquisition::SrlinuxFamilyCapture {
+        family: family.into(),
+        capture_id: format!("{capture_id}-{family}"),
+        acquisition_contract: if interfaces {
+            bonsai::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT.into()
+        } else {
+            bonsai::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT.into()
+        },
+        subscription_path: if interfaces {
+            bonsai::srlinux_interface_acquisition::SRLINUX_INTERFACE_PATH.into()
+        } else {
+            bonsai::srlinux_interface_acquisition::SRLINUX_NETWORK_INSTANCE_PATH.into()
+        },
+        outcome: if usable {
+            "completed_within_scope"
+        } else {
+            "transport_failed"
+        }
+        .into(),
+        failure_detail: if usable {
+            None
+        } else {
+            Some("controlled failed family".into())
+        },
+        started_at_ns: 1,
+        completed_at_ns: 2,
+        first_response_received_at_ns: usable.then_some(1),
+        last_response_received_at_ns: usable.then_some(1),
+        sync_at_ns: usable.then_some(2),
+        transport_completed_at_ns: usable.then_some(2),
+        response_count: if usable { 2 } else { 0 },
+        update_count: if usable { 1 } else { 0 },
+        capture_bytes: 128,
+        protobuf_message_bytes: 64,
+        capture_envelope_bytes: 128,
+        capture_sha256: sha256_text(&format!("{capture_id}-{family}")),
+        advertised_model_revisions: if interfaces {
+            [
+                (
+                    "urn:nokia.com:srlinux:chassis:interfaces:srl_nokia-interfaces".to_string(),
+                    "2026-03-31".to_string(),
+                ),
+                (
+                    "urn:nokia.com:srlinux:chassis:if-ip:srl_nokia-if-ip".to_string(),
+                    "2026-03-31".to_string(),
+                ),
+            ]
+            .into_iter()
+            .collect()
+        } else {
+            [(
+                "urn:nokia.com:srlinux:net-inst:network-instance:srl_nokia-network-instance"
+                    .to_string(),
+                "2026-03-31".to_string(),
+            )]
+            .into_iter()
+            .collect()
+        },
+        normalization: usable.then(|| serde_json::json!({"facts_emitted": 1})),
+        typed_facts: if usable {
+            vec![serde_json::json!({
+                "fact_kind": if interfaces { "interface.state" } else { "network_instance.state" },
+                "subject": {"entity": if interfaces { "ethernet-1/1" } else { "default" }, "network_namespace": "default"}
+            })]
+        } else {
+            vec![]
+        },
+        completeness: [
+            (
+                "transport_completion".to_string(),
+                if usable { "complete" } else { "failed" }.to_string(),
+            ),
+            (
+                "scoped_synchronization".to_string(),
+                if usable { "established" } else { "missing" }.to_string(),
+            ),
+            (
+                "normalization_outcome".to_string(),
+                if usable { "complete" } else { "not_attempted" }.to_string(),
+            ),
+            (
+                "population_completeness".to_string(),
+                if usable {
+                    "complete_within_scope"
+                } else {
+                    "unavailable"
+                }
+                .to_string(),
+            ),
+            (
+                "field_coverage".to_string(),
+                if usable {
+                    "explicitly_reported"
+                } else {
+                    "unknown"
+                }
+                .to_string(),
+            ),
+            (
+                "durable_publication".to_string(),
+                "not_attempted".to_string(),
+            ),
+            (
+                "latest_usable_evidence".to_string(),
+                if usable {
+                    "usable_within_shadow_scope"
+                } else {
+                    "not_usable_failed_attempt"
+                }
+                .to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        usable,
+        raw_capture_sha256: sha256_text(&format!("raw-{capture_id}-{family}")),
+    }
+}
+
+fn srl_capture(
+    capture_id: &str,
+    outcome: &str,
+    device_id: &str,
+) -> bonsai::srlinux_interface_acquisition::SrlinuxCaptureResult {
+    let usable = outcome == "completed_within_scope";
+    bonsai::srlinux_interface_acquisition::SrlinuxCaptureResult {
+        capture_id: capture_id.into(),
+        device_id: device_id.into(),
+        device_address: "198.51.100.34:57400".into(),
+        collector_id: "bonsai-local".into(),
+        inventory_revision_ns: 1,
+        execution_generation: None,
+        profile: bonsai::srlinux_interface_acquisition::SRLINUX_PROFILE.into(),
+        exact_artifact: true,
+        qualification_disposition: "experimental_exact_profile_shadow_only".into(),
+        outcome: outcome.into(),
+        failure_detail: if usable {
+            None
+        } else {
+            Some("controlled failed capture".into())
+        },
+        started_at: "2026-01-01T00:00:00Z".into(),
+        started_at_ns: 1,
+        completed_at: "2026-01-01T00:00:01Z".into(),
+        completed_at_ns: 2,
+        interface_family: srl_family("interfaces", capture_id, usable),
+        network_instance_family: srl_family("network-instances", capture_id, usable),
+        shadow_only: true,
+        non_atomic_snapshot_disclosure: "independent families; not an atomic device snapshot"
+            .into(),
+    }
+}
+
+fn srl_target(address: &str, artifact: Option<&str>) -> TargetConfig {
+    TargetConfig {
+        address: address.into(),
+        enabled: true,
+        vendor: Some("nokia.srlinux".into()),
+        inventory_platform: Some("nokia.srlinux".into()),
+        hostname: Some("srl1".into()),
+        external_id: Some("netbox:device:srl1".into()),
+        software_build: artifact.map(str::to_string),
+        security: Some(GnmiSecurityMode::Plaintext),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn srlinux_api_authorization_scope_and_independent_shadow_retrieval_are_enforced() {
+    let h = harness().await;
+    let address = "198.51.100.34";
+    let device = srl_target(
+        &format!("{address}:57400"),
+        Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register srlinux target");
+    let canonical = bonsai::srlinux_interface_acquisition::canonical_device_id(&device);
+    let capture = srl_capture("srl-api-cap", "completed_within_scope", &canonical);
+    bonsai::srlinux_interface_acquisition::persist_capture_evidence(&h.store, &capture)
+        .await
+        .expect("persist srlinux evidence");
+
+    let base = format!("/api/devices/{address}/native-interfaces/srlinux-native");
+    let collect = format!("{base}/collect");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let (status, _) = request(&h.router, "GET", &base, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = request(
+        &h.router,
+        "POST",
+        &collect,
+        None,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["promotion"], "shadow_only");
+    assert_eq!(body["authoritative_projection"], "none");
+    assert_eq!(body["support"]["exact_inventory_artifact"], true);
+    assert_eq!(
+        body["evidence"]["interface_family"]["capture_id"],
+        "srl-api-cap-interfaces"
+    );
+    assert_eq!(
+        body["evidence"]["network_instance_family"]["capture_id"],
+        "srl-api-cap-network-instances"
+    );
+    assert_eq!(
+        body["evidence"]["interface_family"]["typed_facts"][0]["fact_kind"],
+        "interface.state"
+    );
+    assert_eq!(
+        body["evidence"]["network_instance_family"]["typed_facts"][0]["fact_kind"],
+        "network_instance.state"
+    );
+
+    let (_, wrong_read_key) = h
+        .store
+        .auth_store
+        .create_api_key(
+            "srl-wrong-reader",
+            "routing:read:speaker=netbox:device:other",
+            0,
+        )
+        .expect("wrong reader");
+    let (_, read_key) = h
+        .store
+        .auth_store
+        .create_api_key(
+            "srl-reader",
+            &format!("routing:read:speaker={canonical}"),
+            0,
+        )
+        .expect("reader");
+    let tenant_only = scoped_routing_key(
+        &h.store,
+        "srl-tenant-only",
+        "routing:read:tenant_id=tenant-a",
+    )
+    .await;
+    let vrf_only =
+        scoped_routing_key(&h.store, "srl-vrf-only", "routing:read:vrf_rd=65000:100").await;
+    let speaker_tenant = scoped_routing_key(
+        &h.store,
+        "srl-speaker-tenant",
+        &format!("routing:read:speaker={canonical},tenant_id=tenant-a"),
+    )
+    .await;
+
+    let (status, _) = request(&h.router, "GET", &base, Some(&wrong_read_key), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = request(&h.router, "GET", &base, Some(&read_key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    for key in [&tenant_only, &vrf_only, &speaker_tenant] {
+        let (status, body) = request(&h.router, "GET", &base, Some(key), None).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "tenant/VRF-constrained key must fail closed: {body}"
+        );
+    }
+    let (status, _) = request(
+        &h.router,
+        "POST",
+        &collect,
+        Some(&viewer),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "viewer cannot collect");
+
+    // A synchronized positive-empty family population is retrievable rather
+    // than failing closed as malformed usable evidence. It remains categorical
+    // positive-empty evidence, not an inferred empty table.
+    let mut empty_capture = srl_capture("srl-empty-cap", "completed_within_scope", &canonical);
+    empty_capture.completed_at_ns = 3;
+    for family in [
+        &mut empty_capture.interface_family,
+        &mut empty_capture.network_instance_family,
+    ] {
+        family.completed_at_ns = 3;
+        family.typed_facts.clear();
+        family.normalization = Some(serde_json::json!({"facts_emitted": 0}));
+        family
+            .completeness
+            .insert("population_completeness".into(), "positive_empty".into());
+        family.completeness.insert(
+            "latest_usable_evidence".into(),
+            "usable_positive_empty_shadow_scope".into(),
+        );
+    }
+    bonsai::srlinux_interface_acquisition::persist_capture_evidence(&h.store, &empty_capture)
+        .await
+        .expect("persist positive-empty srlinux evidence");
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["evidence"]["interface_family"]["completeness"]["population_completeness"],
+        "positive_empty"
+    );
+    assert_eq!(
+        body["evidence"]["network_instance_family"]["completeness"]["latest_usable_evidence"],
+        "usable_positive_empty_shadow_scope"
+    );
+
+    let mut unsupported = device.clone();
+    unsupported.software_build = Some("ghcr.io/nokia/srlinux:25.7.1".into());
+    h.registry
+        .update_device_with_audit(unsupported, "bn02404-test", "test_update")
+        .expect("update artifact");
+    let (_, write_key) = h
+        .store
+        .auth_store
+        .create_api_key(
+            "srl-writer",
+            &format!("routing:write:speaker={canonical}"),
+            0,
+        )
+        .expect("writer");
+    let (status, body) = request(
+        &h.router,
+        "POST",
+        &collect,
+        Some(&write_key),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["capture"]["outcome"], "unsupported_profile");
+}
+
+#[tokio::test]
+async fn srlinux_missing_remote_and_malformed_retained_evidence_fail_closed() {
+    let h = harness().await;
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let (status, body) = request(
+        &h.router,
+        "GET",
+        "/api/devices/203.0.113.34/native-interfaces/srlinux-native",
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let address = "198.51.100.35";
+    let mut device = srl_target(
+        &format!("{address}:57400"),
+        Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT),
+    );
+    device.hostname = Some("srl-missing".into());
+    device.external_id = Some("netbox:device:srl-missing".into());
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register srlinux target");
+    let base = format!("/api/devices/{address}/native-interfaces/srlinux-native");
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "evidence_unavailable");
+    assert_eq!(body["evidence"], serde_json::Value::Null);
+    assert_eq!(body["latest_attempt"], serde_json::Value::Null);
+
+    // Remote collector assignment is explicit fail-closed authority: no local fallback.
+    device.collector_id = Some("remote-collector".into());
+    h.registry
+        .update_device_with_audit(device.clone(), "bn02404-test", "remote")
+        .expect("assign remote collector");
+    let (_, write_key) = h
+        .store
+        .auth_store
+        .create_api_key(
+            "srl-remote-writer",
+            &format!(
+                "routing:write:speaker={}",
+                bonsai::srlinux_interface_acquisition::canonical_device_id(&device)
+            ),
+            0,
+        )
+        .expect("writer");
+    let (status, body) = request(
+        &h.router,
+        "POST",
+        &format!("{base}/collect"),
+        Some(&write_key),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["reason_code"], "remote_collector_capture_unsupported");
+
+    // Foreign content behind the correct retained item envelope is not empty evidence.
+    device.collector_id = None;
+    h.registry
+        .update_device_with_audit(device.clone(), "bn02404-test", "local")
+        .expect("clear remote collector");
+    let canonical = bonsai::srlinux_interface_acquisition::canonical_device_id(&device);
+    let namespace = "default";
+    let mut foreign = bonsai::srlinux_interface_acquisition::StoredSrlinuxObservation {
+        observation_id: bonsai::srlinux_interface_acquisition::observation_id(
+            &canonical, namespace,
+        ),
+        device_id: "netbox:device:foreign".into(),
+        network_namespace: namespace.into(),
+        updated_at_ns: 2,
+        ingested_at: Some("2026-01-01T00:00:01Z".into()),
+        ingested_at_ns: Some(3),
+        last_replayed_at: None,
+        last_replayed_at_ns: None,
+        interface_family: Some(srl_family("interfaces", "foreign", true)),
+        network_instance_family: None,
+        latest_batch_identity: "foreign".into(),
+    };
+    h.store
+        .upsert_config_item(ConfigItemRecord {
+            id: foreign.observation_id.clone(),
+            config_class: bonsai::srlinux_interface_acquisition::SRLINUX_OBSERVATION_CLASS.into(),
+            vendor: "srlinux".into(),
+            name: canonical.clone(),
+            version: "1".into(),
+            content_json: serde_json::to_string(&foreign).unwrap(),
+            enabled: true,
+            created_by: "srlinux-native-interface-acquisition".into(),
+        })
+        .await
+        .expect("insert foreign evidence");
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["reason_code"], "stored_srlinux_evidence_invalid");
+
+    // The usable boolean alone must not manufacture observation evidence: a
+    // retained family claiming usability without its successful transport,
+    // synchronization, normalization and exact model-revision chain fails closed.
+    foreign.device_id = canonical.clone();
+    let mut bad_outcome = foreign.clone();
+    bad_outcome
+        .interface_family
+        .as_mut()
+        .expect("interface family")
+        .outcome = "transport_failed".into();
+    h.store
+        .upsert_config_item(ConfigItemRecord {
+            id: bad_outcome.observation_id.clone(),
+            config_class: bonsai::srlinux_interface_acquisition::SRLINUX_OBSERVATION_CLASS.into(),
+            vendor: "srlinux".into(),
+            name: canonical.clone(),
+            version: "1".into(),
+            content_json: serde_json::to_string(&bad_outcome).unwrap(),
+            enabled: true,
+            created_by: "srlinux-native-interface-acquisition".into(),
+        })
+        .await
+        .expect("insert bad-outcome evidence");
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["reason_code"], "stored_srlinux_evidence_invalid");
+
+    let mut wrong_revision = foreign.clone();
+    wrong_revision
+        .interface_family
+        .as_mut()
+        .expect("interface family")
+        .advertised_model_revisions
+        .clear();
+    h.store
+        .upsert_config_item(ConfigItemRecord {
+            id: wrong_revision.observation_id.clone(),
+            config_class: bonsai::srlinux_interface_acquisition::SRLINUX_OBSERVATION_CLASS.into(),
+            vendor: "srlinux".into(),
+            name: canonical.clone(),
+            version: "1".into(),
+            content_json: serde_json::to_string(&wrong_revision).unwrap(),
+            enabled: true,
+            created_by: "srlinux-native-interface-acquisition".into(),
+        })
+        .await
+        .expect("insert wrong-revision evidence");
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["reason_code"], "stored_srlinux_evidence_invalid");
+}

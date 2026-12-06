@@ -71,6 +71,7 @@ mod schema_components;
 pub mod settings;
 mod shun;
 mod signal_policy;
+mod srlinux_interfaces;
 mod temporal_reconciliation;
 mod test_endpoints;
 mod xrd_interfaces;
@@ -1905,6 +1906,14 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/native-interfaces/xrd-openconfig/collect",
             post(xrd_interfaces::collect),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/srlinux-native",
+            get(srlinux_interfaces::latest),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/srlinux-native/collect",
+            post(srlinux_interfaces::collect),
         )
         .route("/api/devices/{address}/igp-evidence/frr", get(igp::query))
         .route(

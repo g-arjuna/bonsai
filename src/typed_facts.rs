@@ -1189,6 +1189,12 @@ fn validate_kind_payload(fact_kind: &str, fields: &Value) -> Result<(), FactErro
         crate::vlan_facts::FACT_KIND_VLAN_BRIDGE_DOMAIN => {
             crate::vlan_facts::validate_vlan_payload(fields)
         }
+        crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_STATE => {
+            crate::network_instance_facts::validate_network_instance_payload(fields)
+        }
+        crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_ATTACHMENT => {
+            crate::network_instance_facts::validate_attachment_payload(fields)
+        }
         _ => Ok(()),
     }
 }

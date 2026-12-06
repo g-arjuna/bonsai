@@ -2607,7 +2607,7 @@
         "operational_query_exists": false,
         "assertion_exists": false,
         "ui_api_exposure_exists": true,
-        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGE_READY native implementation exists for the bounded fixture-backed shadow slice only: fixed CLI-origin gNMI acquisition, typed normalization, durable per-family shadow retention and authenticated API/UI exposure. Canonical L0–L3 passed on the controlled shadow implementation, but controlled replay of the genuine pinned EOS leaf02 artifact is not live EOS qualification; exact cEOS release, multi-device population completeness and physical-platform qualification remain unestablished."
+        "qualification_note": "EOS/cEOS PR #113 canonically validated MERGED native implementation exists for the bounded fixture-backed shadow slice only: fixed CLI-origin gNMI acquisition, typed normalization, durable per-family shadow retention and authenticated API/UI exposure. Canonical L0\u2013L3 passed on the controlled shadow implementation, but controlled replay of the genuine pinned EOS leaf02 artifact is not live EOS qualification; exact cEOS release, multi-device population completeness and physical-platform qualification remain unestablished."
       },
       "iosxr": {
         "upstream_service_exists": true,
@@ -6058,20 +6058,26 @@
           "src/model_driven_acquisition.rs",
           "src/xrd_interface_acquisition.rs",
           "src/http_server/xrd_interfaces.rs",
-          "ui/src/lib/DeviceDrawer.svelte"
+          "ui/src/lib/DeviceDrawer.svelte",
+          "src/srlinux_native_interfaces.rs",
+          "src/srlinux_interface_acquisition.rs",
+          "src/network_instance_facts.rs",
+          "src/http_server/srlinux_interfaces.rs"
         ],
         "actual_qualification_evidence": [
           "tests/fixtures/bn024/interface-cumulus",
           "tests/fixtures/bn024/interface-frr-json",
           "tests/fixtures/bn025/xrd-openconfig-interfaces",
-          "controlled XRd 24.4.2 production-path acquisition regression: typed protobuf ONCE replay through recording gNMI server"
+          "controlled XRd 24.4.2 production-path acquisition regression: typed protobuf ONCE replay through recording gNMI server",
+          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; synthetic model-contract payloads, not live vendor capture"
         ],
         "missing_functionality": [
-          "structured non-zero subinterfaces",
           "broad NOS coverage",
           "complete VLAN/LAG semantics",
           "live vendor requalification after production-path integration",
-          "network-instance/VRF attachment semantics"
+          "structured subinterface and configured network-instance attachment coverage beyond the bounded Nokia SR Linux exact-artifact shadow slice",
+          "live SR Linux interface/network-instance payload qualification",
+          "leaf-level granular SR Linux update merging if required by actual device responses"
         ],
         "beyond_upstream": [
           "typed FieldAvailability",
@@ -6139,19 +6145,25 @@
           "src/xrd_openconfig_interfaces.rs",
           "src/interface_facts.rs",
           "tests/fixtures/bn024/interface-frr-json",
-          "tests/fixtures/bn025/xrd-openconfig-interfaces"
+          "tests/fixtures/bn025/xrd-openconfig-interfaces",
+          "src/srlinux_native_interfaces.rs",
+          "src/srlinux_interface_acquisition.rs",
+          "src/network_instance_facts.rs",
+          "src/http_server/srlinux_interfaces.rs"
         ],
         "actual_qualification_evidence": [
           "tests/fixtures/bn024/interface-cumulus",
           "tests/fixtures/bn024/interface-frr-json",
-          "tests/fixtures/bn025/xrd-openconfig-interfaces"
+          "tests/fixtures/bn025/xrd-openconfig-interfaces",
+          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; synthetic model-contract payloads, not live vendor capture"
         ],
         "missing_functionality": [
-          "structured non-zero subinterfaces",
           "broad NOS coverage",
           "complete VLAN/LAG semantics",
           "canonical/live vendor qualification and denominator-aware operational interface query breadth beyond exact-XRd shadow retrieval",
-          "network-instance/VRF attachment semantics"
+          "structured subinterface and configured network-instance attachment coverage beyond the bounded Nokia SR Linux exact-artifact shadow slice",
+          "live SR Linux interface/network-instance payload qualification",
+          "leaf-level granular SR Linux update merging if required by actual device responses"
         ],
         "beyond_upstream": [
           "typed FieldAvailability",

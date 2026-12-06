@@ -47,12 +47,22 @@
     },
     {
       "family": "nokia.srlinux",
-      "source_availability": "historical genuine gNMI/YANG evidence; weak CLI fixture",
-      "implementation": "not implemented",
-      "release_qualification": "none for common typed interface feature",
-      "acquisition_status": "existing lab broken in this session",
-      "semantic_coverage": [],
-      "blocker": "repair/deploy authorized lab and implement native/model-driven Rust adapter"
+      "source_availability": "genuine M6F gNMI/YANG/capability evidence for pinned virtual artifact ghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 (26.3.1-410); preserved subscribe-once evidence is narrow statistics only and lacks sufficient full interface/network-instance semantic payloads",
+      "implementation": "implementation candidate: bounded native object-level typed-protobuf Subscribe ONCE acquisition, strict normalization, independent shadow persistence, authenticated API and DeviceDrawer evidence for interfaces/subinterfaces/addressing plus configured network-instance attachment",
+      "release_qualification": "experimental exact immutable virtual artifact only; no physical Nokia hardware, SR OS or other-release qualification",
+      "acquisition_status": "controlled production-path implementation candidate; no new live interface/network-instance vendor acquisition and no canonical L0-L3 execution yet",
+      "semantic_coverage": [
+        "base interface identity",
+        "structured zero and non-zero subinterface identity",
+        "parent-child interface relationships",
+        "administrative/operational state",
+        "ifindex/type/MTU/IP-MTU/speed/MAC evidence",
+        "IPv4/IPv6 prefix evidence",
+        "network-instance state",
+        "interface-ref configured attachment evidence",
+        "independent family outcomes and positive-empty distinction"
+      ],
+      "blocker": "independent review, focused validation completion, genuine live payload qualification, leaf-level update shape qualification if required, LAG and authoritative projection remain deferred"
     },
     {
       "family": "arista.eos",

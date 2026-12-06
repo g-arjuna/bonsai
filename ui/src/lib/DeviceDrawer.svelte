@@ -60,6 +60,13 @@
   let xrdIfaceBusy = $state(false);
   let xrdIfaceMessage = $state('');
   let xrdIfaceRequestedFor = $state('');
+  let srlIfaceApplicable = $state(false);
+  let srlIfaceEvidenceResponse = $state(null);
+  let srlIfaceLoading = $state(false);
+  let srlIfaceError = $state('');
+  let srlIfaceBusy = $state(false);
+  let srlIfaceMessage = $state('');
+  let srlIfaceRequestedFor = $state('');
   let eosIfaceApplicable = $state(false);
   let eosIfaceEvidenceResponse = $state(null);
   let eosIfaceLoading = $state(false);
@@ -73,6 +80,8 @@
   let nativeIfaceGeneration = 0;
   let xrdIfaceLoadGeneration = 0;
   let xrdIfaceCollectGeneration = 0;
+  let srlIfaceLoadGeneration = 0;
+  let srlIfaceCollectGeneration = 0;
   let eosIfaceLoadGeneration = 0;
   let eosIfaceCollectGeneration = 0;
 
@@ -113,6 +122,15 @@
       xrdIfaceBusy = false;
       xrdIfaceLoadGeneration += 1;
       xrdIfaceCollectGeneration += 1;
+      srlIfaceApplicable = false;
+      srlIfaceEvidenceResponse = null;
+      srlIfaceError = '';
+      srlIfaceMessage = '';
+      srlIfaceRequestedFor = '';
+      srlIfaceLoading = false;
+      srlIfaceBusy = false;
+      srlIfaceLoadGeneration += 1;
+      srlIfaceCollectGeneration += 1;
       eosIfaceApplicable = false;
       eosIfaceEvidenceResponse = null;
       eosIfaceError = '';
@@ -145,6 +163,7 @@
           nativeIfaceApplicable = vendor.includes('frr') || platform.includes('frr');
           const build = (d?.software_build || '').toLowerCase();
           xrdIfaceApplicable = vendor.includes('xrd') || platform.includes('xrd') || build.includes('xrd-control-plane');
+          srlIfaceApplicable = vendor.includes('srlinux') || vendor.includes('nokia_srlinux') || platform.includes('srlinux') || build.includes('srlinux');
           eosIfaceApplicable = vendor.includes('eos') || vendor.includes('arista') || platform.includes('eos') || platform.includes('arista') || platform.includes('ceos');
           loading = false;
         })
@@ -679,6 +698,199 @@
     return String(address || '').replace(/:\d+$/, '').toLowerCase();
   }
 
+  function srlEvidence() {
+    return srlIfaceEvidenceResponse?.evidence || null;
+  }
+
+  function srlInterfaceFacts() {
+    return srlEvidence()?.interface_family?.typed_facts || [];
+  }
+
+  function srlNetworkFacts() {
+    return srlEvidence()?.network_instance_family?.typed_facts || [];
+  }
+
+  function srlPayload(fact) {
+    return fact?.payload?.fields || {};
+  }
+
+  function srlIfaceName(fact) {
+    const identity = fact?.subject?.interface_identity;
+    return identity?.vendor_native_name || srlPayload(fact)?.interface_name || fact?.subject?.entity || 'unknown';
+  }
+
+  function canonicalSrlDeviceId() {
+    return canonicalEosDeviceId();
+  }
+
+  function validSrlFamily(family, expectedName, usableRequired) {
+    if (!isPlainObject(family)
+      || family.family !== expectedName
+      || typeof family.capture_id !== 'string' || !family.capture_id
+      || typeof family.outcome !== 'string' || !family.outcome
+      || typeof family.started_at_ns !== 'number'
+      || typeof family.completed_at_ns !== 'number'
+      || family.started_at_ns <= 0
+      || family.completed_at_ns < family.started_at_ns
+      || !Array.isArray(family.typed_facts)
+      || !isPlainObject(family.completeness)) return false;
+    const expected = expectedName === 'interfaces'
+      ? ['srlinux_native_interfaces_gnmi_once_v1', '/srl_nokia-interfaces:interface[name=*]']
+      : ['srlinux_native_network_instances_gnmi_once_v1', '/srl_nokia-network-instance:network-instance[name=*]'];
+    if (family.acquisition_contract !== expected[0] || family.subscription_path !== expected[1]) return false;
+    if (family.capture_sha256 !== undefined && (typeof family.capture_sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(family.capture_sha256))) return false;
+    if (!usableRequired) return true;
+    return family.usable === true
+      && family.outcome === 'completed_within_scope'
+      && family.completeness.scoped_synchronization === 'established'
+      && ['complete_within_scope', 'positive_empty'].includes(family.completeness.population_completeness)
+      && ['usable_within_shadow_scope', 'usable_positive_empty_shadow_scope'].includes(family.completeness.latest_usable_evidence);
+  }
+
+  function validSrlCapture(capture, usableRequired) {
+    return isPlainObject(capture)
+      && capture.device_id === canonicalSrlDeviceId()
+      && typeof capture.capture_id === 'string' && capture.capture_id
+      && typeof capture.collector_id === 'string' && capture.collector_id
+      && capture.profile === 'srlinux-native-interface-network-instance-once-v1'
+      && capture.exact_artifact === true
+      && capture.shadow_only === true
+      && typeof capture.outcome === 'string' && capture.outcome
+      && typeof capture.started_at_ns === 'number'
+      && typeof capture.completed_at_ns === 'number'
+      && capture.started_at_ns > 0
+      && capture.completed_at_ns >= capture.started_at_ns
+      && validSrlFamily(capture.interface_family, 'interfaces', usableRequired)
+      && validSrlFamily(capture.network_instance_family, 'network-instances', usableRequired);
+  }
+
+  function validSrlStoredObservation(record) {
+    return isPlainObject(record)
+      && typeof record.observation_id === 'string'
+      && record.device_id === canonicalSrlDeviceId()
+      && record.network_namespace === 'default'
+      && typeof record.updated_at_ns === 'number'
+      && (isPlainObject(record.interface_family) || isPlainObject(record.network_instance_family))
+      && (record.interface_family == null || validSrlFamily(record.interface_family, 'interfaces', true))
+      && (record.network_instance_family == null || validSrlFamily(record.network_instance_family, 'network-instances', true));
+  }
+
+  function validSrlStoredAttempt(record) {
+    return isPlainObject(record)
+      && typeof record.attempt_id === 'string'
+      && record.device_id === canonicalSrlDeviceId()
+      && record.network_namespace === 'default'
+      && typeof record.updated_at_ns === 'number'
+      && validSrlCapture(record.capture, false);
+  }
+
+  function validSrlResponse(d) {
+    if (!isPlainObject(d)
+      || !['available', 'no_usable_retained_evidence', 'evidence_unavailable'].includes(d.state)
+      || !isPlainObject(d.support)
+      || !isPlainObject(d.current_eligibility)
+      || typeof d.current_eligibility.state !== 'string'
+      || d.promotion !== 'shadow_only'
+      || d.authoritative_projection !== 'none') return false;
+    if (d.latest_attempt !== null && d.latest_attempt !== undefined && !validSrlStoredAttempt(d.latest_attempt)) return false;
+    if (d.state === 'evidence_unavailable') return d.evidence === null && (d.latest_attempt === null || d.latest_attempt === undefined);
+    if (d.state === 'no_usable_retained_evidence') return d.evidence === null && validSrlStoredAttempt(d.latest_attempt);
+    return validSrlStoredObservation(d.evidence);
+  }
+
+  function validSrlCollectionResponse(d) {
+    return isPlainObject(d)
+      && d.state === 'completed_within_scope'
+      && validSrlCapture(d.capture, true)
+      && d.capture.outcome === 'completed_within_scope'
+      && d.promotion === 'shadow_only'
+      && d.authoritative_projection === 'none';
+  }
+
+  async function loadSrlInterfaces(force = false) {
+    if (!address || (!force && srlIfaceRequestedFor === address)) return;
+    const requestedAddress = address;
+    const generation = ++srlIfaceLoadGeneration;
+    srlIfaceRequestedFor = requestedAddress;
+    srlIfaceLoading = true;
+    srlIfaceError = '';
+    try {
+      const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/srlinux-native');
+      if (generation !== srlIfaceLoadGeneration || requestedAddress !== address) return;
+      const text = await r.text();
+      if (generation !== srlIfaceLoadGeneration || requestedAddress !== address) return;
+      let d = null;
+      try { d = JSON.parse(text); } catch { d = null; }
+      if (r.status === 401 || r.status === 403) {
+        srlIfaceEvidenceResponse = null;
+        srlIfaceError = 'SR Linux native interface evidence is denied for this scope or role.';
+      } else if (!r.ok) {
+        srlIfaceEvidenceResponse = null;
+        srlIfaceError = nativeErrorText(text, 'SR Linux interface evidence request failed.');
+      } else if (!validSrlResponse(d)) {
+        srlIfaceEvidenceResponse = null;
+        srlIfaceError = 'SR Linux interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred.';
+      } else {
+        srlIfaceEvidenceResponse = d;
+        if (!d.evidence) srlIfaceError = d.state === 'no_usable_retained_evidence'
+          ? 'No usable retained SR Linux evidence; the latest attempt remains explicit below.'
+          : 'No retained SR Linux interface evidence yet. Missing evidence is not an empty interface population.';
+      }
+    } catch {
+      if (generation === srlIfaceLoadGeneration && requestedAddress === address) srlIfaceError = 'SR Linux interface evidence request failed.';
+    } finally {
+      if (generation === srlIfaceLoadGeneration && requestedAddress === address) srlIfaceLoading = false;
+    }
+  }
+
+  function srlCollectionAvailable() {
+    return !!me && ['operator', 'admin'].includes(me.role)
+      && srlIfaceEvidenceResponse?.current_eligibility?.state === 'eligible'
+      && !srlIfaceBusy;
+  }
+
+  async function collectSrlInterfaces() {
+    if (!address || srlIfaceBusy) return;
+    const requestedAddress = address;
+    const generation = ++srlIfaceCollectGeneration;
+    srlIfaceBusy = true;
+    srlIfaceMessage = '';
+    srlIfaceError = '';
+    try {
+      const r = await fetch('/api/devices/' + encodeURIComponent(requestedAddress) + '/native-interfaces/srlinux-native/collect', { method: 'POST' });
+      if (generation !== srlIfaceCollectGeneration || requestedAddress !== address) return;
+      const text = await r.text();
+      if (generation !== srlIfaceCollectGeneration || requestedAddress !== address) return;
+      let d = null;
+      try { d = JSON.parse(text); } catch { d = null; }
+      if (r.status === 401 || r.status === 403) srlIfaceEvidenceResponse = null;
+      const outcome = d?.capture?.outcome || 'request_failed';
+      let outcomeError = '';
+      let outcomeMessage = '';
+      if (!r.ok) {
+        outcomeError = nativeErrorText(text, 'SR Linux interface collection did not complete.');
+        if (d?.capture) outcomeMessage = `SR Linux acquisition ${String(outcome).replaceAll('_', ' ')}; partial or failed evidence is not presented as complete.`;
+      } else if (!validSrlCollectionResponse(d)) {
+        outcomeError = 'SR Linux interface collection returned a malformed or mismatched success response; no empty or partial evidence was inferred.';
+      } else {
+        const interfaceCount = d.capture.interface_family.typed_facts.length;
+        const networkCount = d.capture.network_instance_family.typed_facts.length;
+        outcomeMessage = `Capture completed within scope: ${interfaceCount} interface facts and ${networkCount} network-instance facts retained (shadow only).`;
+      }
+      srlIfaceRequestedFor = '';
+      await loadSrlInterfaces(true);
+      if (generation === srlIfaceCollectGeneration && requestedAddress === address) {
+        const refreshError = srlIfaceEvidenceResponse === null ? srlIfaceError : '';
+        srlIfaceError = outcomeError || refreshError;
+        srlIfaceMessage = outcomeError || refreshError ? '' : outcomeMessage;
+      }
+    } catch {
+      if (generation === srlIfaceCollectGeneration && requestedAddress === address) srlIfaceError = 'SR Linux interface collection request failed.';
+    } finally {
+      if (generation === srlIfaceCollectGeneration && requestedAddress === address) srlIfaceBusy = false;
+    }
+  }
+
   function eosEvidence() {
     return eosIfaceEvidenceResponse?.evidence || null;
   }
@@ -943,6 +1155,9 @@
   });
 
   $effect(() => {
+    if (activeTab === 'interfaces' && device && srlIfaceApplicable && srlIfaceRequestedFor !== address) {
+      loadSrlInterfaces();
+    }
     if (activeTab === 'interfaces' && device && xrdIfaceApplicable && xrdIfaceRequestedFor !== address) {
       loadXrdInterfaces();
     }
@@ -953,6 +1168,8 @@
     nativeIfaceGeneration += 1;
     xrdIfaceLoadGeneration += 1;
     xrdIfaceCollectGeneration += 1;
+    srlIfaceLoadGeneration += 1;
+    srlIfaceCollectGeneration += 1;
     eosIfaceLoadGeneration += 1;
     eosIfaceCollectGeneration += 1;
   });
@@ -1439,6 +1656,114 @@
                   </tbody>
                 </table>
                 {#if xrdFacts().length > 64}<div class="native-note warn">Presentation limited to 64 of {xrdFacts().length} retained typed facts; this is a display limit, not the interface population size.</div>{/if}
+              {/if}
+            {/if}
+          </section>
+        {/if}
+
+        {#if srlIfaceApplicable}
+          {@const support = srlIfaceEvidenceResponse?.support || {}}
+          {@const eligibility = srlIfaceEvidenceResponse?.current_eligibility || {}}
+          {@const evidence = srlEvidence()}
+          {@const ifaceFamily = evidence?.interface_family || null}
+          {@const niFamily = evidence?.network_instance_family || null}
+          {@const latestAttempt = srlIfaceEvidenceResponse?.latest_attempt?.capture || null}
+          <section class="native-iface-panel" aria-label="SR Linux native interface and network-instance evidence">
+            <div class="native-iface-head">
+              <div>
+                <h4 class="section-head" style="margin:0;">SR Linux interfaces and network instances</h4>
+                <div class="muted" style="font-size:11px;">native srl_nokia model-driven read-only snapshot · structured subinterfaces · configured attachment evidence only · shadow-only</div>
+              </div>
+              {#if support.exact_inventory_artifact === false}
+                <span class="meta-chip">unsupported exact artifact</span>
+              {:else if !me || !['operator', 'admin'].includes(me.role)}
+                <span class="meta-chip">operator role required</span>
+              {:else if eligibility.state !== 'eligible'}
+                <span class="meta-chip">{String(eligibility.state || 'not eligible').replaceAll('_', ' ')}</span>
+              {:else}
+                <button class="ghost" onclick={collectSrlInterfaces} disabled={!srlCollectionAvailable()}>
+                  {srlIfaceBusy ? 'Collecting…' : 'Collect SR Linux snapshot'}
+                </button>
+              {/if}
+            </div>
+            {#if srlIfaceMessage}<div class="native-note success">{srlIfaceMessage}</div>{/if}
+            {#if srlIfaceLoading}
+              <div class="loading">Loading SR Linux native evidence…</div>
+            {:else}
+              {#if srlIfaceError}<div class="native-note warn">{srlIfaceError}</div>{/if}
+              <div class="native-summary">
+                <span class="badge info">shadow only</span>
+                <span class="badge {support.exact_inventory_artifact ? 'info' : 'warn'}">{support.exact_inventory_artifact ? 'exact inventory artifact' : 'exact artifact unavailable'}</span>
+                {#if srlIfaceEvidenceResponse?.freshness}<span class="badge {srlIfaceEvidenceResponse.freshness === 'stale' ? 'warn' : 'info'}">{srlIfaceEvidenceResponse.freshness}</span>{/if}
+              </div>
+              <div class="audit-grid" style="margin:8px 0 10px;">
+                <span class="muted">Profile</span><span><code>{support.profile || 'srlinux-native-interface-network-instance-once-v1'}</code></span>
+                <span class="muted">Artifact</span><span><code>{support.inventory_software_build || 'not declared'}</code>{support.exact_artifact_required ? ` · requires ${support.exact_artifact_required}` : ''}</span>
+                <span class="muted">Interface family</span><span>{ifaceFamily ? `${ifaceFamily.outcome} · sync ${ifaceFamily.completeness?.scoped_synchronization || 'unknown'} · population ${ifaceFamily.completeness?.population_completeness || 'unknown'} · completed ns ${ifaceFamily.completed_at_ns}` : 'no usable retained family evidence'}</span>
+                <span class="muted">Network-instance family</span><span>{niFamily ? `${niFamily.outcome} · sync ${niFamily.completeness?.scoped_synchronization || 'unknown'} · population ${niFamily.completeness?.population_completeness || 'unknown'} · completed ns ${niFamily.completed_at_ns}` : 'no usable retained family evidence'}</span>
+                <span class="muted">Latest attempt</span><span>{latestAttempt ? `${latestAttempt.outcome} · ${latestAttempt.completed_at}${latestAttempt.failure_detail ? ' · ' + latestAttempt.failure_detail : ''}` : 'not attempted'}</span>
+                <span class="muted">Current eligibility</span><span>{eligibility.state || 'unknown'} · {eligibility.reason || 'eligibility unavailable'}</span>
+                <span class="muted">Snapshot semantics</span><span>independent family acquisitions; mixed generations are not an atomic device snapshot</span>
+              </div>
+              {#if support.exact_inventory_artifact === false}
+                <div class="native-note warn">This SR Linux target does not carry the exact approved immutable artifact. The acquisition action is withheld rather than inferring release qualification from a platform or version string.</div>
+              {/if}
+              {#if latestAttempt && latestAttempt.outcome !== 'completed_within_scope'}
+                <div class="native-note warn">Latest acquisition is {String(latestAttempt.outcome).replaceAll('_', ' ')}; it is not complete current evidence.</div>
+              {/if}
+              {#if !evidence}
+                <div class="empty">No usable SR Linux typed evidence retained. Missing evidence is not an empty interface or network-instance population.</div>
+              {:else}
+                {#if srlInterfaceFacts().length === 0}
+                  {#if ifaceFamily?.completeness?.population_completeness === 'positive_empty'}
+                    <div class="empty">Scoped interface acquisition synchronized and positively established an empty interface population for the approved native path.</div>
+                  {:else}
+                    <div class="empty">No usable interface facts retained in the interface family. This is not proof of an empty interface population.</div>
+                  {/if}
+                {:else}
+                  <table>
+                    <thead><tr><th>Interface</th><th>State</th><th>Identity/type</th><th>MTU/MAC</th><th>Addressing</th><th>Fact</th></tr></thead>
+                    <tbody>
+                      {#each srlInterfaceFacts().slice(0, 64) as fact}
+                        {@const p = srlPayload(fact)}
+                        {@const identity = fact.subject?.interface_identity || {}}
+                        <tr>
+                          <td><code>{srlIfaceName(fact)}</code><div class="muted" style="font-size:10px;">{identity.kind || 'interface'}{identity.subinterface_index !== undefined ? ` · index ${identity.subinterface_index}` : ''}{identity.parent_entity ? ` · parent ${identity.parent_entity}` : ''}</div></td>
+                          <td>oper {xrdObserved(p.operational_state)}<div class="muted" style="font-size:10px;">admin {xrdObserved(p.administrative_state)}</div></td>
+                          <td>{xrdObserved(p.interface_type)}<div class="muted" style="font-size:10px;">ifindex {xrdObserved(p.ifindex)}</div></td>
+                          <td>mtu {xrdObserved(p.mtu)}<div class="muted" style="font-size:10px;">MAC {xrdObserved(p.mac_address)}</div></td>
+                          <td style="max-width:150px; overflow-wrap:anywhere;">v4 {xrdObserved(p.ip_addresses, 'unknown')}<div class="muted" style="font-size:10px;">v6 {xrdObserved(p.ipv6_addresses, 'unknown')}</div></td>
+                          <td title={fact.fact_id}><code>{String(fact.fact_id || '').slice(0, 12)}…</code><div class="muted" style="font-size:10px;">shadow · source keyed</div></td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                  {#if srlInterfaceFacts().length > 64}<div class="native-note warn">Presentation limited to 64 of {srlInterfaceFacts().length} retained interface facts; this is a display limit, not the population size.</div>{/if}
+                {/if}
+                <h4 class="section-head" style="margin-top:10px;">Network instances and configured attachment evidence</h4>
+                {#if srlNetworkFacts().length === 0}
+                  {#if niFamily?.completeness?.population_completeness === 'positive_empty'}
+                    <div class="empty">Scoped network-instance acquisition synchronized and positively established an empty network-instance population for the approved native path.</div>
+                  {:else}
+                    <div class="empty">No usable network-instance facts retained. Missing or failed acquisition is not confirmed absence of network instances.</div>
+                  {/if}
+                {:else}
+                  <table>
+                    <thead><tr><th>Network instance / attachment</th><th>Evidence</th><th>Qualification</th></tr></thead>
+                    <tbody>
+                      {#each srlNetworkFacts().slice(0, 48) as fact}
+                        {@const p = srlPayload(fact)}
+                        <tr>
+                          <td><code>{fact.subject?.vrf || fact.subject?.entity || p.network_instance_name || 'unknown'}</code>{#if fact.fact_kind === 'network_instance.attachment'}<div class="muted" style="font-size:10px;">{p.vendor_native_name || `${p.interface_name}.${p.subinterface_index}`}</div>{/if}</td>
+                          <td>{fact.fact_kind === 'network_instance.attachment' ? `configured attachment via ${p.attachment_source}; oper ${p.operational_state?.value || p.operational_state?.state || 'not observed'}` : `type ${p.instance_type?.value || p.instance_type?.state || 'unknown'} · admin ${p.administrative_state?.value || p.administrative_state?.state || 'unknown'} · oper ${p.operational_state?.value || p.operational_state?.state || 'unknown'}`}</td>
+                          <td>shadow only · no forwarding, reachability, RD or authoritative topology claim</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                  {#if srlNetworkFacts().length > 48}<div class="native-note warn">Presentation limited to 48 of {srlNetworkFacts().length} retained network-instance facts; this is a display limit, not the population size.</div>{/if}
+                {/if}
+                <div class="native-note warn">Network-instance attachment is configured source evidence only. It is not operational membership proof, installed forwarding, reachability or authoritative topology.</div>
               {/if}
             {/if}
           </section>

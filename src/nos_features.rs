@@ -23,6 +23,7 @@ use crate::igp::IGP_PARSER_REVISION;
 use crate::interface_normalizer::{INTERFACE_CLI_MAPPING_REVISION, INTERFACE_CLI_PARSER_REVISION};
 use crate::lldp_normalizer::{LLDP_MAPPING_REVISION, LLDP_PARSER_REVISION};
 use crate::neighbor_normalizer::{NEIGHBOR_MAPPING_REVISION, NEIGHBOR_PARSER_REVISION};
+use crate::srlinux_native_interfaces::{SRLINUX_MAPPING_REVISION, SRLINUX_PARSER_REVISION};
 use crate::vlan_normalizer::{VLAN_MAPPING_REVISION, VLAN_PARSER_REVISION};
 use crate::xrd_openconfig_interfaces::{XRD_OC_MAPPING_REVISION, XRD_OC_PARSER_REVISION};
 use sha2::{Digest, Sha256};
@@ -1888,6 +1889,70 @@ pub fn builtin_profiles() -> Vec<NosFeatureProfile> {
                         id: "interface_xrd_openconfig_normalizer".into(),
                         revision: XRD_OC_PARSER_REVISION.into(),
                         mapping_revision: Some(XRD_OC_MAPPING_REVISION.into()),
+                    }),
+                    promotion: PromotionState::Shadow,
+                },
+            )]),
+            verification: "fixture_only".into(),
+        },
+        NosFeatureProfile {
+            profile_id: "nokia-srlinux-26.3.1-native-interfaces-network-instances".into(),
+            platform_family: "nokia.srlinux".into(),
+            version_match: "=26.3.1".into(),
+            // The bounded implementation is pinned to the immutable lab
+            // artifact identity. Device-reported exact release evidence is
+            // not yet part of the acquisition contract, so executable use is
+            // explicitly experimental and shadow-only.
+            release_constraint: None,
+            hardware_constraints: vec![],
+            verified_namespaces: vec!["default".into()],
+            device_roles: vec![],
+            resource_budget: ResourceBudget {
+                max_input_bytes: Some(12 * 1024 * 1024),
+                max_entities: Some(2048),
+                max_output_facts: Some(8192),
+            },
+            features: BTreeMap::from([(
+                "interfaces.srlinux_native".into(),
+                FeatureFlag {
+                    enabled: true,
+                    parsers: vec!["native_rust_srlinux_jsonietf".into()],
+                    scope_notes: vec![
+                        "Nokia SR Linux native interface/subinterface/addressing and network-instance object-level Subscribe-ONCE".into(),
+                        "experimental exact-artifact shadow acquisition/normalization only; no authoritative graph projection".into(),
+                        "interface and network-instance families retain independent capture generations".into(),
+                        "configured attachment is not operational membership, forwarding installation, reachability or topology authority".into(),
+                    ],
+                    requires: vec![],
+                    conflicts: vec![],
+                    support: SupportState::Supported,
+                    evidence: vec![
+                        ApplicabilityEvidence {
+                            kind: "vendor_model_source".into(),
+                            source: "nokia/srlinux-yang-models commit 25013f95ce33cae55896b920239a18e0656c9d28".into(),
+                            revision: Some("2026-03-31".into()),
+                            scope: Some("srl_nokia-interfaces/srl_nokia-if-ip/srl_nokia-network-instance".into()),
+                            claim: SupportState::Supported,
+                        },
+                        ApplicabilityEvidence {
+                            kind: "observed_capture".into(),
+                            source: "m6f SR Linux 26.3.1-410 production collector interoperability evidence".into(),
+                            revision: Some("26.3.1-410".into()),
+                            scope: Some("gnmi JSON_IETF model applicability and collector lifecycle; interface/network-instance vertical slice controlled validation remains required".into()),
+                            claim: SupportState::Supported,
+                        },
+                    ],
+                    acquisition: vec![AcquisitionContract {
+                        kind: AcquisitionKind::Gnmi,
+                        contracts: vec![
+                            crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT.into(),
+                            crate::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT.into(),
+                        ],
+                    }],
+                    normalizer: Some(NormalizerRef {
+                        id: "interface_srlinux_native_normalizer".into(),
+                        revision: SRLINUX_PARSER_REVISION.into(),
+                        mapping_revision: Some(SRLINUX_MAPPING_REVISION.into()),
                     }),
                     promotion: PromotionState::Shadow,
                 },

@@ -319,6 +319,175 @@ async fn spawn_http(router: axum::Router) -> (String, tokio::task::JoinHandle<()
     panic!("server did not become ready");
 }
 
+fn srl_object_response(origin: &str, list: &str, name: &str, payload: Value) -> Value {
+    serde_json::json!({
+        "timestamp": "1700000000000000000",
+        "update": [{
+            "path": {"origin": origin, "elem": [{"name": list, "key": {"name": name}}]},
+            "val": {"json_ietf_val": base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&payload).unwrap())},
+            "duplicates": 0
+        }]
+    })
+}
+
+fn srl_interface_payload() -> Value {
+    serde_json::json!({
+        "name": "ethernet-1/1",
+        "admin-state": "enable",
+        "oper-state": "up",
+        "ifindex": 11,
+        "mtu": 9216,
+        "description": "controlled uplink",
+        "ethernet": {"port-speed": "25G", "mac-address": "aa:bb:cc:dd:ee:ff"},
+        "subinterface": [
+            {"index": 0, "type": "srl_nokia-interfaces:routed", "name": "ethernet-1/1.0", "admin-state": "enable", "oper-state": "up", "ifindex": 101, "ip-mtu": 9000,
+             "srl_nokia-if-ip:ipv4": {"address": [{"ip-prefix": "192.0.2.1/31"}]},
+             "srl_nokia-if-ip:ipv6": {"address": [{"ip-prefix": "2001:db8::1/64"}]}
+            },
+            {"index": 100, "type": "srl_nokia-interfaces:routed", "name": "ethernet-1/1.100", "admin-state": "disable", "oper-state": "down", "ip-mtu": 1500,
+             "srl_nokia-if-ip:ipv4": {"address": [{"ip-prefix": "198.51.100.1/24"}]}
+            }
+        ]
+    })
+}
+
+fn srl_network_instance_payload() -> Value {
+    serde_json::json!({
+        "name": "default",
+        "type": "srl_nokia-network-instance:default",
+        "admin-state": "enable",
+        "oper-state": "up",
+        "interface": [
+            {"name": "ethernet-1/1.0", "interface-ref": {"interface": "ethernet-1/1", "subinterface": 0}, "oper-state": "up"},
+            {"name": "ethernet-1/1.100", "interface-ref": {"interface": "ethernet-1/1", "subinterface": 100}, "oper-state": "down"}
+        ]
+    })
+}
+
+struct ScriptedSrlinuxGnmi {
+    interface_responses: Vec<SubscribeResponse>,
+    network_instance_responses: Vec<SubscribeResponse>,
+    requests: Arc<StdMutex<Vec<SubscribeRequest>>>,
+}
+
+#[tonic::async_trait]
+impl GNmi for ScriptedSrlinuxGnmi {
+    async fn capabilities(
+        &self,
+        _request: Request<CapabilityRequest>,
+    ) -> Result<Response<CapabilityResponse>, Status> {
+        let model = |name: &str, version: &str| ModelData {
+            name: name.into(),
+            organization: "controlled-srlinux-browser-test".into(),
+            version: version.into(),
+        };
+        Ok(Response::new(CapabilityResponse {
+            supported_models: vec![
+                model(
+                    "urn:nokia.com:srlinux:chassis:interfaces:srl_nokia-interfaces",
+                    "2026-03-31",
+                ),
+                model(
+                    "urn:nokia.com:srlinux:chassis:if-ip:srl_nokia-if-ip",
+                    "2026-03-31",
+                ),
+                model(
+                    "urn:nokia.com:srlinux:net-inst:network-instance:srl_nokia-network-instance",
+                    "2026-03-31",
+                ),
+            ],
+            supported_encodings: vec![Encoding::JsonIetf as i32],
+            g_nmi_version: "0.10.0".into(),
+            ..Default::default()
+        }))
+    }
+
+    type SubscribeStream = ReceiverStream<Result<SubscribeResponse, Status>>;
+
+    async fn subscribe(
+        &self,
+        request: Request<Streaming<SubscribeRequest>>,
+    ) -> Result<Response<Self::SubscribeStream>, Status> {
+        let mut inbound = request.into_inner();
+        let (tx, rx) = mpsc::channel(16);
+        let requests = Arc::clone(&self.requests);
+        let interface_responses = self.interface_responses.clone();
+        let network_instance_responses = self.network_instance_responses.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(first)) = inbound.message().await {
+                let origin = match first.request.as_ref() {
+                    Some(subscribe_request::Request::Subscribe(list)) => list
+                        .subscription
+                        .first()
+                        .and_then(|subscription| subscription.path.as_ref())
+                        .map(|path| path.origin.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                requests.lock().unwrap().push(first);
+                let responses = if origin == "srl_nokia-interfaces" {
+                    interface_responses
+                } else if origin == "srl_nokia-network-instance" {
+                    network_instance_responses
+                } else {
+                    Vec::new()
+                };
+                for response in responses {
+                    if tx.send(Ok(response)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn get(&self, _request: Request<GetRequest>) -> Result<Response<GetResponse>, Status> {
+        Err(Status::unimplemented("get"))
+    }
+
+    async fn set(&self, _request: Request<SetRequest>) -> Result<Response<SetResponse>, Status> {
+        Err(Status::unimplemented("set"))
+    }
+}
+
+async fn start_controlled_srlinux_gnmi() -> (String, Arc<StdMutex<Vec<SubscribeRequest>>>) {
+    let interface_responses = vec![
+        typed_response(&srl_object_response(
+            "srl_nokia-interfaces",
+            "srl_nokia-interfaces:interface",
+            "ethernet-1/1",
+            srl_interface_payload(),
+        )),
+        typed_response(&serde_json::json!({"sync_response": true})),
+    ];
+    let network_instance_responses = vec![
+        typed_response(&srl_object_response(
+            "srl_nokia-network-instance",
+            "srl_nokia-network-instance:network-instance",
+            "default",
+            srl_network_instance_payload(),
+        )),
+        typed_response(&serde_json::json!({"sync_response": true})),
+    ];
+    let requests = Arc::new(StdMutex::new(Vec::new()));
+    let service = ScriptedSrlinuxGnmi {
+        interface_responses,
+        network_instance_responses,
+        requests: Arc::clone(&requests),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.3:0").await.unwrap();
+    let address = format!("127.0.0.3:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        Server::builder()
+            .add_service(GNmiServer::new(service))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    (address, requests)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi() {
     if !playwright_runner_available() || !chromium_browser_available() {
@@ -383,6 +552,11 @@ async fn xrd_openconfig_positive_browser_journey_uses_production_api_and_control
                 .join("xrd-openconfig-browser-evidence")
                 .join(format!("run-{}", std::process::id()))
         });
+    let evidence = if evidence.is_absolute() {
+        evidence
+    } else {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(evidence)
+    };
     std::fs::create_dir_all(&evidence).unwrap();
     let output = Command::new("npx")
         .args([
@@ -636,6 +810,148 @@ stderr:
         assert_eq!(request.path[0].elem.len(), 1);
         assert_eq!(request.path[0].elem[0].name, expected_commands[index]);
     }
+
+    // SR Linux positive production-path browser journey. The controlled server
+    // supplies synthetic typed-protobuf model-contract payloads; this validates
+    // production wiring and semantics but is explicitly not live Nokia vendor
+    // qualification.
+    let (srl_gnmi_address, srl_requests) = start_controlled_srlinux_gnmi().await;
+    let srl_target = TargetConfig {
+        address: srl_gnmi_address.clone(),
+        enabled: true,
+        vendor: Some("nokia.srlinux".into()),
+        hostname: Some("srl1".into()),
+        external_id: Some("netbox:device:srl1".into()),
+        inventory_platform: Some("nokia.srlinux".into()),
+        software_build: Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT.into()),
+        security: Some(GnmiSecurityMode::Plaintext),
+        ..Default::default()
+    };
+    state
+        .registry
+        .add_device_with_audit(srl_target, "bn024-srl-browser", "test_add")
+        .expect("register controlled SR Linux target");
+    let srl_output = Command::new("npx")
+        .args([
+            "playwright",
+            "test",
+            "srlinux-controlled.spec.js",
+            "--config",
+            "playwright.config.js",
+            "--reporter=line",
+            "--workers=1",
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_driver"))
+        .env("BONSAI_URL", &base)
+        .env("SRL_OPERATOR_USERNAME", "xrdoperator")
+        .env("SRL_OPERATOR_PASSWORD", "xrd-operator-pass")
+        .env("SRL_DEVICE_ADDRESS", &srl_gnmi_address)
+        .env("SRL_EVIDENCE_DIR", &evidence)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn SR Linux controlled playwright");
+    let srl_stdout = String::from_utf8_lossy(&srl_output.stdout);
+    let srl_stderr = String::from_utf8_lossy(&srl_output.stderr);
+    std::fs::write(
+        evidence.join("srlinux-playwright.stdout.log"),
+        srl_stdout.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        evidence.join("srlinux-playwright.stderr.log"),
+        srl_stderr.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        srl_output.status.success(),
+        "SR Linux controlled browser acceptance failed\nstdout:\n{srl_stdout}\nstderr:\n{srl_stderr}"
+    );
+
+    let srl_intercepted = Command::new("npx")
+        .args([
+            "playwright",
+            "test",
+            "native_srlinux_interfaces.spec.js",
+            "--config",
+            "playwright.config.js",
+            "--reporter=line",
+            "--workers=1",
+        ])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_driver"))
+        .env("BONSAI_URL", &base)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn SR Linux intercepted playwright controls");
+    let srl_intercepted_stdout = String::from_utf8_lossy(&srl_intercepted.stdout);
+    let srl_intercepted_stderr = String::from_utf8_lossy(&srl_intercepted.stderr);
+    std::fs::write(
+        evidence.join("srlinux-playwright-intercepted.stdout.log"),
+        srl_intercepted_stdout.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        evidence.join("srlinux-playwright-intercepted.stderr.log"),
+        srl_intercepted_stderr.as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        srl_intercepted.status.success(),
+        "SR Linux intercepted browser controls failed\nstdout:\n{srl_intercepted_stdout}\nstderr:\n{srl_intercepted_stderr}"
+    );
+
+    let recorded_srl = srl_requests.lock().unwrap();
+    assert_eq!(
+        recorded_srl.len(),
+        2,
+        "exactly two independent production Subscribe requests"
+    );
+    let mut origins = Vec::new();
+    for request in recorded_srl.iter() {
+        let Some(subscribe_request::Request::Subscribe(list)) = request.request.as_ref() else {
+            panic!("expected SR Linux subscribe list")
+        };
+        assert_eq!(list.mode, subscription_list::Mode::Once as i32);
+        assert_eq!(list.encoding, Encoding::JsonIetf as i32);
+        assert!(!list.allow_aggregation);
+        assert_eq!(list.subscription.len(), 1);
+        let path = list.subscription[0].path.as_ref().unwrap();
+        origins.push(path.origin.clone());
+        assert_eq!(path.elem.len(), 1);
+        assert_eq!(path.elem[0].key.get("name").map(String::as_str), Some("*"));
+    }
+    assert_eq!(
+        origins,
+        vec!["srl_nokia-interfaces", "srl_nokia-network-instance"]
+    );
+
+    let srl_retained = reqwest::Client::new()
+        .get(format!(
+            "{base}/api/devices/{srl_gnmi_address}/native-interfaces/srlinux-native"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("SR Linux retained evidence request");
+    assert_eq!(srl_retained.status(), reqwest::StatusCode::OK);
+    let srl_retained: Value = srl_retained.json().await.unwrap();
+    assert_eq!(srl_retained["state"], "available");
+    assert_eq!(srl_retained["promotion"], "shadow_only");
+    assert_eq!(
+        srl_retained["evidence"]["interface_family"]["typed_facts"]
+            .as_array()
+            .map(Vec::len),
+        Some(3),
+        "expected retained SR Linux interface shadow facts: {srl_retained}"
+    );
+    assert_eq!(
+        srl_retained["evidence"]["network_instance_family"]["typed_facts"]
+            .as_array()
+            .map(Vec::len),
+        Some(3),
+        "expected retained SR Linux network-instance shadow facts: {srl_retained}"
+    );
 
     http.abort();
 }

@@ -1518,6 +1518,112 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "allOf": [
+          {"properties": {"fact_kind": {"const": "network_instance.state"}}, "required": ["fact_kind"]},
+          {"properties": {"payload": {"properties": {"fields": {"type": "object"}}, "required": ["fields"]}}, "required": ["payload"]}
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "fields": {
+                "type": "object",
+                "required": [
+                  "network_instance_name",
+                  "instance_type",
+                  "administrative_state",
+                  "operational_state"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "network_instance_name": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "instance_type": {
+                      "type": "object",
+                      "required": ["state"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "state": {"enum": ["known", "unknown", "unsupported", "invalid"]},
+                        "detail": {"type": "string", "maxLength": 200},
+                        "value": {"type": "string", "minLength": 1, "maxLength": 255}
+                      }
+                    },
+                  "administrative_state": {
+                      "type": "object",
+                      "required": ["state"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "state": {"enum": ["known", "unknown", "unsupported", "invalid"]},
+                        "detail": {"type": "string", "maxLength": 200},
+                        "value": {"enum": ["enable", "disable"]}
+                      }
+                    },
+                  "operational_state": {
+                      "type": "object",
+                      "required": ["state"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "state": {"enum": ["known", "unknown", "unsupported", "invalid"]},
+                        "detail": {"type": "string", "maxLength": 200},
+                        "value": {"enum": ["up", "down", "unknown"]}
+                      }
+                    }
+                },
+                "description": "BN-024-07 network_instance.state typed fields contract. Native type is preserved as source evidence; operational-state evidence does not imply forwarding, reachability or authoritative projection."
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "allOf": [
+          {"properties": {"fact_kind": {"const": "network_instance.attachment"}}, "required": ["fact_kind"]},
+          {"properties": {"payload": {"properties": {"fields": {"type": "object"}}, "required": ["fields"]}}, "required": ["payload"]}
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "fields": {
+                "type": "object",
+                "required": [
+                  "network_instance_name",
+                  "interface_name",
+                  "subinterface_index",
+                  "attachment_source",
+                  "membership_authority"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "network_instance_name": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "interface_name": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "subinterface_index": {"type": "integer", "minimum": 0},
+                  "vendor_native_name": {"type": "string", "minLength": 1, "maxLength": 255},
+                  "attachment_source": {"enum": ["interface_ref", "legacy_list_key", "interface_ref_and_legacy_key"]},
+                  "membership_authority": {"const": "configured"},
+                  "operational_state": {
+                      "type": "object",
+                      "required": ["state"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "state": {"enum": ["known", "unknown", "unsupported", "invalid"]},
+                        "detail": {"type": "string", "maxLength": 200},
+                        "value": {"enum": ["up", "down", "unknown"]}
+                      }
+                    }
+                },
+                "description": "BN-024-07 network_instance.attachment typed fields contract. Positive exact interface/subinterface configured attachment evidence only; operational membership, forwarding, reachability and topology authority are not implied."
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }
