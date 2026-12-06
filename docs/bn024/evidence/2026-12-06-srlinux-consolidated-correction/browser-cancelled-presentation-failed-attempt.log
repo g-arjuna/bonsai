@@ -1,0 +1,133 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test bn024_xrd_openconfig_browser --profile ci --offline -- --nocapture
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `current_eligibility_json` is never used
+   --> src/http_server/eos_interfaces.rs:231:4
+    |
+231 | fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 0.27s
+     Running tests/bn024_xrd_openconfig_browser.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn024_xrd_openconfig_browser-9a1f838bf4200883)
+
+running 1 test
+test xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi has been running for over 60 seconds
+
+thread 'xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi' (843689) panicked at tests/bn024_xrd_openconfig_browser.rs:899:5:
+SR Linux intercepted browser controls failed
+stdout:
+
+Running 20 tests using 1 worker
+
+[1/20] native_srlinux_interfaces.spec.js:298:1 › operator sees structured hierarchy, addresses, configured network-instance attachment, and collects once
+[2/20] native_srlinux_interfaces.spec.js:320:1 › viewer can inspect but cannot collect
+[3/20] native_srlinux_interfaces.spec.js:328:1 › unsupported artifact is explicit and collection action is withheld
+[4/20] native_srlinux_interfaces.spec.js:336:1 › missing evidence remains distinct from positive-empty family evidence
+[5/20] native_srlinux_interfaces.spec.js:343:1 › positive-empty family populations are explicit scoped observations
+[6/20] native_srlinux_interfaces.spec.js:351:1 › partial latest attempt is not rendered as complete current evidence
+[7/20] native_srlinux_interfaces.spec.js:358:1 › malformed successful retrieval response is a contract error, not empty evidence
+[8/20] native_srlinux_interfaces.spec.js:366:1 › mismatched retained device identity is rejected rather than rendered
+[9/20] native_srlinux_interfaces.spec.js:373:1 › duplicate collection clicks are admission-suppressed to one request
+[10/20] native_srlinux_interfaces.spec.js:383:1 › failed collection clears busy state and successful retry remains possible
+[11/20] native_srlinux_interfaces.spec.js:396:1 › malformed successful collection response is a contract error, not positive evidence
+[12/20] native_srlinux_interfaces.spec.js:405:1 › switching devices fences stale SR Linux facts out of the next device view
+[13/20] native_srlinux_interfaces.spec.js:422:1 › denied SR Linux evidence access remains explicit rather than empty or healthy
+[14/20] native_srlinux_interfaces.spec.js:431:1 › foreign retained typed facts are rejected rather than rendered
+[15/20] native_srlinux_interfaces.spec.js:443:1 › swapped family slots are malformed retained evidence, not a missing population
+[16/20] native_srlinux_interfaces.spec.js:457:1 › configured attachment subject mismatch is rejected rather than positively presented
+[17/20] native_srlinux_interfaces.spec.js:469:1 › mixed-generation retained families remain explicitly qualified
+[18/20] native_srlinux_interfaces.spec.js:486:1 › latest failed attempt remains distinct from previous usable evidence
+[19/20] native_srlinux_interfaces.spec.js:493:1 › missing independent interface family is unknown, not positive empty
+[20/20] native_srlinux_interfaces.spec.js:506:1 › cancelled collection is explicit and not presented as complete evidence
+[21/20] (retries) native_srlinux_interfaces.spec.js:506:1 › cancelled collection is explicit and not presented as complete evidence (retry #1)
+  1) native_srlinux_interfaces.spec.js:506:1 › cancelled collection is explicit and not presented as complete evidence 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'SR Linux native interface and network-instance evidence' })
+    Expected substring: "SR Linux acquisition cancelled"
+    Received string:    "SR Linux interfaces and network instances native srl_nokia model-driven read-only snapshot · structured subinterfaces · configured attachment evidence only · shadow-only Collect SR Linux snapshot  SR Linux interface collection did not complete. shadow only exact inventory artifact fresh Profilesrlinux-native-interface-network-instance-once-v1 Artifactghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 · requires ghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 Interface familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Network-instance familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Latest attemptnot attempted Current eligibilityeligible · browser control Snapshot semanticsindependent family acquisitions; mixed generations are not an atomic device snapshot   InterfaceStateIdentity/typeMTU/MACAddressingFactethernet-1/1interfaceoper upadmin upunknownifindex 11mtu 9216MAC aa:bb:cc:dd:ee:ffv4 unknownv6 unknowninterface.st…shadow · source keyedethernet-1/1.0subinterface · index 0 · parent ethernet-1/1oper upadmin uproutedifindex 101mtu 9000MAC unsupportedv4 192.0.2.1/31v6 2001:db8::1/64interface.st…shadow · source keyedethernet-1/1.100subinterface · index 100 · parent ethernet-1/1oper downadmin downroutedifindex 201mtu 1500MAC unsupportedv4 198.51.100.1/24v6 none observedinterface.st…shadow · source keyed  Network instances and configured attachment evidence Network instance / attachmentEvidenceQualificationdefaulttype default · admin enable · oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.0configured attachment via interface_ref; oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.100configured attachment via interface_ref; oper downshadow only · no forwarding, reachability, RD or authoritative topology claim  Network-instance attachment is configured source evidence only. It is not operational membership proof, installed forwarding, reachability or authoritative topology."
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'SR Linux native interface and network-instance evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'SR Linux native interface and network-instance evidence' })
+        14 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="SR Linux native interface and network-instance evidence">…</section>
+           - unexpected value "SR Linux interfaces and network instances native srl_nokia model-driven read-only snapshot · structured subinterfaces · configured attachment evidence only · shadow-only Collect SR Linux snapshot  SR Linux interface collection did not complete. shadow only exact inventory artifact fresh Profilesrlinux-native-interface-network-instance-once-v1 Artifactghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 · requires ghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 Interface familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Network-instance familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Latest attemptnot attempted Current eligibilityeligible · browser control Snapshot semanticsindependent family acquisitions; mixed generations are not an atomic device snapshot   InterfaceStateIdentity/typeMTU/MACAddressingFactethernet-1/1interfaceoper upadmin upunknownifindex 11mtu 9216MAC aa:bb:cc:dd:ee:ffv4 unknownv6 unknowninterface.st…shadow · source keyedethernet-1/1.0subinterface · index 0 · parent ethernet-1/1oper upadmin uproutedifindex 101mtu 9000MAC unsupportedv4 192.0.2.1/31v6 2001:db8::1/64interface.st…shadow · source keyedethernet-1/1.100subinterface · index 100 · parent ethernet-1/1oper downadmin downroutedifindex 201mtu 1500MAC unsupportedv4 198.51.100.1/24v6 none observedinterface.st…shadow · source keyed  Network instances and configured attachment evidence Network instance / attachmentEvidenceQualificationdefaulttype default · admin enable · oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.0configured attachment via interface_ref; oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.100configured attachment via interface_ref; oper downshadow only · no forwarding, reachability, RD or authoritative topology claim  Network-instance attachment is configured source evidence only. It is not operational membership proof, installed forwarding, reachability or authoritative topology."
+
+
+      509 |   await panel.getByRole('button', { name: 'Collect SR Linux snapshot' }).click();
+      510 |   await expect(panel).toContainText('SR Linux interface collection did not complete');
+    > 511 |   await expect(panel).toContainText('SR Linux acquisition cancelled');
+          |                       ^
+      512 |   await expect(panel).not.toContainText('Capture completed within scope');
+      513 | });
+      514 |
+        at /home/arjuna/Desktop/bonsai-srlinux/tests/ui_driver/native_srlinux_interfaces.spec.js:511:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/native_srlinux_interfaces--0b013-sented-as-complete-evidence/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/native_srlinux_interfaces--0b013-sented-as-complete-evidence/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'SR Linux native interface and network-instance evidence' })
+    Expected substring: "SR Linux acquisition cancelled"
+    Received string:    "SR Linux interfaces and network instances native srl_nokia model-driven read-only snapshot · structured subinterfaces · configured attachment evidence only · shadow-only Collect SR Linux snapshot  SR Linux interface collection did not complete. shadow only exact inventory artifact fresh Profilesrlinux-native-interface-network-instance-once-v1 Artifactghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 · requires ghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 Interface familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Network-instance familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Latest attemptnot attempted Current eligibilityeligible · browser control Snapshot semanticsindependent family acquisitions; mixed generations are not an atomic device snapshot   InterfaceStateIdentity/typeMTU/MACAddressingFactethernet-1/1interfaceoper upadmin upunknownifindex 11mtu 9216MAC aa:bb:cc:dd:ee:ffv4 unknownv6 unknowninterface.st…shadow · source keyedethernet-1/1.0subinterface · index 0 · parent ethernet-1/1oper upadmin uproutedifindex 101mtu 9000MAC unsupportedv4 192.0.2.1/31v6 2001:db8::1/64interface.st…shadow · source keyedethernet-1/1.100subinterface · index 100 · parent ethernet-1/1oper downadmin downroutedifindex 201mtu 1500MAC unsupportedv4 198.51.100.1/24v6 none observedinterface.st…shadow · source keyed  Network instances and configured attachment evidence Network instance / attachmentEvidenceQualificationdefaulttype default · admin enable · oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.0configured attachment via interface_ref; oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.100configured attachment via interface_ref; oper downshadow only · no forwarding, reachability, RD or authoritative topology claim  Network-instance attachment is configured source evidence only. It is not operational membership proof, installed forwarding, reachability or authoritative topology."
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'SR Linux native interface and network-instance evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'SR Linux native interface and network-instance evidence' })
+        14 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="SR Linux native interface and network-instance evidence">…</section>
+           - unexpected value "SR Linux interfaces and network instances native srl_nokia model-driven read-only snapshot · structured subinterfaces · configured attachment evidence only · shadow-only Collect SR Linux snapshot  SR Linux interface collection did not complete. shadow only exact inventory artifact fresh Profilesrlinux-native-interface-network-instance-once-v1 Artifactghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 · requires ghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6 Interface familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Network-instance familycompleted_within_scope · sync established · population complete_within_scope · completed ns 1767225600001000003 Latest attemptnot attempted Current eligibilityeligible · browser control Snapshot semanticsindependent family acquisitions; mixed generations are not an atomic device snapshot   InterfaceStateIdentity/typeMTU/MACAddressingFactethernet-1/1interfaceoper upadmin upunknownifindex 11mtu 9216MAC aa:bb:cc:dd:ee:ffv4 unknownv6 unknowninterface.st…shadow · source keyedethernet-1/1.0subinterface · index 0 · parent ethernet-1/1oper upadmin uproutedifindex 101mtu 9000MAC unsupportedv4 192.0.2.1/31v6 2001:db8::1/64interface.st…shadow · source keyedethernet-1/1.100subinterface · index 100 · parent ethernet-1/1oper downadmin downroutedifindex 201mtu 1500MAC unsupportedv4 198.51.100.1/24v6 none observedinterface.st…shadow · source keyed  Network instances and configured attachment evidence Network instance / attachmentEvidenceQualificationdefaulttype default · admin enable · oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.0configured attachment via interface_ref; oper upshadow only · no forwarding, reachability, RD or authoritative topology claimdefaultethernet-1/1.100configured attachment via interface_ref; oper downshadow only · no forwarding, reachability, RD or authoritative topology claim  Network-instance attachment is configured source evidence only. It is not operational membership proof, installed forwarding, reachability or authoritative topology."
+
+
+      509 |   await panel.getByRole('button', { name: 'Collect SR Linux snapshot' }).click();
+      510 |   await expect(panel).toContainText('SR Linux interface collection did not complete');
+    > 511 |   await expect(panel).toContainText('SR Linux acquisition cancelled');
+          |                       ^
+      512 |   await expect(panel).not.toContainText('Capture completed within scope');
+      513 | });
+      514 |
+        at /home/arjuna/Desktop/bonsai-srlinux/tests/ui_driver/native_srlinux_interfaces.spec.js:511:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/native_srlinux_interfaces--0b013-sented-as-complete-evidence-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/native_srlinux_interfaces--0b013-sented-as-complete-evidence-retry1/error-context.md
+
+
+  1 failed
+    native_srlinux_interfaces.spec.js:506:1 › cancelled collection is explicit and not presented as complete evidence 
+  19 passed (22.9s)
+
+stderr:
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi ... FAILED
+
+failures:
+
+failures:
+    xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 70.28s
+
+error: test failed, to rerun pass `-p bonsai --test bn024_xrd_openconfig_browser`

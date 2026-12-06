@@ -1,0 +1,54 @@
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `remove_entity_facts_for_kind` is never used
+    --> src/enrichment/eos_l2.rs:3482:8
+     |
+3482 |     fn remove_entity_facts_for_kind(observation: &mut EosL2Observation, fact_kind: &str) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib test) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 0.28s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 30 tests
+test srlinux_interface_acquisition::production_path_tests::fixed_manual_snapshot_requires_both_native_family_paths ... ok
+test srlinux_interface_acquisition::production_path_tests::exact_artifact_disabled_and_conflicting_platform_all_reject_before_network ... ok
+test srlinux_interface_acquisition::production_path_tests::cancellation_during_first_family_stops_batch_before_second_family ... ok
+test srlinux_native_interfaces::tests::contradictory_cross_instance_membership_is_not_positively_presented ... ok
+test srlinux_native_interfaces::tests::contradictory_same_entity_object_updates_make_family_unusable ... ok
+test srlinux_native_interfaces::tests::duplicate_json_keys_are_rejected_before_map_decoding ... ok
+test srlinux_native_interfaces::tests::excessive_json_nesting_is_rejected_as_resource_exhaustion ... ok
+test srlinux_native_interfaces::tests::failed_network_instance_family_does_not_erase_interface_normalization ... ok
+test srlinux_native_interfaces::tests::foreign_module_type_identity_is_not_recognized_by_local_suffix ... ok
+test srlinux_native_interfaces::tests::foreign_namespace_is_not_accepted_as_interface_evidence ... ok
+test srlinux_native_interfaces::tests::foreign_or_invalid_path_module_representation_of_consumed_leaf_is_not_missing ... ok
+test srlinux_native_interfaces::tests::genuine_style_module_prefixed_object_paths_without_response_origin_are_accepted ... ok
+test srlinux_native_interfaces::tests::key_payload_mismatch_is_rejected ... ok
+test srlinux_native_interfaces::tests::legacy_attachment_key_without_interface_ref_is_not_positive_subinterface_identity ... ok
+test srlinux_native_interfaces::tests::malformed_attachment_containers_are_distinct_from_absent_or_empty_population ... ok
+test srlinux_native_interfaces::tests::malformed_envelope_metadata_is_not_equivalent_to_omission ... ok
+test srlinux_native_interfaces::tests::malformed_ip_ethernet_and_optional_field_semantics_are_explicit ... ok
+test srlinux_native_interfaces::tests::missing_terminal_sync_is_incomplete_not_positive_empty ... ok
+test srlinux_native_interfaces::tests::opaque_legacy_attachment_key_is_not_split_or_cross_checked_when_interface_ref_is_exact ... ok
+test srlinux_native_interfaces::tests::output_fact_budget_is_enforced_before_base_and_family_accounting_is_local ... ok
+test srlinux_native_interfaces::tests::positive_structured_interfaces_addresses_and_attachments ... ok
+test srlinux_native_interfaces::tests::simultaneous_qualified_and_unqualified_consumed_leaf_is_contradictory ... ok
+test srlinux_native_interfaces::tests::unqualified_foreign_augmentation_and_unknown_extension_contracts_are_distinct ... ok
+test srlinux_interface_acquisition::production_path_tests::missing_required_native_model_fails_closed_before_that_family_subscribes ... ok
+test srlinux_interface_acquisition::production_path_tests::cancellation_after_first_success_during_second_family_blocks_partial_publication ... ok
+test srlinux_interface_acquisition::production_path_tests::malformed_network_instance_family_does_not_poison_valid_interface_family ... ok
+test srlinux_interface_acquisition::production_path_tests::production_once_path_uses_two_exact_native_scopes_and_preserves_independent_facts ... ok
+test srlinux_interface_acquisition::production_path_tests::durable_independent_family_lifecycle_reopen_replay_and_failed_family_fence ... ok
+test srlinux_interface_acquisition::production_path_tests::cancelled_capture_publication_retains_failed_attempt_without_current_evidence ... ok
+test srlinux_interface_acquisition::production_path_tests::durable_positive_empty_family_can_replace_prior_populated_family ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 1281 filtered out; finished in 4.79s
+

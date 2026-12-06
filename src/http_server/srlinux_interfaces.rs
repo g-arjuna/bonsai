@@ -35,7 +35,37 @@ fn api_error(status: StatusCode, reason_code: &str, description: &str) -> ApiErr
     )
 }
 
+/// Convert typed-fact nanosecond authority identity to the established
+/// lossless decimal-string API representation. Storage keeps the shared
+/// numeric `session_epoch` typed-fact contract; this transformation is
+/// confined to the SR Linux JSON transport boundary.
+fn lossless_fact_identity_json(mut body: Value) -> Value {
+    fn visit(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map.iter_mut() {
+                    if key == "session_epoch" {
+                        if let Some(n) = child.as_u64() {
+                            *child = Value::String(n.to_string());
+                        }
+                    }
+                    visit(child);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    visit(child);
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(&mut body);
+    body
+}
+
 fn bounded_json(body: Value) -> ApiResult {
+    let body = lossless_fact_identity_json(body);
     if body.to_string().len() > MAX_API_RESPONSE_BYTES {
         return Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -230,201 +260,21 @@ fn validate_item_envelope(
     if !item.enabled {
         return Ok(false);
     }
-    if item.id != expected_id
-        || item.config_class != expected_class
-        || item.vendor != "srlinux"
-        || item.name != expected_device
-        || item.version != "1"
-        || item.created_by != "srlinux-native-interface-acquisition"
-    {
+    if !srl::validate_storage_envelope(
+        &item.id,
+        &item.config_class,
+        &item.vendor,
+        &item.name,
+        &item.version,
+        item.enabled,
+        &item.created_by,
+        expected_id,
+        expected_class,
+        expected_device,
+    ) {
         return Err(evidence_integrity_error());
     }
     Ok(true)
-}
-
-fn validate_family_identity(
-    family: &srl::SrlinuxFamilyCapture,
-    expected_family: &str,
-    expected_contract: &str,
-    expected_path: &str,
-) -> bool {
-    family.family == expected_family
-        && family.acquisition_contract == expected_contract
-        && family.subscription_path == expected_path
-        && !family.capture_id.trim().is_empty()
-        && family.capture_sha256.len() == 64
-        && family
-            .capture_sha256
-            .chars()
-            .all(|ch| ch.is_ascii_hexdigit())
-        && family.completed_at_ns >= family.started_at_ns
-        && family.started_at_ns > 0
-}
-
-fn exact_family_model_revisions(family: &srl::SrlinuxFamilyCapture) -> bool {
-    let revision = |name: &str| {
-        family
-            .advertised_model_revisions
-            .get(name)
-            .map(String::as_str)
-    };
-    if family.family == "interfaces" {
-        family.advertised_model_revisions.len() == 2
-            && revision("urn:nokia.com:srlinux:chassis:interfaces:srl_nokia-interfaces")
-                == Some("2026-03-31")
-            && revision("urn:nokia.com:srlinux:chassis:if-ip:srl_nokia-if-ip") == Some("2026-03-31")
-    } else {
-        family.advertised_model_revisions.len() == 1
-            && revision(
-                "urn:nokia.com:srlinux:net-inst:network-instance:srl_nokia-network-instance",
-            ) == Some("2026-03-31")
-    }
-}
-
-/// Integrity required before a family may be represented as latest usable
-/// observation evidence. Failed/truncated attempts may exist in the attempt
-/// record with incomplete prerequisites, but a usable observation can never
-/// be manufactured merely by setting the `usable` boolean in retained JSON.
-fn validate_successful_family(
-    family: &srl::SrlinuxFamilyCapture,
-    expected_family: &str,
-    expected_contract: &str,
-    expected_path: &str,
-) -> bool {
-    if !family.usable
-        || !validate_family_identity(family, expected_family, expected_contract, expected_path)
-        || !exact_family_model_revisions(family)
-        || family.outcome != "completed_within_scope"
-        || family.sync_at_ns.is_none()
-        || family.transport_completed_at_ns.is_none()
-        || family.normalization.is_none()
-    {
-        return false;
-    }
-    let transport_complete = family
-        .completeness
-        .get("transport_completion")
-        .is_some_and(|v| v == "complete");
-    let synchronized = family
-        .completeness
-        .get("scoped_synchronization")
-        .is_some_and(|v| v == "established");
-    let normalized = family
-        .completeness
-        .get("normalization_outcome")
-        .is_some_and(|v| v == "complete");
-    let field_coverage = family
-        .completeness
-        .get("field_coverage")
-        .is_some_and(|v| v == "explicitly_reported");
-    let population = family
-        .completeness
-        .get("population_completeness")
-        .map(String::as_str);
-    let latest_usable = family
-        .completeness
-        .get("latest_usable_evidence")
-        .map(String::as_str);
-    let population_valid = match population {
-        Some("positive_empty") => {
-            family.typed_facts.is_empty()
-                && latest_usable == Some("usable_positive_empty_shadow_scope")
-        }
-        Some("complete_within_scope") => {
-            !family.typed_facts.is_empty() && latest_usable == Some("usable_within_shadow_scope")
-        }
-        _ => false,
-    };
-    transport_complete && synchronized && normalized && field_coverage && population_valid
-}
-
-fn validate_capture_contract(
-    capture: &srl::SrlinuxCaptureResult,
-    expected_device: &str,
-    _observation_record: bool,
-) -> Result<(), ApiError> {
-    const KNOWN_OUTCOMES: &[&str] = &[
-        "admission_rejected",
-        "unsupported_profile",
-        "missing_schema_prerequisites",
-        "authorization_denied",
-        "malformed_source_records",
-        "no_usable_records",
-        "completed_within_scope",
-        "partial",
-        "truncated",
-        "malformed",
-        "timed_out",
-        "cancelled",
-        "transport_failed",
-        "failed",
-        "persistence_failed",
-    ];
-    let families = [&capture.interface_family, &capture.network_instance_family];
-    let family_identity_valid = validate_family_identity(
-        &capture.interface_family,
-        "interfaces",
-        crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT,
-        srl::SRLINUX_INTERFACE_PATH,
-    ) && validate_family_identity(
-        &capture.network_instance_family,
-        "network-instances",
-        crate::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT,
-        srl::SRLINUX_NETWORK_INSTANCE_PATH,
-    ) && capture.interface_family.capture_id
-        == format!("{}-interfaces", capture.capture_id)
-        && capture.network_instance_family.capture_id
-            == format!("{}-network-instances", capture.capture_id);
-    let valid_identity = capture.device_id == expected_device
-        && !capture.capture_id.trim().is_empty()
-        && !capture.collector_id.trim().is_empty()
-        && capture.profile == srl::SRLINUX_PROFILE
-        && capture.shadow_only
-        && KNOWN_OUTCOMES.contains(&capture.outcome.as_str())
-        && if capture.exact_artifact {
-            capture.qualification_disposition == "experimental_exact_profile_shadow_only"
-        } else {
-            capture.qualification_disposition == "unsupported_exact_artifact"
-        }
-        && capture
-            .failure_detail
-            .as_deref()
-            .is_none_or(|detail| detail.chars().count() <= 1024)
-        && capture.completed_at_ns >= capture.started_at_ns
-        && capture.started_at_ns > 0
-        && family_identity_valid;
-    if !valid_identity {
-        return Err(evidence_integrity_error());
-    }
-    let transport_crossed = families.iter().any(|family| {
-        family.sync_at_ns.is_some()
-            || family.transport_completed_at_ns.is_some()
-            || family.response_count > 0
-            || family.update_count > 0
-    });
-    if transport_crossed && !capture.exact_artifact {
-        return Err(evidence_integrity_error());
-    }
-    let interface_success = validate_successful_family(
-        &capture.interface_family,
-        "interfaces",
-        crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT,
-        srl::SRLINUX_INTERFACE_PATH,
-    );
-    let network_instance_success = validate_successful_family(
-        &capture.network_instance_family,
-        "network-instances",
-        crate::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT,
-        srl::SRLINUX_NETWORK_INSTANCE_PATH,
-    );
-    if (capture.interface_family.usable && !interface_success)
-        || (capture.network_instance_family.usable && !network_instance_success)
-        || (capture.outcome == "completed_within_scope"
-            && !(capture.exact_artifact && interface_success && network_instance_success))
-    {
-        return Err(evidence_integrity_error());
-    }
-    Ok(())
 }
 
 fn validate_observation_record(
@@ -433,40 +283,11 @@ fn validate_observation_record(
     expected_device: &str,
     expected_namespace: &str,
 ) -> Result<(), ApiError> {
-    if observation.observation_id != expected_id
-        || observation.device_id != expected_device
-        || observation.network_namespace != expected_namespace
-        || (observation.interface_family.is_none() && observation.network_instance_family.is_none())
-    {
+    if observation.observation_id != expected_id {
         return Err(evidence_integrity_error());
     }
-    for family in [
-        observation.interface_family.as_ref(),
-        observation.network_instance_family.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let expected = if family.family == "interfaces" {
-            (
-                "interfaces",
-                crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT,
-                srl::SRLINUX_INTERFACE_PATH,
-            )
-        } else if family.family == "network-instances" {
-            (
-                "network-instances",
-                crate::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT,
-                srl::SRLINUX_NETWORK_INSTANCE_PATH,
-            )
-        } else {
-            return Err(evidence_integrity_error());
-        };
-        if !validate_successful_family(family, expected.0, expected.1, expected.2) {
-            return Err(evidence_integrity_error());
-        }
-    }
-    Ok(())
+    srl::validate_observation_record(observation, expected_device, expected_namespace)
+        .map_err(|_| evidence_integrity_error())
 }
 
 fn validate_attempt_record(
@@ -475,14 +296,11 @@ fn validate_attempt_record(
     expected_device: &str,
     expected_namespace: &str,
 ) -> Result<(), ApiError> {
-    if attempt.attempt_id != expected_id
-        || attempt.device_id != expected_device
-        || attempt.network_namespace != expected_namespace
-        || attempt.updated_at_ns != attempt.capture.completed_at_ns
-    {
+    if attempt.attempt_id != expected_id {
         return Err(evidence_integrity_error());
     }
-    validate_capture_contract(&attempt.capture, expected_device, false)
+    srl::validate_attempt_record(attempt, expected_device, expected_namespace)
+        .map_err(|_| evidence_integrity_error())
 }
 
 fn decode_item<T: serde::de::DeserializeOwned>(
@@ -591,7 +409,7 @@ fn current_eligibility_json_from_overrides(
                 "exact_artifact_supported": target.software_build.as_deref() == Some(srl::SRLINUX_EXACT_ARTIFACT),
                 "remote_collector_capture": "unknown_while_authority_unavailable",
                 "acquisition_mode": target.acquisition.as_str(),
-                "inventory_revision_ns": target.updated_at_ns,
+                "inventory_revision_ns": target.updated_at_ns.to_string(),
                 "execution_generation": Value::Null,
                 "authority_note": "authority resolution failure is explicit and is never treated as an empty override population"
             });
@@ -653,7 +471,7 @@ fn current_eligibility_json_from_overrides(
         "inventory_platform_identity_conflict": inventory_labels_conflict,
         "remote_collector_capture": if remote_assignment { "unsupported_fail_closed" } else { "not_remote_assigned" },
         "acquisition_mode": target.acquisition.as_str(),
-        "inventory_revision_ns": target.updated_at_ns,
+        "inventory_revision_ns": target.updated_at_ns.to_string(),
         "execution_generation": Value::Null,
         "authority_note": "current eligibility is distinct from retained historical shadow evidence and time-based freshness; no collector execution generation is claimed for the local manual snapshot"
     })
@@ -721,16 +539,25 @@ pub(super) async fn latest(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
-    let completed = [
+    let family_completions = [
         observation.interface_family.as_ref(),
         observation.network_instance_family.as_ref(),
     ]
     .into_iter()
     .flatten()
     .map(|family| family.completed_at_ns)
-    .max()
-    .unwrap_or(observation.updated_at_ns);
-    let age_seconds = now.saturating_sub(completed) / 1_000_000_000;
+    .collect::<Vec<_>>();
+    let oldest_completed = family_completions
+        .iter()
+        .copied()
+        .min()
+        .unwrap_or(observation.updated_at_ns);
+    let newest_completed = family_completions
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(observation.updated_at_ns);
+    let age_seconds = now.saturating_sub(oldest_completed) / 1_000_000_000;
     bounded_json(json!({
         "state": "available",
         "support": support_json(&target),
@@ -738,6 +565,13 @@ pub(super) async fn latest(
         "freshness": if age_seconds > 3600 { "stale" } else { "fresh" },
         "age_seconds": age_seconds,
         "stale_after_seconds": 3600,
+        "retained_evidence": {
+            "oldest_family_completed_at_ns": oldest_completed.to_string(),
+            "newest_family_completed_at_ns": newest_completed.to_string(),
+            "mixed_family_capture_generations": observation.mixed_generation,
+            "retained_batch_identities": observation.retained_batch_identities.clone(),
+            "freshness_basis": "oldest_retained_family_completion"
+        },
         "evidence": observation,
         "latest_attempt": attempt,
         "promotion": "shadow_only",
@@ -819,6 +653,7 @@ async fn execute_owned_srlinux_capture(
 ) -> OwnedCaptureResult {
     let _admission = admission;
     let credential_snapshot = (username.clone(), password.clone());
+    let post_capture_cancellation = cancellation.clone();
     let capture = srl::acquire_once(SrlinuxCaptureRequest {
         target: target.clone(),
         username,
@@ -835,6 +670,41 @@ async fn execute_owned_srlinux_capture(
         effective_selected_paths: Some(effective_selected_paths),
     })
     .await;
+
+    // Cancellation is fail-closed through publication. In particular,
+    // cancellation after one family succeeds but before the second completes
+    // must not accidentally admit the first family as partial current
+    // evidence. The owned worker/permit remains live through persistence.
+    let cancelled_at_publication =
+        *post_capture_cancellation.borrow() || capture.outcome == "cancelled";
+    let mut capture = capture;
+    if cancelled_at_publication {
+        capture.outcome = "cancelled".into();
+        capture.failure_detail = Some(
+            "acquisition cancelled before durable publication; newly acquired facts were not admitted as current evidence"
+                .into(),
+        );
+        for family in [
+            &mut capture.interface_family,
+            &mut capture.network_instance_family,
+        ] {
+            family.typed_facts.clear();
+            family.normalization = None;
+            family.usable = false;
+            family
+                .completeness
+                .insert("normalization_outcome".into(), "cancelled".into());
+            family
+                .completeness
+                .insert("population_completeness".into(), "unknown".into());
+            family
+                .completeness
+                .insert("field_coverage".into(), "unknown".into());
+            family
+                .completeness
+                .insert("latest_usable_evidence".into(), "not_usable".into());
+        }
+    }
 
     // Authority fence: a mutable inventory target changed during acquisition
     // cannot be admitted as current evidence.
@@ -854,7 +724,6 @@ async fn execute_owned_srlinux_capture(
     } else {
         revalidate_effective_acquisition_authority(&state, &post_target, &authority_snapshot).err()
     };
-    let mut capture = capture;
     if stale_authority || effective_authority_error.is_some() {
         capture.outcome = "authorization_denied".into();
         capture.failure_detail = Some(if stale_authority {
@@ -1024,6 +893,7 @@ pub(super) async fn collect(
     if body.pointer("/capture/outcome").and_then(Value::as_str) == Some("completed_within_scope") {
         bounded_json(body)
     } else {
+        let body = lossless_fact_identity_json(body);
         if body.to_string().len() > MAX_API_RESPONSE_BYTES {
             return Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,

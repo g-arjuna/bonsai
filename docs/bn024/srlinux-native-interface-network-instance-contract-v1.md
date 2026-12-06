@@ -48,15 +48,16 @@ encoding selection, deadlines, cancellation and bounded response accounting.
 It does not implement a second gNMI client framework. The two families are
 independent captures; they are not an atomic device snapshot.
 
-Receipt-bound dispatch is used through the existing `NormalizerRegistry`, but
-that registry still cannot atomically express a complete multifamily capture
-envelope or independent retention lifecycle. This is the same architectural
-limitation carried forward from the FRR/EOS multifamily slices. The SR Linux
-implementation therefore keeps family-specific validation inside the bounded
-normalizer/acquisition implementation: each raw family capture must match its
-fixed contract before normalization, while registry dispatch still supplies
-implementation identity, revision, applicability and resource-limit admission.
-This limitation must not be read as blanket multifamily registry support.
+Receipt-bound dispatch is used through the existing `NormalizerRegistry`.
+The dispatched registry execution is the single authoritative normalization
+execution: the acquisition path publishes exactly that execution's typed-fact
+population, implementation/mapping revisions, receipt/profile binding,
+resource-limited accounting and family-local breakdown. It does not decode or
+normalize the same capture a second time. The registry still cannot atomically
+express a complete multifamily capture envelope or independent durable
+retention lifecycle; that lifecycle remains owned by the bounded SR Linux
+acquisition/persistence implementation. This limitation must not be read as
+blanket multifamily registry support.
 
 The accepted normalized source shape is deliberately narrow: object-valued
 JSON_IETF updates at the exact native list identity, with strict path/module
@@ -116,10 +117,26 @@ permitted only for a synchronized complete family with no malformed, omitted
 or resource-limited population evidence.
 
 Interface and network-instance families retain independent capture IDs,
-collector identity, model revisions, timestamps, outcomes, completeness,
-digests, typed facts and latest-attempt evidence. A failed family does not
-erase unrelated valid retained evidence. Mixed-generation family evidence is
-not combined into a claimed current relationship snapshot.
+collector identity, originating batch identity, exact profile/artifact
+qualification, inventory authority revision, optional execution generation,
+model revisions, timestamps, outcomes, completeness, digests, typed facts and
+latest-attempt evidence. Retained typed facts bind the family capture identity
+(not merely the batch identity), canonical device, network namespace, fact
+kind, source kind, parser/mapping revisions, evidence digest, shadow trust and
+active lifecycle. A failed family does not erase unrelated valid retained
+evidence. Mixed-generation family evidence is not combined into a claimed
+current relationship snapshot; top-level revision/ingestion metadata is derived
+from retained per-family provenance rather than implying one common batch.
+
+Cancellation is a batch admission boundary. Cancellation during either family,
+or after acquisition but before durable publication is dispatched, prevents
+newly acquired facts from becoming current evidence; a bounded failed/cancelled
+attempt remains retrievable and previously retained usable evidence is intact.
+Once the atomic compare/write durable publication has been dispatched, that
+transaction remains admission-accounted and is allowed to finish rather than
+being corrupted halfway. Exact replay is a durable no-op except for bounded
+latest-attempt replay metadata; contradictory replay and malformed historical
+evidence fail closed.
 
 ## API/UI and qualification boundary
 
@@ -138,6 +155,18 @@ network-instance facts and configured attachment labels with per-family
 outcomes/freshness. Presentation limits are explicit and are not population
 counts. The UI must not infer operational membership, forwarding, reachability,
 authoritative topology or graph promotion.
+
+Nanosecond-valued API fields use decimal strings so exact values survive
+JavaScript transport. Shared typed-fact storage keeps numeric
+`source.session_epoch`; because this SR Linux implementation binds that epoch
+to the inventory authority revision in nanoseconds, the SR Linux API boundary
+serializes that nested identity as a decimal string too. This transport
+representation does not change the shared typed-fact storage schema. Retained
+families and API responses are byte-bounded; evidence that cannot fit the
+documented ceilings fails closed instead of becoming unretrievable or being
+silently truncated into a claimed complete population. Raw capture bytes are
+not durably retained: evidence digests, typed facts and capture provenance are
+retained, so full historical raw replay is explicitly unsupported.
 
 Current qualification ceiling:
 

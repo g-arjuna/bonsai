@@ -15,6 +15,68 @@ use crate::gnmi_security::ConnSecurity;
 use crate::normalizer_registry::NormalizerRegistry;
 use crate::nos_features::{ProfileQuery, builtin_registry};
 
+/// Lossless nanosecond transport at the serialized API/evidence boundary.
+/// Numeric legacy stored values remain accepted, but writes and API responses
+/// use decimal strings so exact u64 nanosecond identity survives JavaScript.
+mod ns_json {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(s)
+                if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                s.parse::<u64>().map_err(D::Error::custom)
+            }
+            serde_json::Value::Number(n) => n
+                .as_u64()
+                .ok_or_else(|| D::Error::custom("nanosecond value is not unsigned")),
+            _ => Err(D::Error::custom(
+                "nanosecond value must be a decimal string",
+            )),
+        }
+    }
+
+    pub mod opt {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        pub fn serialize<S: Serializer>(
+            value: &Option<u64>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match value {
+                Some(v) => serializer.serialize_some(&v.to_string()),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<u64>, D::Error> {
+            let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+            match value {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(serde_json::Value::String(s))
+                    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    s.parse::<u64>().map(Some).map_err(serde::de::Error::custom)
+                }
+                Some(serde_json::Value::Number(n)) => n
+                    .as_u64()
+                    .map(Some)
+                    .ok_or_else(|| serde::de::Error::custom("nanosecond value is not unsigned")),
+                _ => Err(serde::de::Error::custom(
+                    "nanosecond value must be a decimal string",
+                )),
+            }
+        }
+    }
+}
+
 pub const SRLINUX_PROFILE: &str = "srlinux-native-interface-network-instance-once-v1";
 pub const SRLINUX_EXACT_ARTIFACT: &str =
     "ghcr.io/nokia/srlinux@sha256:ad3d4a533674cf2e2e7321fef38806a6c66e3d56a3e8693c45fc2b4206078dd6";
@@ -28,6 +90,11 @@ pub const SRLINUX_ATTEMPT_CLASS: &str = "srlinux_interface_latest_attempt";
 pub const SRLINUX_KEY_DOMAIN: &str = "bonsai.srlinux-interfaces.v1";
 
 const MAX_STORED_BYTES: usize = 5 * 1024 * 1024;
+// The combined response intentionally carries both the latest attempt and
+// independently retained observation. A per-family typed-fact byte ceiling
+// keeps the worst duplicated publication inside the bounded stored/API
+// envelope instead of admitting evidence that cannot be retrieved losslessly.
+const MAX_FAMILY_TYPED_FACT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct SrlinuxCaptureRequest {
@@ -51,11 +118,33 @@ pub struct SrlinuxFamilyCapture {
     pub subscription_path: String,
     pub outcome: String,
     pub failure_detail: Option<String>,
+    /// Canonical device/network namespace and collector provenance for this
+    /// independently retained family. Positive-empty families have no typed
+    /// facts from which this context could otherwise be recovered.
+    pub device_id: String,
+    pub network_namespace: String,
+    pub collector_id: String,
+    pub batch_capture_id: String,
+    pub profile: String,
+    #[serde(with = "ns_json")]
+    pub inventory_revision_ns: u64,
+    pub execution_generation: Option<u64>,
+    pub exact_artifact: bool,
+    pub qualification_disposition: String,
+    pub normalizer_id: Option<String>,
+    pub normalizer_revision: Option<String>,
+    pub mapping_revision: Option<String>,
+    #[serde(with = "ns_json")]
     pub started_at_ns: u64,
+    #[serde(with = "ns_json")]
     pub completed_at_ns: u64,
+    #[serde(with = "ns_json::opt", default)]
     pub first_response_received_at_ns: Option<u64>,
+    #[serde(with = "ns_json::opt", default)]
     pub last_response_received_at_ns: Option<u64>,
+    #[serde(with = "ns_json::opt", default)]
     pub sync_at_ns: Option<u64>,
+    #[serde(with = "ns_json::opt", default)]
     pub transport_completed_at_ns: Option<u64>,
     pub response_count: usize,
     pub update_count: usize,
@@ -81,6 +170,7 @@ pub struct SrlinuxCaptureResult {
     pub device_id: String,
     pub device_address: String,
     pub collector_id: String,
+    #[serde(with = "ns_json")]
     pub inventory_revision_ns: u64,
     pub execution_generation: Option<u64>,
     pub profile: String,
@@ -89,8 +179,10 @@ pub struct SrlinuxCaptureResult {
     pub outcome: String,
     pub failure_detail: Option<String>,
     pub started_at: String,
+    #[serde(with = "ns_json")]
     pub started_at_ns: u64,
     pub completed_at: String,
+    #[serde(with = "ns_json")]
     pub completed_at_ns: u64,
     pub interface_family: SrlinuxFamilyCapture,
     pub network_instance_family: SrlinuxFamilyCapture,
@@ -103,14 +195,24 @@ pub struct StoredSrlinuxObservation {
     pub observation_id: String,
     pub device_id: String,
     pub network_namespace: String,
+    #[serde(with = "ns_json")]
     pub updated_at_ns: u64,
     pub ingested_at: Option<String>,
+    #[serde(with = "ns_json::opt", default)]
     pub ingested_at_ns: Option<u64>,
     pub last_replayed_at: Option<String>,
+    #[serde(with = "ns_json::opt", default)]
     pub last_replayed_at_ns: Option<u64>,
     pub interface_family: Option<SrlinuxFamilyCapture>,
     pub network_instance_family: Option<SrlinuxFamilyCapture>,
+    /// Most recent admission batch. This is ingestion lineage only and is
+    /// not evidence that every retained family came from that batch; the
+    /// authoritative generation remains each family's own provenance.
     pub latest_batch_identity: String,
+    #[serde(default)]
+    pub retained_batch_identities: Vec<String>,
+    #[serde(default)]
+    pub mixed_generation: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,10 +220,13 @@ pub struct StoredSrlinuxAttempt {
     pub attempt_id: String,
     pub device_id: String,
     pub network_namespace: String,
+    #[serde(with = "ns_json")]
     pub updated_at_ns: u64,
     pub ingested_at: Option<String>,
+    #[serde(with = "ns_json::opt", default)]
     pub ingested_at_ns: Option<u64>,
     pub last_replayed_at: Option<String>,
+    #[serde(with = "ns_json::opt", default)]
     pub last_replayed_at_ns: Option<u64>,
     pub capture: SrlinuxCaptureResult,
 }
@@ -311,6 +416,481 @@ pub fn fixed_manual_snapshot_authorization(
     Ok(())
 }
 
+fn validate_family_identity(
+    family: &SrlinuxFamilyCapture,
+    expected_family: &str,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> std::result::Result<(), String> {
+    let (contract, path) = if expected_family == "interfaces" {
+        (
+            crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT,
+            SRLINUX_INTERFACE_PATH,
+        )
+    } else if expected_family == "network-instances" {
+        (
+            crate::srlinux_native_interfaces::SRLINUX_NETWORK_INSTANCE_CONTRACT,
+            SRLINUX_NETWORK_INSTANCE_PATH,
+        )
+    } else {
+        return Err("unknown retained SR Linux family slot".into());
+    };
+    if family.family != expected_family
+        || family.acquisition_contract != contract
+        || family.subscription_path != path
+    {
+        return Err("retained family identity/contract does not match its storage slot".into());
+    }
+    if family.capture_id.is_empty()
+        || family.batch_capture_id.is_empty()
+        || family.capture_id != format!("{}-{expected_family}", family.batch_capture_id)
+    {
+        return Err("retained family capture identity is malformed".into());
+    }
+    if family.device_id != expected_device || family.network_namespace != expected_namespace {
+        return Err("retained family subject device/namespace is foreign".into());
+    }
+    if family.collector_id.trim().is_empty() || family.profile != SRLINUX_PROFILE {
+        return Err("retained family collector/profile provenance is invalid".into());
+    }
+    if family.inventory_revision_ns == 0 {
+        return Err("retained family lacks inventory authority revision".into());
+    }
+    let expected_disposition = if family.exact_artifact {
+        "experimental_exact_profile_shadow_only"
+    } else {
+        "unsupported_exact_artifact"
+    };
+    if family.qualification_disposition != expected_disposition {
+        return Err("retained family artifact qualification is contradictory".into());
+    }
+    if family.capture_sha256.len() != 64
+        || !family.capture_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || family.raw_capture_sha256 != family.capture_sha256
+    {
+        return Err("retained family capture digest is malformed or inconsistent".into());
+    }
+    if family.started_at_ns == 0
+        || family.completed_at_ns < family.started_at_ns
+        || family
+            .first_response_received_at_ns
+            .is_some_and(|v| v < family.started_at_ns || v > family.completed_at_ns)
+        || family
+            .last_response_received_at_ns
+            .is_some_and(|v| v < family.started_at_ns || v > family.completed_at_ns)
+        || family
+            .sync_at_ns
+            .is_some_and(|v| v < family.started_at_ns || v > family.completed_at_ns)
+    {
+        return Err("retained family acquisition timestamps are contradictory".into());
+    }
+    Ok(())
+}
+
+fn exact_family_model_revisions(family: &SrlinuxFamilyCapture) -> bool {
+    let expected: BTreeMap<String, String> = if family.family == "interfaces" {
+        BTreeMap::from([
+            (
+                "urn:nokia.com:srlinux:chassis:interfaces:srl_nokia-interfaces".into(),
+                "2026-03-31".into(),
+            ),
+            (
+                "urn:nokia.com:srlinux:chassis:if-ip:srl_nokia-if-ip".into(),
+                "2026-03-31".into(),
+            ),
+        ])
+    } else {
+        BTreeMap::from([(
+            "urn:nokia.com:srlinux:net-inst:network-instance:srl_nokia-network-instance".into(),
+            "2026-03-31".into(),
+        )])
+    };
+    family.advertised_model_revisions == expected
+}
+
+fn rfc3339_to_ns(value: &str) -> Option<u64> {
+    let dt = chrono::DateTime::parse_from_rfc3339(value).ok()?;
+    let secs = u64::try_from(dt.timestamp()).ok()?;
+    Some(secs.saturating_mul(1_000_000_000) + u64::from(dt.timestamp_subsec_nanos()))
+}
+
+fn validate_retained_family_facts(
+    family: &SrlinuxFamilyCapture,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> std::result::Result<(), String> {
+    for value in &family.typed_facts {
+        let fact: crate::typed_facts::TypedFact = serde_json::from_value(value.clone())
+            .map_err(|_| "retained typed fact is not a valid typed-fact document".to_string())?;
+        fact.validate()
+            .map_err(|_| "retained typed fact failed canonical validation".to_string())?;
+        let interface_kind = crate::interface_facts::FACT_KIND_INTERFACE_STATE;
+        let state_kind = crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_STATE;
+        let attachment_kind = crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_ATTACHMENT;
+        let expected_plane = match family.family.as_str() {
+            "interfaces" if fact.fact_kind == interface_kind => "operational",
+            "network-instances" if fact.fact_kind == state_kind => "operational",
+            "network-instances" if fact.fact_kind == attachment_kind => "configured",
+            _ => return Err("retained typed fact kind does not belong to its family slot".into()),
+        };
+        if fact.subject.device_id != expected_device
+            || fact.subject.network_namespace.as_deref() != Some(expected_namespace)
+            || fact.subject.scope.is_some()
+            || fact.subject.plane.as_deref() != Some(expected_plane)
+        {
+            return Err(
+                "retained typed fact subject identity is foreign to the evidence family".into(),
+            );
+        }
+        if fact.source.collector_id != family.collector_id
+            || fact.source.capture_id != family.capture_id
+            || fact.source.source_kind != "gnmi_srlinux_native"
+            || fact.source.session_epoch != family.inventory_revision_ns
+        {
+            return Err(
+                "retained typed fact collector/capture provenance does not match its family".into(),
+            );
+        }
+        if fact.payload.produced_by != "native_srlinux"
+            || fact.payload.parser_revision
+                != crate::srlinux_native_interfaces::SRLINUX_PARSER_REVISION
+            || fact.payload.mapping_revision.as_deref()
+                != Some(crate::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION)
+        {
+            return Err("retained typed fact parser/mapping provenance is incorrect".into());
+        }
+        if !fact
+            .evidence
+            .iter()
+            .any(|ev| ev.sha256 == family.capture_sha256)
+        {
+            return Err(
+                "retained typed fact is not corroborated by its family evidence digest".into(),
+            );
+        }
+        let Some(observed_ns) = rfc3339_to_ns(&fact.observed_at) else {
+            return Err("retained typed fact observation time is malformed".into());
+        };
+        if observed_ns > family.completed_at_ns {
+            return Err(
+                "retained typed fact observation time is later than family completion".into(),
+            );
+        }
+        if fact.trust != crate::typed_facts::TrustClass::DeviceAsserted
+            || fact.authority.is_some()
+            || fact.lifecycle != crate::typed_facts::Lifecycle::Active
+        {
+            return Err(
+                "retained typed fact carries unsupported authority, trust or lifecycle".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_successful_family(
+    family: &SrlinuxFamilyCapture,
+    expected_family: &str,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> std::result::Result<(), String> {
+    if !family.usable {
+        return Err("retained family is not usable".into());
+    }
+    validate_family_identity(family, expected_family, expected_device, expected_namespace)?;
+    if !exact_family_model_revisions(family) {
+        return Err("retained family model revisions are not the exact qualified revisions".into());
+    }
+    if !family.exact_artifact || family.outcome != "completed_within_scope" {
+        return Err(
+            "usable retained family does not have exact-artifact completed acquisition".into(),
+        );
+    }
+    if family.sync_at_ns.is_none() || family.transport_completed_at_ns.is_none() {
+        return Err("usable retained family lacks synchronization/transport completion".into());
+    }
+    if family.normalizer_id.as_deref() != Some("interface_srlinux_native_normalizer")
+        || family.normalizer_revision.as_deref()
+            != Some(crate::srlinux_native_interfaces::SRLINUX_PARSER_REVISION)
+        || family.mapping_revision.as_deref()
+            != Some(crate::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION)
+    {
+        return Err("usable retained family normalizer provenance is incorrect".into());
+    }
+    let report = family
+        .normalization
+        .as_ref()
+        .ok_or_else(|| "usable retained family lacks normalization report".to_string())?;
+    if report.get("normalizer_id").and_then(Value::as_str) != family.normalizer_id.as_deref()
+        || report.get("parser_revision").and_then(Value::as_str)
+            != family.normalizer_revision.as_deref()
+        || report.get("mapping_revision").and_then(Value::as_str)
+            != family.mapping_revision.as_deref()
+        || report.get("decode_failed").and_then(Value::as_bool) != Some(false)
+        || report.get("invalid_entities").and_then(Value::as_u64) != Some(0)
+        || report.get("entities_omitted").and_then(Value::as_u64) != Some(0)
+        || report.get("output_facts_omitted").and_then(Value::as_u64) != Some(0)
+    {
+        return Err(
+            "usable retained family normalization report is incomplete or contradictory".into(),
+        );
+    }
+    let decoded_entities = report
+        .get("family_records_decoded")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            "usable retained family lacks scoped decoded-population accounting".to_string()
+        })?;
+    let emitted_facts = report
+        .get("family_facts_emitted")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "usable retained family lacks scoped typed-fact accounting".to_string())?;
+    if emitted_facts != family.typed_facts.len() as u64 {
+        return Err(
+            "usable retained family typed-fact population contradicts normalization accounting"
+                .into(),
+        );
+    }
+
+    let get = |key: &str| family.completeness.get(key).map(String::as_str);
+    if get("transport_completion") != Some("complete")
+        || get("scoped_synchronization") != Some("established")
+        || get("normalization_outcome") != Some("complete")
+        || get("field_coverage") != Some("explicitly_reported")
+    {
+        return Err("usable retained family completeness categories are contradictory".into());
+    }
+    match get("population_completeness") {
+        Some("positive_empty") => {
+            if !family.typed_facts.is_empty()
+                || decoded_entities != 0
+                || get("latest_usable_evidence") != Some("usable_positive_empty_shadow_scope")
+            {
+                return Err(
+                    "positive-empty family contradicts its retained facts or decoded population"
+                        .into(),
+                );
+            }
+        }
+        Some("complete_within_scope") => {
+            if family.typed_facts.is_empty()
+                || decoded_entities == 0
+                || get("latest_usable_evidence") != Some("usable_within_shadow_scope")
+            {
+                return Err(
+                    "populated complete family has contradictory usability/population state".into(),
+                );
+            }
+        }
+        _ => return Err("usable retained family has unsupported population completeness".into()),
+    }
+    validate_retained_family_facts(family, expected_device, expected_namespace)
+}
+
+pub fn validate_capture_contract(
+    capture: &SrlinuxCaptureResult,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> std::result::Result<(), String> {
+    if capture.capture_id.trim().is_empty()
+        || capture.device_id != expected_device
+        || capture.collector_id.trim().is_empty()
+        || capture.profile != SRLINUX_PROFILE
+        || !capture.shadow_only
+        || capture.inventory_revision_ns == 0
+        || capture.started_at_ns == 0
+        || capture.completed_at_ns < capture.started_at_ns
+    {
+        return Err("capture batch identity/timing/shadow contract is invalid".into());
+    }
+    let expected_disposition = if capture.exact_artifact {
+        "experimental_exact_profile_shadow_only"
+    } else {
+        "unsupported_exact_artifact"
+    };
+    if capture.qualification_disposition != expected_disposition {
+        return Err("capture artifact qualification is contradictory".into());
+    }
+    for (family, slot) in [
+        (&capture.interface_family, "interfaces"),
+        (&capture.network_instance_family, "network-instances"),
+    ] {
+        validate_family_identity(family, slot, expected_device, expected_namespace)?;
+        if family.batch_capture_id != capture.capture_id
+            || family.collector_id != capture.collector_id
+            || family.inventory_revision_ns != capture.inventory_revision_ns
+            || family.execution_generation != capture.execution_generation
+            || family.exact_artifact != capture.exact_artifact
+            || family.qualification_disposition != capture.qualification_disposition
+        {
+            return Err("family provenance does not agree with its originating batch".into());
+        }
+        if family.usable {
+            validate_successful_family(family, slot, expected_device, expected_namespace)?;
+        } else {
+            validate_retained_family_facts(family, expected_device, expected_namespace)?;
+        }
+    }
+    match capture.outcome.as_str() {
+        "completed_within_scope" => {
+            if !capture.exact_artifact
+                || !capture.interface_family.usable
+                || !capture.network_instance_family.usable
+            {
+                return Err("batch completion contradicts family usability".into());
+            }
+        }
+        "partial" => {
+            if capture.interface_family.usable == capture.network_instance_family.usable {
+                return Err("partial batch outcome contradicts family usability".into());
+            }
+        }
+        "unsupported_profile"
+        | "authorization_denied"
+        | "missing_schema_prerequisites"
+        | "transport_failed"
+        | "timed_out"
+        | "cancelled"
+        | "malformed"
+        | "failed"
+        | "admission_rejected"
+        | "malformed_source_records"
+        | "no_usable_records"
+        | "truncated"
+        | "persistence_failed" => {}
+        _ => return Err("capture outcome is outside the bounded outcome vocabulary".into()),
+    }
+    Ok(())
+}
+
+fn retained_latest_batch_identity(observation: &StoredSrlinuxObservation) -> Option<String> {
+    let families = [
+        observation.interface_family.as_ref(),
+        observation.network_instance_family.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let newest_completed = families.iter().map(|family| family.completed_at_ns).max()?;
+    // Capture ids are identities, not ordering authority. Completion time is
+    // the ordering evidence; the deterministic string ordering here only
+    // breaks the practically impossible exact-tie case and is never used to
+    // advance a family.
+    families
+        .iter()
+        .filter(|family| family.completed_at_ns == newest_completed)
+        .map(|family| family.batch_capture_id.clone())
+        .max()
+}
+
+pub fn validate_observation_record(
+    observation: &StoredSrlinuxObservation,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> std::result::Result<(), String> {
+    if observation.observation_id != observation_id(expected_device, expected_namespace)
+        || observation.device_id != expected_device
+        || observation.network_namespace != expected_namespace
+        || observation.updated_at_ns == 0
+    {
+        return Err("retained observation identity is invalid".into());
+    }
+    if observation.interface_family.is_none() && observation.network_instance_family.is_none() {
+        return Err("observation retains no independently usable family".into());
+    }
+    let mut families = Vec::new();
+    if let Some(interface) = observation.interface_family.as_ref() {
+        validate_successful_family(interface, "interfaces", expected_device, expected_namespace)?;
+        families.push(interface);
+    }
+    if let Some(network_instance) = observation.network_instance_family.as_ref() {
+        validate_successful_family(
+            network_instance,
+            "network-instances",
+            expected_device,
+            expected_namespace,
+        )?;
+        families.push(network_instance);
+    }
+    if families.len() == 2 && families[0].capture_id == families[1].capture_id {
+        return Err("observation family slots duplicate the same family capture identity".into());
+    }
+    let mut batches = families
+        .iter()
+        .map(|family| family.batch_capture_id.clone())
+        .collect::<Vec<_>>();
+    batches.sort();
+    batches.dedup();
+    if observation.retained_batch_identities != batches
+        || observation.mixed_generation != (batches.len() > 1)
+        || retained_latest_batch_identity(observation).as_deref()
+            != Some(observation.latest_batch_identity.as_str())
+    {
+        return Err(
+            "observation mixed-generation metadata misrepresents retained family provenance".into(),
+        );
+    }
+    let newest = families
+        .iter()
+        .map(|family| family.completed_at_ns)
+        .max()
+        .unwrap_or(0);
+    if observation.updated_at_ns != newest {
+        return Err("observation revision does not equal newest retained family completion".into());
+    }
+    if observation
+        .ingested_at_ns
+        .zip(observation.last_replayed_at_ns)
+        .is_some_and(|(ingested, replayed)| replayed < ingested)
+    {
+        return Err("observation replay timestamp precedes ingestion".into());
+    }
+    Ok(())
+}
+
+pub fn validate_attempt_record(
+    attempt: &StoredSrlinuxAttempt,
+    expected_device: &str,
+    expected_namespace: &str,
+) -> std::result::Result<(), String> {
+    if attempt.attempt_id != latest_attempt_id(expected_device, expected_namespace)
+        || attempt.device_id != expected_device
+        || attempt.network_namespace != expected_namespace
+        || attempt.updated_at_ns != attempt.capture.completed_at_ns
+    {
+        return Err("retained attempt identity/revision is invalid".into());
+    }
+    if attempt
+        .ingested_at_ns
+        .zip(attempt.last_replayed_at_ns)
+        .is_some_and(|(ingested, replayed)| replayed < ingested)
+    {
+        return Err("attempt replay timestamp precedes ingestion".into());
+    }
+    validate_capture_contract(&attempt.capture, expected_device, expected_namespace)
+}
+
+pub(crate) fn validate_storage_envelope(
+    id: &str,
+    config_class: &str,
+    vendor: &str,
+    name: &str,
+    version: &str,
+    enabled: bool,
+    created_by: &str,
+    expected_id: &str,
+    expected_class: &str,
+    expected_device: &str,
+) -> bool {
+    enabled
+        && id == expected_id
+        && config_class == expected_class
+        && vendor == "srlinux"
+        && name == expected_device
+        && version == "1"
+        && created_by == "srlinux-native-interface-acquisition"
+}
+
 fn transport_limits() -> crate::model_driven_acquisition::OnceTransportLimits {
     crate::model_driven_acquisition::OnceTransportLimits {
         connect_timeout: Duration::from_secs(10),
@@ -362,6 +942,24 @@ async fn capture_family(
         family: family.into(),
         capture_id,
         acquisition_contract: contract.into(),
+        device_id: canonical_device_id(&req.target),
+        network_namespace: "default".into(),
+        collector_id: req.collector_id.clone(),
+        batch_capture_id: req.capture_id.clone(),
+        profile: SRLINUX_PROFILE.into(),
+        inventory_revision_ns: req.inventory_revision_ns,
+        execution_generation: req.execution_generation,
+        exact_artifact: req.target.software_build.as_deref() == Some(SRLINUX_EXACT_ARTIFACT),
+        qualification_disposition: if req.target.software_build.as_deref()
+            == Some(SRLINUX_EXACT_ARTIFACT)
+        {
+            "experimental_exact_profile_shadow_only".into()
+        } else {
+            "unsupported_exact_artifact".into()
+        },
+        normalizer_id: None,
+        normalizer_revision: None,
+        mapping_revision: None,
         subscription_path: profile.subscription_path.into(),
         outcome: transport.outcome.as_str().into(),
         failure_detail: transport.failure_detail.clone(),
@@ -422,85 +1020,96 @@ async fn capture_family(
 
 fn family_from_normalization(
     mut family: SrlinuxFamilyCapture,
-    capture_json: &str,
-    outcome: crate::interface_normalizer::CaptureOutcome,
-    captured_at: &str,
     facts: &[Value],
     report: Value,
 ) -> SrlinuxFamilyCapture {
-    let _ = outcome;
-    let _ = captured_at;
     if family.outcome
         != crate::model_driven_acquisition::OnceTransportOutcome::CompletedWithinScope.as_str()
     {
         return family;
     }
 
-    let decoded_entities =
-        match crate::srlinux_native_interfaces::validate_family_capture_for_family(
-            capture_json,
-            &family.family,
-        ) {
-            Ok(count) => count,
-            Err(e) => {
-                family.outcome = "malformed_source_records".into();
-                family.failure_detail = Some(format!(
-                    "{} family source decoding failed closed: {e}",
-                    family.family
-                ));
-                family.usable = false;
-                family.normalization = Some(report);
-                family
-                    .completeness
-                    .insert("normalization_outcome".into(), "invalid_input".into());
-                family
-                    .completeness
-                    .insert("population_completeness".into(), "unavailable".into());
-                family.completeness.insert(
-                    "latest_usable_evidence".into(),
-                    "not_usable_failed_attempt".into(),
-                );
-                return family;
-            }
-        };
+    let typed_fact_bytes = serde_json::to_string(facts)
+        .map(|v| v.len())
+        .unwrap_or(usize::MAX);
+    if typed_fact_bytes > MAX_FAMILY_TYPED_FACT_BYTES {
+        let mut bounded_report = report.clone();
+        if let Some(obj) = bounded_report.as_object_mut() {
+            obj.insert("typed_fact_bytes".into(), Value::from(typed_fact_bytes));
+            obj.insert(
+                "typed_fact_byte_ceiling".into(),
+                Value::from(MAX_FAMILY_TYPED_FACT_BYTES),
+            );
+        }
+        family.typed_facts = Vec::new();
+        family.normalization = Some(bounded_report);
+        family.outcome = "truncated".into();
+        family.failure_detail = Some(format!(
+            "{} family typed evidence is {typed_fact_bytes} bytes, exceeding the bounded retained-family ceiling {MAX_FAMILY_TYPED_FACT_BYTES}; partial evidence is not admitted as complete",
+            family.family
+        ));
+        family
+            .completeness
+            .insert("normalization_outcome".into(), "resource_exhausted".into());
+        family
+            .completeness
+            .insert("population_completeness".into(), "partial_capture".into());
+        family.completeness.insert(
+            "latest_usable_evidence".into(),
+            "not_usable_truncated".into(),
+        );
+        family.usable = false;
+        return family;
+    }
 
     family.typed_facts = facts.to_vec();
+    family.normalizer_id = report
+        .get("normalizer_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    family.normalizer_revision = report
+        .get("parser_revision")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    family.mapping_revision = report
+        .get("mapping_revision")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     family.normalization = Some(report.clone());
     let invalid_entities = report
         .get("invalid_entities")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .unwrap_or(u64::MAX);
     let entities_omitted = report
         .get("entities_omitted")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .unwrap_or(u64::MAX);
     let output_facts_omitted = report
         .get("output_facts_omitted")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .unwrap_or(u64::MAX);
+    let decoded_entities = report
+        .get("family_records_decoded")
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::MAX);
+    let decode_failed = report
+        .get("decode_failed")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
 
-    family
-        .completeness
-        .insert("normalization_outcome".into(), "complete".into());
     family
         .completeness
         .insert("field_coverage".into(), "explicitly_reported".into());
 
-    if decoded_entities == 0 && facts.is_empty() {
-        family
-            .completeness
-            .insert("population_completeness".into(), "positive_empty".into());
-        family.completeness.insert(
-            "latest_usable_evidence".into(),
-            "usable_positive_empty_shadow_scope".into(),
-        );
-        family.usable = true;
-    } else if decoded_entities > 0 && facts.is_empty() {
-        family.outcome = "no_usable_records".into();
+    if decode_failed {
+        family.outcome = "malformed_source_records".into();
         family.failure_detail = Some(format!(
-            "{} family decoded {decoded_entities} entities but produced no usable typed facts",
+            "{} family normalization could not authoritatively decode/deduplicate the scoped source population",
             family.family
         ));
+        family
+            .completeness
+            .insert("normalization_outcome".into(), "invalid_input".into());
         family
             .completeness
             .insert("population_completeness".into(), "unavailable".into());
@@ -517,6 +1126,9 @@ fn family_from_normalization(
         ));
         family
             .completeness
+            .insert("normalization_outcome".into(), "partial".into());
+        family
+            .completeness
             .insert("population_completeness".into(), "partial_capture".into());
         family.completeness.insert(
             "latest_usable_evidence".into(),
@@ -524,15 +1136,60 @@ fn family_from_normalization(
         );
         family.usable = false;
     } else {
-        family.completeness.insert(
-            "population_completeness".into(),
-            "complete_within_scope".into(),
-        );
-        family.completeness.insert(
-            "latest_usable_evidence".into(),
-            "usable_within_shadow_scope".into(),
-        );
-        family.usable = true;
+        family
+            .completeness
+            .insert("normalization_outcome".into(), "complete".into());
+        if decoded_entities == u64::MAX || (decoded_entities == 0 && !facts.is_empty()) {
+            family.outcome = "invalid_input".into();
+            family.failure_detail = Some(format!(
+                "{} family normalization contradicted the decoded population/typed-fact relationship",
+                family.family
+            ));
+            family
+                .completeness
+                .insert("normalization_outcome".into(), "invalid_input".into());
+            family
+                .completeness
+                .insert("population_completeness".into(), "unavailable".into());
+            family.completeness.insert(
+                "latest_usable_evidence".into(),
+                "not_usable_failed_attempt".into(),
+            );
+            family.usable = false;
+        } else if decoded_entities == 0 && facts.is_empty() {
+            family
+                .completeness
+                .insert("population_completeness".into(), "positive_empty".into());
+            family.completeness.insert(
+                "latest_usable_evidence".into(),
+                "usable_positive_empty_shadow_scope".into(),
+            );
+            family.usable = true;
+        } else if decoded_entities > 0 && facts.is_empty() {
+            family.outcome = "no_usable_records".into();
+            family.failure_detail = Some(format!(
+                "{} family decoded {decoded_entities} entities but produced no usable typed facts",
+                family.family
+            ));
+            family
+                .completeness
+                .insert("population_completeness".into(), "unavailable".into());
+            family.completeness.insert(
+                "latest_usable_evidence".into(),
+                "not_usable_failed_attempt".into(),
+            );
+            family.usable = false;
+        } else {
+            family.completeness.insert(
+                "population_completeness".into(),
+                "complete_within_scope".into(),
+            );
+            family.completeness.insert(
+                "latest_usable_evidence".into(),
+                "usable_within_shadow_scope".into(),
+            );
+            family.usable = true;
+        }
     }
     family
 }
@@ -543,6 +1200,7 @@ fn scoped_family_report(
 ) -> Value {
     let mut scoped = report.clone();
     if let Some(obj) = scoped.as_object_mut() {
+        obj.insert("decode_failed".into(), Value::from(metrics.decode_failed));
         obj.insert(
             "invalid_entities".into(),
             Value::from(metrics.invalid_entities),
@@ -568,6 +1226,7 @@ fn scoped_family_report(
 }
 
 fn preflight_family(
+    req: &SrlinuxCaptureRequest,
     family: &str,
     capture_id: String,
     outcome: &str,
@@ -589,6 +1248,24 @@ fn preflight_family(
         family: family.into(),
         capture_id,
         acquisition_contract: contract.into(),
+        device_id: canonical_device_id(&req.target),
+        network_namespace: "default".into(),
+        collector_id: req.collector_id.clone(),
+        batch_capture_id: req.capture_id.clone(),
+        profile: SRLINUX_PROFILE.into(),
+        inventory_revision_ns: req.inventory_revision_ns,
+        execution_generation: req.execution_generation,
+        exact_artifact: req.target.software_build.as_deref() == Some(SRLINUX_EXACT_ARTIFACT),
+        qualification_disposition: if req.target.software_build.as_deref()
+            == Some(SRLINUX_EXACT_ARTIFACT)
+        {
+            "experimental_exact_profile_shadow_only".into()
+        } else {
+            "unsupported_exact_artifact".into()
+        },
+        normalizer_id: None,
+        normalizer_revision: None,
+        mapping_revision: None,
         subscription_path: path.into(),
         outcome: outcome.into(),
         failure_detail: Some(detail.into()),
@@ -635,6 +1312,7 @@ fn preflight_failure_result(
     let completed_ns = unix_ns_now();
     let device_id = canonical_device_id(&req.target);
     let interface = preflight_family(
+        &req,
         "interfaces",
         format!("{}-interfaces", req.capture_id),
         outcome,
@@ -642,6 +1320,7 @@ fn preflight_failure_result(
         started_ns,
     );
     let network_instance = preflight_family(
+        &req,
         "network-instances",
         format!("{}-network-instances", req.capture_id),
         outcome,
@@ -740,7 +1419,10 @@ pub async fn acquire_once(req: SrlinuxCaptureRequest) -> SrlinuxCaptureResult {
     context.network_namespace = Some("default");
     context.platform = Some("nokia.srlinux");
     context.release_build = req.target.software_build.as_deref();
-    context.sequence = req.inventory_revision_ns;
+    context.session_epoch = req.inventory_revision_ns;
+    context.sequence = 0;
+    let interface_family_capture_id = format!("{}-interfaces", req.capture_id);
+    let network_instance_family_capture_id = format!("{}-network-instances", req.capture_id);
     let observation = crate::srlinux_native_interfaces::SrlinuxNativeObservation {
         interface_capture: crate::interface_normalizer::CommandCapture {
             output: &interface_transport.capture_json,
@@ -766,6 +1448,8 @@ pub async fn acquire_once(req: SrlinuxCaptureRequest) -> SrlinuxCaptureResult {
             },
             captured_at: Some(started.as_str()),
         },
+        interface_capture_id: &interface_family_capture_id,
+        network_instance_capture_id: &network_instance_family_capture_id,
         context,
     };
     // Dispatch through the receipt-bound normalizer registry. Exact inventory
@@ -832,19 +1516,20 @@ pub async fn acquire_once(req: SrlinuxCaptureRequest) -> SrlinuxCaptureResult {
             };
         }
     };
-    // The receipt-bound dispatch above owns qualification. Re-evaluate the same
-    // bounded input once with family-local accounting; this duplicate decode is
-    // deterministic and bounded, and avoids weakening the shared report schema
-    // with SR Linux-specific fields.
-    let mut detailed_limits = crate::interface_normalizer::NormalizerLimits::default();
-    detailed_limits.max_entities = detailed_limits.max_entities.min(2048);
-    detailed_limits.max_input_bytes = detailed_limits.max_input_bytes.min(12 * 1024 * 1024);
-    detailed_limits.max_output_facts = detailed_limits.max_output_facts.min(8192);
-    let (normalized, breakdown) =
-        crate::srlinux_native_interfaces::normalize_srlinux_native_interfaces_with_breakdown(
-            &observation,
-            detailed_limits,
-        );
+    // The receipt-bound registry execution is the single authoritative
+    // normalization execution. Its exact fact population and family-local
+    // accounting are published; no second decoder/normalizer run may diverge
+    // from the admitted receipt/profile/resource envelope.
+    let normalizer_id = run.normalizer_id.clone();
+    let normalizer_revision = run.normalizer_revision.clone();
+    let mapping_revision = run.mapping_revision.clone();
+    let profile_id = run.profile_id.clone();
+    let profile_fingerprint = run.profile_fingerprint.clone();
+    let qualification = format!("{:?}", run.qualification);
+    let qualification_limitations =
+        serde_json::to_value(&run.qualification_limitations).unwrap_or(Value::Null);
+    let breakdown = run.srlinux_family_breakdown.unwrap_or_default();
+    let normalized = run.output;
     let facts: Vec<Value> = normalized
         .facts
         .iter()
@@ -852,31 +1537,25 @@ pub async fn acquire_once(req: SrlinuxCaptureRequest) -> SrlinuxCaptureResult {
         .collect();
     let mut report = serde_json::to_value(&normalized.report).unwrap_or(Value::Null);
     if let Some(obj) = report.as_object_mut() {
-        obj.insert(
-            "normalizer_id".into(),
-            Value::String(run.normalizer_id.clone()),
-        );
+        obj.insert("normalizer_id".into(), Value::String(normalizer_id.clone()));
         obj.insert(
             "parser_revision".into(),
-            Value::String(run.normalizer_revision.clone()),
+            Value::String(normalizer_revision.clone()),
         );
-        if let Some(revision) = run.mapping_revision.clone() {
+        if let Some(revision) = mapping_revision.clone() {
             obj.insert("mapping_revision".into(), Value::String(revision));
         }
-        obj.insert(
-            "dispatch_profile_id".into(),
-            Value::String(run.profile_id.clone()),
-        );
-        if let Some(fp) = run.profile_fingerprint.clone() {
+        obj.insert("dispatch_profile_id".into(), Value::String(profile_id));
+        if let Some(fp) = profile_fingerprint {
             obj.insert("dispatch_profile_fingerprint".into(), Value::String(fp));
         }
         obj.insert(
             "dispatch_qualification".into(),
-            Value::String(format!("{:?}", run.qualification)),
+            Value::String(qualification),
         );
         obj.insert(
             "qualification_limitations".into(),
-            serde_json::to_value(&run.qualification_limitations).unwrap_or(Value::Null),
+            qualification_limitations,
         );
     }
     let interface_facts: Vec<Value> = facts
@@ -895,29 +1574,44 @@ pub async fn acquire_once(req: SrlinuxCaptureRequest) -> SrlinuxCaptureResult {
         .collect();
     interface = family_from_normalization(
         interface,
-        &interface_transport.capture_json,
-        crate::interface_normalizer::CaptureOutcome::Complete,
-        &started,
         &interface_facts,
         scoped_family_report(&report, breakdown.interfaces),
     );
     network_instance = family_from_normalization(
         network_instance,
-        &ni_transport.capture_json,
-        crate::interface_normalizer::CaptureOutcome::Complete,
-        &started,
         &ni_facts,
         scoped_family_report(&report, breakdown.network_instances),
     );
 
-    let completed_ns = unix_ns_now();
-    let outcome = match (interface.usable, network_instance.usable) {
-        (true, true) => "completed_within_scope",
-        (true, false) | (false, true) => "partial",
-        _ if interface.outcome == "cancelled" || network_instance.outcome == "cancelled" => {
-            "cancelled"
+    let batch_cancelled =
+        interface.outcome == "cancelled" || network_instance.outcome == "cancelled";
+    if batch_cancelled {
+        for family in [&mut interface, &mut network_instance] {
+            if family.usable {
+                family.usable = false;
+                family.completeness.insert(
+                    "latest_usable_evidence".into(),
+                    "not_usable_cancelled_before_publication".into(),
+                );
+                family.failure_detail = Some(format!(
+                    "{} family acquisition completed, but batch cancellation before durable publication prevents admission as current evidence",
+                    family.family
+                ));
+            }
         }
-        _ => "failed",
+    }
+    let completed_ns = unix_ns_now();
+    let outcome = if batch_cancelled {
+        // Cancellation is a batch admission boundary, not a partially usable
+        // family ordering accident: no newly acquired population may become
+        // current evidence after client cancellation.
+        "cancelled"
+    } else {
+        match (interface.usable, network_instance.usable) {
+            (true, true) => "completed_within_scope",
+            (true, false) | (false, true) => "partial",
+            _ => "failed",
+        }
     };
     let detail = [&interface, &network_instance]
         .into_iter()
@@ -1011,10 +1705,11 @@ fn complete_usable(family: &SrlinuxFamilyCapture) -> bool {
 }
 
 fn family_newer(newer: &SrlinuxFamilyCapture, older: Option<&SrlinuxFamilyCapture>) -> bool {
-    older.is_none_or(|old| {
-        (old.completed_at_ns, old.capture_id.clone())
-            < (newer.completed_at_ns, newer.capture_id.clone())
-    })
+    // Only positively later completion time is newer observation authority.
+    // A lexicographically larger capture identity is never freshness evidence;
+    // equal-time distinct generations remain ambiguous and cannot displace the
+    // retained family.
+    older.is_none_or(|old| old.completed_at_ns < newer.completed_at_ns)
 }
 
 /// Persist attempt and independently merge usable family evidence. A failed
@@ -1027,6 +1722,9 @@ pub async fn persist_capture_evidence(
     capture: &SrlinuxCaptureResult,
 ) -> Result<SrlinuxEvidenceWriteDisposition> {
     let namespace = "default".to_string();
+    validate_capture_contract(capture, &capture.device_id, &namespace).map_err(|e| {
+        anyhow::anyhow!("candidate SR Linux capture failed evidence validation: {e}")
+    })?;
     let ingested_ns = unix_ns_now();
     let ingested = rfc3339_from_ns(ingested_ns);
     let attempt = StoredSrlinuxAttempt {
@@ -1040,6 +1738,9 @@ pub async fn persist_capture_evidence(
         last_replayed_at_ns: None,
         capture: capture.clone(),
     };
+    validate_attempt_record(&attempt, &capture.device_id, &namespace).map_err(|e| {
+        anyhow::anyhow!("candidate SR Linux attempt failed evidence validation: {e}")
+    })?;
     let observation_id = observation_id(&capture.device_id, &namespace);
     let attempt_record = attempt_item(&attempt)?;
     let capture_identity = capture.capture_id.clone();
@@ -1050,16 +1751,29 @@ pub async fn persist_capture_evidence(
     let capture_owned = capture.clone();
     store
         .compare_write_config_items(ids, move |existing| {
-            for record in existing.values().flatten() {
-                if ![SRLINUX_ATTEMPT_CLASS, SRLINUX_OBSERVATION_CLASS]
-                    .contains(&record.config_class.as_str())
-                {
-                    bail!("stored SR Linux evidence class conflict")
-                }
-                if record.vendor != "srlinux"
-                    || record.created_by != "srlinux-native-interface-acquisition"
-                {
-                    bail!("stored SR Linux evidence ownership conflict")
+            for (id, record) in existing.iter() {
+                if let Some(record) = record {
+                    let expected_class = if *id == attempt_record.id {
+                        SRLINUX_ATTEMPT_CLASS
+                    } else if *id == observation_id {
+                        SRLINUX_OBSERVATION_CLASS
+                    } else {
+                        bail!("unexpected SR Linux evidence record in transaction")
+                    };
+                    if !validate_storage_envelope(
+                        &record.id,
+                        &record.config_class,
+                        &record.vendor,
+                        &record.name,
+                        &record.version,
+                        record.enabled,
+                        &record.created_by,
+                        id,
+                        expected_class,
+                        &capture_owned.device_id,
+                    ) {
+                        bail!("stored SR Linux evidence envelope is foreign, disabled or malformed")
+                    }
                 }
             }
             let old_attempt = existing
@@ -1070,6 +1784,11 @@ pub async fn persist_capture_evidence(
                 .map_err(|_| {
                     anyhow::anyhow!("stored SR Linux latest-attempt evidence is undecodable")
                 })?;
+            if let Some(old) = old_attempt.as_ref() {
+                validate_attempt_record(old, &capture_owned.device_id, &namespace).map_err(|e| {
+                    anyhow::anyhow!("stored SR Linux latest-attempt evidence is invalid: {e}")
+                })?;
+            }
             let old_observation = existing
                 .get(&observation_id)
                 .and_then(|r| r.as_ref())
@@ -1078,6 +1797,11 @@ pub async fn persist_capture_evidence(
                 .map_err(|_| {
                     anyhow::anyhow!("stored SR Linux observation evidence is undecodable")
                 })?;
+            if let Some(old) = old_observation.as_ref() {
+                validate_observation_record(old, &capture_owned.device_id, &namespace).map_err(|e| {
+                    anyhow::anyhow!("stored SR Linux observation evidence is invalid: {e}")
+                })?;
+            }
 
             let same_attempt = old_attempt
                 .as_ref()
@@ -1091,16 +1815,57 @@ pub async fn persist_capture_evidence(
                 let mut replay = old_attempt.expect("checked");
                 replay.last_replayed_at = Some(replayed_at.clone());
                 replay.last_replayed_at_ns = Some(replayed_at_ns);
+                validate_attempt_record(&replay, &capture_owned.device_id, &namespace)
+                    .map_err(|e| anyhow::anyhow!("replayed SR Linux attempt invalid: {e}"))?;
                 return Ok((
                     vec![attempt_item(&replay)?],
                     SrlinuxEvidenceWriteDisposition::ReplayedSameCapture,
                 ));
             }
 
+            // A batch can remain represented in independently retained family
+            // evidence even after a newer failed/partial attempt displaced it
+            // as latest attempt. Replay identity is therefore checked against
+            // every retained family generation as well as the mutable attempt.
+            let mut represented_exact = false;
+            if let Some(old) = old_observation.as_ref() {
+                for (new_family, old_family) in [
+                    (&capture_owned.interface_family, old.interface_family.as_ref()),
+                    (
+                        &capture_owned.network_instance_family,
+                        old.network_instance_family.as_ref(),
+                    ),
+                ] {
+                    if let Some(old_family) = old_family
+                        && old_family.batch_capture_id == capture_identity
+                    {
+                        if serde_json::to_value(old_family)? != serde_json::to_value(new_family)? {
+                            bail!(
+                                "contradictory replay content for independently retained SR Linux family identity"
+                            )
+                        }
+                        represented_exact = true;
+                    }
+                }
+            }
+            if represented_exact {
+                // Durable no-op. Do not update top-level observation replay or
+                // freshness metadata: in mixed-generation retention that would
+                // falsely refresh an unrelated older family.
+                return Ok((Vec::new(), SrlinuxEvidenceWriteDisposition::ReplayedSameCapture));
+            }
+
+            if let Some(old) = old_attempt.as_ref() {
+                if old.capture.completed_at_ns == capture_owned.completed_at_ns
+                    && old.capture.capture_id != capture_identity
+                {
+                    bail!("same-time distinct SR Linux batch identities are contradictory")
+                }
+            }
+
             let mut writes = Vec::new();
             if old_attempt.as_ref().is_none_or(|old| {
-                (old.capture.completed_at_ns, old.capture.capture_id.clone())
-                    < (capture_owned.completed_at_ns, capture_identity.clone())
+                old.capture.completed_at_ns < capture_owned.completed_at_ns
             }) {
                 writes.push(attempt_record.clone());
             }
@@ -1117,6 +1882,8 @@ pub async fn persist_capture_evidence(
                 interface_family: None,
                 network_instance_family: None,
                 latest_batch_identity: capture_identity.clone(),
+                retained_batch_identities: Vec::new(),
+                mixed_generation: false,
             });
             let mut changed = false;
             if complete_usable(&capture_owned.interface_family)
@@ -1139,9 +1906,39 @@ pub async fn persist_capture_evidence(
                 changed = true;
             }
             if changed {
-                merged.updated_at_ns = capture_owned.completed_at_ns;
-                merged.latest_batch_identity = capture_identity.clone();
-                writes.push(observation_item(&merged)?);
+                merged.updated_at_ns = [
+                    merged.interface_family.as_ref(),
+                    merged.network_instance_family.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|family| family.completed_at_ns)
+                .max()
+                .unwrap_or(capture_owned.completed_at_ns);
+                let mut batches = [
+                    merged.interface_family.as_ref(),
+                    merged.network_instance_family.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|family| family.batch_capture_id.clone())
+                .collect::<Vec<_>>();
+                batches.sort();
+                batches.dedup();
+                merged.mixed_generation = batches.len() > 1;
+                merged.retained_batch_identities = batches;
+                merged.latest_batch_identity = retained_latest_batch_identity(&merged)
+                    .ok_or_else(|| anyhow::anyhow!("merged SR Linux observation has no retained family identity"))?;
+                merged.ingested_at = Some(ingested.clone());
+                merged.ingested_at_ns = Some(ingested_ns);
+                validate_observation_record(&merged, &capture_owned.device_id, &namespace)
+                    .map_err(|e| anyhow::anyhow!("merged SR Linux observation invalid: {e}"))?;
+                let observation_record = observation_item(&merged)?;
+                let combined = observation_record.content_json.len() + attempt_record.content_json.len();
+                if combined > 10 * 1024 * 1024 {
+                    bail!("combined retained SR Linux evidence exceeds bounded API retrieval envelope")
+                }
+                writes.push(observation_record);
             }
             if writes.is_empty() {
                 Ok((
@@ -1279,11 +2076,15 @@ mod production_path_tests {
         ]
     }
 
+    type HoldControl = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
     struct ScriptedGnmi {
         caps: CapabilityResponse,
         interface_responses: Vec<SubscribeResponse>,
         network_instance_responses: Vec<SubscribeResponse>,
         requests: Arc<StdMutex<Vec<crate::proto::gnmi::SubscribeRequest>>>,
+        interface_hold: Option<HoldControl>,
+        network_instance_hold: Option<HoldControl>,
     }
 
     #[tonic::async_trait]
@@ -1306,6 +2107,8 @@ mod production_path_tests {
             let requests = Arc::clone(&self.requests);
             let interface_responses = self.interface_responses.clone();
             let network_instance_responses = self.network_instance_responses.clone();
+            let interface_hold = self.interface_hold.clone();
+            let network_instance_hold = self.network_instance_hold.clone();
             tokio::spawn(async move {
                 if let Ok(Some(first)) = inbound.message().await {
                     let origin = first
@@ -1320,12 +2123,19 @@ mod production_path_tests {
                         })
                         .unwrap_or_default();
                     requests.lock().unwrap().push(first);
-                    let responses = if origin == "srl_nokia-interfaces" {
-                        interface_responses
+                    let (responses, hold) = if origin == "srl_nokia-interfaces" {
+                        (interface_responses, interface_hold)
                     } else {
-                        network_instance_responses
+                        (network_instance_responses, network_instance_hold)
                     };
-                    for response in responses {
+                    let last_index = responses.len().saturating_sub(1);
+                    for (index, response) in responses.into_iter().enumerate() {
+                        if index == last_index
+                            && let Some((started, release)) = hold.as_ref()
+                        {
+                            started.notify_one();
+                            release.notified().await;
+                        }
                         if tx.send(Ok(response)).await.is_err() {
                             return;
                         }
@@ -1367,10 +2177,12 @@ mod production_path_tests {
         }
     }
 
-    async fn start_server(
+    async fn start_server_controlled(
         caps: CapabilityResponse,
         interface_responses: Vec<SubscribeResponse>,
         network_instance_responses: Vec<SubscribeResponse>,
+        interface_hold: Option<HoldControl>,
+        network_instance_hold: Option<HoldControl>,
     ) -> (
         String,
         Arc<StdMutex<Vec<crate::proto::gnmi::SubscribeRequest>>>,
@@ -1381,6 +2193,8 @@ mod production_path_tests {
             interface_responses,
             network_instance_responses,
             requests: Arc::clone(&requests),
+            interface_hold,
+            network_instance_hold,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -1392,6 +2206,24 @@ mod production_path_tests {
                 .unwrap();
         });
         (address, requests)
+    }
+
+    async fn start_server(
+        caps: CapabilityResponse,
+        interface_responses: Vec<SubscribeResponse>,
+        network_instance_responses: Vec<SubscribeResponse>,
+    ) -> (
+        String,
+        Arc<StdMutex<Vec<crate::proto::gnmi::SubscribeRequest>>>,
+    ) {
+        start_server_controlled(
+            caps,
+            interface_responses,
+            network_instance_responses,
+            None,
+            None,
+        )
+        .await
     }
 
     fn target(address: &str) -> TargetConfig {
@@ -1584,6 +2416,283 @@ mod production_path_tests {
         assert!(requests.lock().unwrap().is_empty());
     }
 
+    fn hold_control() -> HoldControl {
+        (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        )
+    }
+
+    fn cancellation_request(
+        target: TargetConfig,
+        cancellation: tokio::sync::watch::Receiver<bool>,
+        capture_id: &str,
+    ) -> SrlinuxCaptureRequest {
+        let mut req = request(target);
+        req.cancellation = Some(cancellation);
+        req.capture_id = capture_id.into();
+        req
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_first_family_stops_batch_before_second_family() {
+        let interface_hold = hold_control();
+        let (address, requests) = start_server_controlled(
+            exact_caps(),
+            interface_responses(),
+            network_instance_responses(),
+            Some(interface_hold.clone()),
+            None,
+        )
+        .await;
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(acquire_once(cancellation_request(
+            target(&address),
+            cancel_rx,
+            "cancel-first",
+        )));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            interface_hold.0.notified(),
+        )
+        .await
+        .expect("first family reached held final response");
+        cancel_tx.send(true).expect("send cancellation");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("cancelled acquisition completes")
+            .expect("acquisition task");
+        interface_hold.1.notify_one();
+        assert_eq!(result.outcome, "cancelled", "{result:?}");
+        assert!(!result.interface_family.usable);
+        assert!(!result.network_instance_family.usable);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_first_success_during_second_family_blocks_partial_publication() {
+        let network_hold = hold_control();
+        let (address, requests) = start_server_controlled(
+            exact_caps(),
+            interface_responses(),
+            network_instance_responses(),
+            None,
+            Some(network_hold.clone()),
+        )
+        .await;
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(acquire_once(cancellation_request(
+            target(&address),
+            cancel_rx,
+            "cancel-second",
+        )));
+        tokio::time::timeout(std::time::Duration::from_secs(3), network_hold.0.notified())
+            .await
+            .expect("second family reached held final response after first success");
+        cancel_tx.send(true).expect("send cancellation");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("cancelled acquisition completes")
+            .expect("acquisition task");
+        network_hold.1.notify_one();
+        assert_eq!(result.outcome, "cancelled", "{result:?}");
+        assert!(!result.interface_family.usable);
+        assert!(!result.network_instance_family.usable);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_capture_publication_retains_failed_attempt_without_current_evidence() {
+        let _store_test_guard = SRLINUX_STORE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("graph.db").to_string_lossy().to_string();
+        let store = crate::graph::GraphStore::open(&path, 128 * 1024 * 1024).unwrap();
+        let mut capture = stored_capture(
+            "cap-cancelled",
+            "device-a",
+            20,
+            "completed_within_scope",
+            "completed_within_scope",
+        );
+        capture.outcome = "cancelled".into();
+        capture.failure_detail = Some(
+            "acquisition cancelled before durable publication; newly acquired facts were not admitted".into(),
+        );
+        for family in [
+            &mut capture.interface_family,
+            &mut capture.network_instance_family,
+        ] {
+            family.typed_facts.clear();
+            family.normalization = None;
+            family.usable = false;
+            family
+                .completeness
+                .insert("normalization_outcome".into(), "cancelled".into());
+            family
+                .completeness
+                .insert("population_completeness".into(), "unknown".into());
+            family
+                .completeness
+                .insert("field_coverage".into(), "unknown".into());
+            family
+                .completeness
+                .insert("latest_usable_evidence".into(), "not_usable".into());
+        }
+        persist_capture_evidence(&store, &capture)
+            .await
+            .expect("cancelled attempt is legitimately retrievable");
+        assert!(
+            store
+                .get_config_item(&observation_id("device-a", "default"))
+                .await
+                .unwrap()
+                .is_none(),
+            "cancellation before publication must not admit current observation evidence"
+        );
+        let attempt = store
+            .get_config_item(&latest_attempt_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("cancelled latest attempt retained");
+        let attempt: StoredSrlinuxAttempt = serde_json::from_str(&attempt.content_json).unwrap();
+        assert_eq!(attempt.capture.outcome, "cancelled");
+        assert!(attempt.capture.interface_family.typed_facts.is_empty());
+    }
+
+    fn valid_shadow_fact(
+        family: &str,
+        capture_id: &str,
+        capture_sha256: &str,
+        device: &str,
+        completed_ns: u64,
+        index: usize,
+    ) -> Value {
+        use crate::interface_facts::{
+            AdminState, FieldAvailability, InterfaceStatePayload, ObservedField, OperState,
+        };
+        use crate::typed_facts::{
+            Completeness, EvidenceRef, FactPayload, FactSource, FactSubject, Lifecycle, Quality,
+            TrustClass, TypedFact,
+        };
+
+        fn unknown<T>() -> ObservedField<T> {
+            ObservedField {
+                state: FieldAvailability::Unknown,
+                value: None,
+                detail: None,
+            }
+        }
+        let (kind, entity, namespace, vrf, identity, fields) = if family == "interfaces" {
+            let name = format!("ethernet-1/{index}");
+            let payload = InterfaceStatePayload {
+                interface_name: name.clone(),
+                normalized_name: None,
+                administrative_state: ObservedField::known(AdminState::Up),
+                operational_state: ObservedField::known(OperState::Up),
+                ifindex: unknown(),
+                interface_type: unknown(),
+                mtu: unknown(),
+                speed: unknown(),
+                mac_address: unknown(),
+                description: None,
+                parent_interface: None,
+                member_of: None,
+                lag_members: None,
+                parent_relationship: None,
+                master_relationship: None,
+                source_conflicts: vec![],
+                ip_addresses: None,
+                ipv6_addresses: None,
+            };
+            (
+                crate::interface_facts::FACT_KIND_INTERFACE_STATE,
+                name.clone(),
+                "interface",
+                None,
+                Some(crate::typed_facts::InterfaceSubjectIdentity {
+                    kind: crate::typed_facts::InterfaceIdentityKind::Physical,
+                    parent_entity: None,
+                    subinterface_index: None,
+                    vendor_native_name: Some(name),
+                }),
+                serde_json::to_value(payload).unwrap(),
+            )
+        } else {
+            let name = format!("default{index}");
+            let payload = crate::network_instance_facts::NetworkInstanceStatePayload {
+                network_instance_name: name.clone(),
+                instance_type: unknown(),
+                administrative_state: unknown(),
+                operational_state: unknown(),
+            };
+            (
+                crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_STATE,
+                name,
+                "network_instance",
+                None,
+                None,
+                serde_json::to_value(payload).unwrap(),
+            )
+        };
+        let mut fact = TypedFact {
+            schema_version: crate::typed_facts::SCHEMA_VERSION,
+            fact_id: String::new(),
+            fact_kind: kind.into(),
+            subject: FactSubject {
+                device_id: device.into(),
+                scope: None,
+                namespace: namespace.into(),
+                network_namespace: Some("default".into()),
+                entity: Some(entity),
+                vrf,
+                afi_safi: None,
+                plane: Some("operational".into()),
+                interface_identity: identity,
+            },
+            source: FactSource {
+                collector_id: "core-test".into(),
+                source_kind: "gnmi_srlinux_native".into(),
+                capture_id: capture_id.into(),
+                session_epoch: 1,
+                sequence: 0,
+                exporter_id: None,
+            },
+            observed_at: rfc3339_from_ns(completed_ns),
+            ingested_at: None,
+            valid_from: None,
+            valid_until: None,
+            payload: FactPayload {
+                produced_by: "native_srlinux".into(),
+                parser_revision: crate::srlinux_native_interfaces::SRLINUX_PARSER_REVISION.into(),
+                mapping_revision: Some(
+                    crate::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION.into(),
+                ),
+                fields: Some(fields),
+                state: None,
+            },
+            payload_sha256: String::new(),
+            evidence_sha256: String::new(),
+            quality: Quality {
+                completeness: Completeness::Unknown,
+                missing_fields: vec![],
+                notes: vec![],
+            },
+            trust: TrustClass::DeviceAsserted,
+            authority: None,
+            lifecycle: Lifecycle::Active,
+            withdrawn_reason: None,
+            superseded_by: None,
+            lifecycle_changed_at: None,
+            evidence: vec![EvidenceRef {
+                kind: "raw_gnmi_subscribe_once_test".into(),
+                sha256: capture_sha256.into(),
+                locator: None,
+            }],
+        };
+        fact.seal();
+        serde_json::to_value(fact).unwrap()
+    }
+
     fn stored_family(
         family: &str,
         capture_id: &str,
@@ -1610,6 +2719,26 @@ mod production_path_tests {
             subscription_path: path.into(),
             outcome: outcome.into(),
             failure_detail: None,
+            device_id: "device-a".into(),
+            network_namespace: "default".into(),
+            collector_id: "core-test".into(),
+            batch_capture_id: capture_id
+                .strip_suffix("-interfaces")
+                .or_else(|| capture_id.strip_suffix("-network-instances"))
+                .unwrap_or(capture_id)
+                .to_string(),
+            profile: SRLINUX_PROFILE.into(),
+            inventory_revision_ns: 1,
+            execution_generation: Some(1),
+            exact_artifact: true,
+            qualification_disposition: "experimental_exact_profile_shadow_only".into(),
+            normalizer_id: Some("interface_srlinux_native_normalizer".into()),
+            normalizer_revision: Some(
+                crate::srlinux_native_interfaces::SRLINUX_PARSER_REVISION.into(),
+            ),
+            mapping_revision: Some(
+                crate::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION.into(),
+            ),
             started_at_ns: completed_ns.saturating_sub(1),
             completed_at_ns: completed_ns,
             first_response_received_at_ns: Some(completed_ns),
@@ -1622,10 +2751,49 @@ mod production_path_tests {
             protobuf_message_bytes: 0,
             capture_envelope_bytes: 0,
             capture_sha256: sha256_text(&format!("{capture_id}-{family}-{outcome}")),
-            advertised_model_revisions: BTreeMap::new(),
-            normalization: None,
+            advertised_model_revisions: if family == "interfaces" {
+                BTreeMap::from([
+                    (
+                        "urn:nokia.com:srlinux:chassis:interfaces:srl_nokia-interfaces".into(),
+                        "2026-03-31".into(),
+                    ),
+                    (
+                        "urn:nokia.com:srlinux:chassis:if-ip:srl_nokia-if-ip".into(),
+                        "2026-03-31".into(),
+                    ),
+                ])
+            } else {
+                BTreeMap::from([(
+                    "urn:nokia.com:srlinux:net-inst:network-instance:srl_nokia-network-instance"
+                        .into(),
+                    "2026-03-31".into(),
+                )])
+            },
+            normalization: usable.then(|| {
+                json!({
+                    "normalizer_id": "interface_srlinux_native_normalizer",
+                    "parser_revision": crate::srlinux_native_interfaces::SRLINUX_PARSER_REVISION,
+                    "mapping_revision": crate::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION,
+                    "decode_failed": false,
+                    "invalid_entities": 0,
+                    "entities_omitted": 0,
+                    "output_facts_omitted": 0,
+                    "family_records_decoded": facts,
+                    "family_facts_emitted": facts,
+                    "facts_emitted": facts
+                })
+            }),
             typed_facts: (0..facts)
-                .map(|i| json!({"fact_id": format!("{family}-{i}")}))
+                .map(|i| {
+                    valid_shadow_fact(
+                        family,
+                        capture_id,
+                        &sha256_text(&format!("{capture_id}-{family}-{outcome}")),
+                        "device-a",
+                        completed_ns,
+                        i,
+                    )
+                })
                 .collect(),
             completeness: BTreeMap::from([
                 ("transport_completion".into(), "complete".into()),
@@ -1635,9 +2803,14 @@ mod production_path_tests {
                     "population_completeness".into(),
                     "complete_within_scope".into(),
                 ),
+                ("field_coverage".into(), "explicitly_reported".into()),
+                (
+                    "latest_usable_evidence".into(),
+                    "usable_within_shadow_scope".into(),
+                ),
             ]),
             usable,
-            raw_capture_sha256: sha256_text(&format!("raw-{capture_id}-{family}")),
+            raw_capture_sha256: sha256_text(&format!("{capture_id}-{family}-{outcome}")),
         }
     }
 
@@ -1757,6 +2930,51 @@ mod production_path_tests {
         let attempt: StoredSrlinuxAttempt =
             serde_json::from_str(&attempt_record.content_json).unwrap();
         assert_eq!(attempt.capture.capture_id, "cap-partial");
+
+        // Replay of batch A after batch B advanced only the interface family
+        // remains represented through the retained network-instance family.
+        // It is a durable no-op: it neither forges a new observation time nor
+        // displaces the newer independently retained interface generation.
+        assert_eq!(
+            persist_capture_evidence(&store, &complete).await.unwrap(),
+            SrlinuxEvidenceWriteDisposition::ReplayedSameCapture
+        );
+        let record_after_replay = store
+            .get_config_item(&observation_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("observation retained after replay");
+        let observation_after_replay: StoredSrlinuxObservation =
+            serde_json::from_str(&record_after_replay.content_json).unwrap();
+        assert_eq!(
+            observation_after_replay
+                .interface_family
+                .as_ref()
+                .unwrap()
+                .capture_id,
+            "cap-partial-interfaces"
+        );
+        assert_eq!(
+            observation_after_replay
+                .network_instance_family
+                .as_ref()
+                .unwrap()
+                .capture_id,
+            "cap-a-network-instances"
+        );
+        assert!(observation_after_replay.mixed_generation);
+        assert_eq!(
+            observation_after_replay.retained_batch_identities,
+            vec!["cap-a".to_string(), "cap-partial".to_string()]
+        );
+        let attempt_record = store
+            .get_config_item(&latest_attempt_id("device-a", "default"))
+            .await
+            .unwrap()
+            .expect("latest attempt retained after replay");
+        let attempt: StoredSrlinuxAttempt =
+            serde_json::from_str(&attempt_record.content_json).unwrap();
+        assert_eq!(attempt.capture.capture_id, "cap-partial");
         drop(store);
 
         let reopened = crate::graph::GraphStore::open(&path, 128 * 1024 * 1024).unwrap();
@@ -1796,6 +3014,24 @@ mod production_path_tests {
         );
         empty.interface_family.typed_facts.clear();
         empty.interface_family.update_count = 0;
+        if let Some(report) = empty
+            .interface_family
+            .normalization
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        {
+            report.insert("facts_emitted".into(), json!(0));
+            report.insert("family_records_decoded".into(), json!(0));
+            report.insert("family_facts_emitted".into(), json!(0));
+        }
+        empty
+            .interface_family
+            .completeness
+            .insert("population_completeness".into(), "positive_empty".into());
+        empty.interface_family.completeness.insert(
+            "latest_usable_evidence".into(),
+            "usable_positive_empty_shadow_scope".into(),
+        );
         persist_capture_evidence(&store, &empty).await.unwrap();
         let record = store
             .get_config_item(&observation_id("device-a", "default"))

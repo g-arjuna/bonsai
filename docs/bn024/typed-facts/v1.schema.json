@@ -67,7 +67,7 @@
         "collector_id": { "type": "string", "minLength": 1 },
         "source_kind": { "type": "string", "minLength": 1 },
         "capture_id": { "type": "string", "minLength": 1 },
-        "session_epoch": { "type": "integer", "minimum": 0 },
+        "session_epoch": { "type": "integer", "minimum": 0, "description": "Canonical storage/schema identity is an unsigned integer. Feature-specific API boundaries may losslessly transpose nanosecond-valued epochs to decimal strings for JavaScript transport; that transport representation does not change this canonical schema." },
         "sequence": { "type": "integer", "minimum": 0 },
         "exporter_id": { "type": "string", "description": "Protocol-level exporter claim (BMP exporter, gNMI target, host key ref). Evidence only — never canonical device identity." }
       }
@@ -1528,6 +1528,15 @@
       },
       "then": {
         "properties": {
+          "subject": {
+            "type": "object",
+            "required": ["namespace", "network_namespace", "entity"],
+            "properties": {
+              "namespace": {"const": "network_instance"}
+            },
+            "not": {"required": ["interface_identity"]},
+            "description": "Static network_instance.state subject contract. Rust validate() additionally requires entity to equal payload.fields.network_instance_name and rejects interface-specific axes; JSON Schema cannot compare those dynamic values."
+          },
           "payload": {
             "properties": {
               "fields": {
@@ -1588,6 +1597,22 @@
       },
       "then": {
         "properties": {
+          "subject": {
+            "type": "object",
+            "required": ["namespace", "network_namespace", "entity", "vrf", "plane", "interface_identity"],
+            "properties": {
+              "namespace": {"const": "interface"},
+              "plane": {"const": "configured"},
+              "interface_identity": {
+                "type": "object",
+                "required": ["kind", "parent_entity", "subinterface_index"],
+                "properties": {
+                  "kind": {"const": "subinterface"}
+                }
+              }
+            },
+            "description": "Static network_instance.attachment subject contract. Rust validate() additionally requires exact entity/vrf/structured-identity equality with payload fields and vendor-native display consistency; JSON Schema cannot compare those dynamic values."
+          },
           "payload": {
             "properties": {
               "fields": {
@@ -1618,7 +1643,7 @@
                       }
                     }
                 },
-                "description": "BN-024-07 network_instance.attachment typed fields contract. Positive exact interface/subinterface configured attachment evidence only; operational membership, forwarding, reachability and topology authority are not implied."
+                "description": "BN-024-07 network_instance.attachment typed fields contract. Positive exact interface/subinterface configured attachment evidence only; operational membership, forwarding, reachability and topology authority are not implied. The legacy_list_key and interface_ref_and_legacy_key attachment-source values are reserved compatibility vocabulary for separately validated future producers; the SR Linux production normalizer accepts only structured interface_ref evidence and never splits legacy list keys."
               }
             }
           }

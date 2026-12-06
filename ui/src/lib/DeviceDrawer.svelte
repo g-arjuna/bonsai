@@ -723,17 +723,80 @@
     return canonicalEosDeviceId();
   }
 
+  function optionalExactNs(value) {
+    return value === null || value === undefined || exactNs(value);
+  }
+
+  function validSrlFact(fact, family, expectedName) {
+    if (!isPlainObject(fact)
+      || fact.schema_version !== 1
+      || typeof fact.fact_id !== 'string' || !fact.fact_id
+      || typeof fact.fact_kind !== 'string'
+      || !isPlainObject(fact.subject)
+      || !isPlainObject(fact.source)
+      || !isPlainObject(fact.payload)
+      || fact.trust !== 'device_asserted'
+      || fact.authority !== null && fact.authority !== undefined
+      || fact.lifecycle !== 'active') return false;
+    const interfaceKind = expectedName === 'interfaces';
+    if (interfaceKind && fact.fact_kind !== 'interface.state') return false;
+    if (!interfaceKind && !['network_instance.state', 'network_instance.attachment'].includes(fact.fact_kind)) return false;
+    if (fact.subject.device_id !== canonicalSrlDeviceId()
+      || fact.subject.network_namespace !== 'default'
+      || fact.subject.scope !== null && fact.subject.scope !== undefined
+      || fact.source.collector_id !== family.collector_id
+      || fact.source.capture_id !== family.capture_id
+      || fact.source.source_kind !== 'gnmi_srlinux_native'
+      || !(typeof fact.source.session_epoch === 'number' || exactNs(fact.source.session_epoch))
+      || fact.payload.produced_by !== 'native_srlinux'
+      || fact.payload.parser_revision !== 'srlinux-native-interface-normalizer-2026-03-31-r1'
+      || fact.payload.mapping_revision !== 'srlinux-native-interface-map-2026-03-31-r1') return false;
+    if (!Array.isArray(fact.evidence)
+      || !fact.evidence.some((ev) => isPlainObject(ev) && ev.sha256 === family.capture_sha256)) return false;
+    const fields = fact.payload.fields;
+    if (!isPlainObject(fields)) return false;
+    if (interfaceKind) {
+      return fact.subject.namespace === 'interface'
+        && fact.subject.plane === 'operational'
+        && typeof fact.subject.entity === 'string';
+    }
+    if (fact.fact_kind === 'network_instance.state') {
+      return fact.subject.namespace === 'network_instance'
+        && fact.subject.plane === 'operational'
+        && fact.subject.entity === fields.network_instance_name
+        && fact.subject.interface_identity === undefined;
+    }
+    const identity = fact.subject.interface_identity;
+    return fact.subject.namespace === 'interface'
+      && fact.subject.plane === 'configured'
+      && fact.subject.vrf === fields.network_instance_name
+      && fact.subject.entity === fields.interface_name
+      && isPlainObject(identity)
+      && identity.kind === 'subinterface'
+      && identity.parent_entity === fields.interface_name
+      && identity.subinterface_index === fields.subinterface_index
+      && (identity.vendor_native_name === undefined || identity.vendor_native_name === fields.vendor_native_name);
+  }
+
   function validSrlFamily(family, expectedName, usableRequired) {
     if (!isPlainObject(family)
       || family.family !== expectedName
       || typeof family.capture_id !== 'string' || !family.capture_id
       || typeof family.outcome !== 'string' || !family.outcome
-      || typeof family.started_at_ns !== 'number'
-      || typeof family.completed_at_ns !== 'number'
-      || family.started_at_ns <= 0
-      || family.completed_at_ns < family.started_at_ns
+      || !exactNs(family.started_at_ns)
+      || !exactNs(family.completed_at_ns)
+      || !optionalExactNs(family.sync_at_ns)
+      || !optionalExactNs(family.transport_completed_at_ns)
+      || typeof family.device_id !== 'string'
+      || family.network_namespace !== 'default'
+      || typeof family.collector_id !== 'string' || !family.collector_id
+      || typeof family.batch_capture_id !== 'string' || !family.batch_capture_id
+      || family.capture_id !== `${family.batch_capture_id}-${expectedName}`
+      || family.device_id !== canonicalSrlDeviceId()
+      || !exactNs(family.inventory_revision_ns)
       || !Array.isArray(family.typed_facts)
       || !isPlainObject(family.completeness)) return false;
+    if (!family.typed_facts.every((fact) => validSrlFact(fact, family, expectedName))) return false;
     const expected = expectedName === 'interfaces'
       ? ['srlinux_native_interfaces_gnmi_once_v1', '/srl_nokia-interfaces:interface[name=*]']
       : ['srlinux_native_network_instances_gnmi_once_v1', '/srl_nokia-network-instance:network-instance[name=*]'];
@@ -756,10 +819,9 @@
       && capture.exact_artifact === true
       && capture.shadow_only === true
       && typeof capture.outcome === 'string' && capture.outcome
-      && typeof capture.started_at_ns === 'number'
-      && typeof capture.completed_at_ns === 'number'
-      && capture.started_at_ns > 0
-      && capture.completed_at_ns >= capture.started_at_ns
+      && exactNs(capture.started_at_ns)
+      && exactNs(capture.completed_at_ns)
+      && exactNs(capture.inventory_revision_ns)
       && validSrlFamily(capture.interface_family, 'interfaces', usableRequired)
       && validSrlFamily(capture.network_instance_family, 'network-instances', usableRequired);
   }
@@ -769,7 +831,11 @@
       && typeof record.observation_id === 'string'
       && record.device_id === canonicalSrlDeviceId()
       && record.network_namespace === 'default'
-      && typeof record.updated_at_ns === 'number'
+      && exactNs(record.updated_at_ns)
+      && optionalExactNs(record.ingested_at_ns)
+      && optionalExactNs(record.last_replayed_at_ns)
+      && Array.isArray(record.retained_batch_identities)
+      && typeof record.mixed_generation === 'boolean'
       && (isPlainObject(record.interface_family) || isPlainObject(record.network_instance_family))
       && (record.interface_family == null || validSrlFamily(record.interface_family, 'interfaces', true))
       && (record.network_instance_family == null || validSrlFamily(record.network_instance_family, 'network-instances', true));
@@ -780,7 +846,9 @@
       && typeof record.attempt_id === 'string'
       && record.device_id === canonicalSrlDeviceId()
       && record.network_namespace === 'default'
-      && typeof record.updated_at_ns === 'number'
+      && exactNs(record.updated_at_ns)
+      && optionalExactNs(record.ingested_at_ns)
+      && optionalExactNs(record.last_replayed_at_ns)
       && validSrlCapture(record.capture, false);
   }
 
@@ -882,7 +950,7 @@
       if (generation === srlIfaceCollectGeneration && requestedAddress === address) {
         const refreshError = srlIfaceEvidenceResponse === null ? srlIfaceError : '';
         srlIfaceError = outcomeError || refreshError;
-        srlIfaceMessage = outcomeError || refreshError ? '' : outcomeMessage;
+        srlIfaceMessage = refreshError ? '' : outcomeMessage;
       }
     } catch {
       if (generation === srlIfaceCollectGeneration && requestedAddress === address) srlIfaceError = 'SR Linux interface collection request failed.';
@@ -1703,7 +1771,7 @@
                 <span class="muted">Network-instance family</span><span>{niFamily ? `${niFamily.outcome} · sync ${niFamily.completeness?.scoped_synchronization || 'unknown'} · population ${niFamily.completeness?.population_completeness || 'unknown'} · completed ns ${niFamily.completed_at_ns}` : 'no usable retained family evidence'}</span>
                 <span class="muted">Latest attempt</span><span>{latestAttempt ? `${latestAttempt.outcome} · ${latestAttempt.completed_at}${latestAttempt.failure_detail ? ' · ' + latestAttempt.failure_detail : ''}` : 'not attempted'}</span>
                 <span class="muted">Current eligibility</span><span>{eligibility.state || 'unknown'} · {eligibility.reason || 'eligibility unavailable'}</span>
-                <span class="muted">Snapshot semantics</span><span>independent family acquisitions; mixed generations are not an atomic device snapshot</span>
+                <span class="muted">Snapshot semantics</span><span>independent family acquisitions; mixed generations are not an atomic device snapshot{#if evidence?.mixed_generation} · currently mixed-generation, freshness bounded by oldest family{/if}</span>
               </div>
               {#if support.exact_inventory_artifact === false}
                 <div class="native-note warn">This SR Linux target does not carry the exact approved immutable artifact. The acquisition action is withheld rather than inferring release qualification from a platform or version string.</div>

@@ -50,6 +50,12 @@ const NETINST_ORIGIN: &str = "srl_nokia-network-instance";
 pub struct SrlinuxNativeObservation<'a> {
     pub interface_capture: crate::interface_normalizer::CommandCapture<'a>,
     pub network_instance_capture: crate::interface_normalizer::CommandCapture<'a>,
+    /// Originating capture identity of the interface family. The batch
+    /// context capture identity is admission metadata only; typed facts must
+    /// carry the independently retained family capture identity.
+    pub interface_capture_id: &'a str,
+    /// Originating capture identity of the network-instance family.
+    pub network_instance_capture_id: &'a str,
     pub context: ObservationContext<'a>,
 }
 
@@ -121,13 +127,9 @@ fn read_path(path: Option<&Value>, context: &str) -> Result<PathRep, String> {
     let object = path
         .as_object()
         .ok_or_else(|| format!("{context} gNMI path is not an object"))?;
-    if object
-        .get("element")
-        .and_then(Value::as_array)
-        .is_some_and(|v| !v.is_empty())
-    {
+    if object.contains_key("element") {
         return Err(format!(
-            "{context} uses deprecated gNMI path element encoding; elem is required"
+            "{context} uses deprecated/contradictory gNMI path element encoding; elem is required"
         ));
     }
     let mut out = PathRep::default();
@@ -283,6 +285,16 @@ fn decode_family_capture(
         .map_err(|e| format!("{family} capture envelope has ambiguous JSON identity: {e}"))?;
     let top: Value =
         serde_json::from_str(raw).map_err(|e| format!("{family} invalid capture JSON: {e}"))?;
+    let top_object = top
+        .as_object()
+        .ok_or_else(|| format!("{family} capture envelope is not an object"))?;
+    for key in top_object.keys() {
+        if !matches!(key.as_str(), "ok" | "error" | "count" | "responses") {
+            return Err(format!(
+                "{family} capture envelope has unexpected field '{key}'"
+            ));
+        }
+    }
     if top.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(format!(
             "{family} capture envelope does not report a successful subscribe-once operation"
@@ -335,35 +347,61 @@ fn decode_family_capture(
     let mut max_ts = None;
     for (response_index, response) in responses.iter().enumerate() {
         let rcontext = format!("{family} response {response_index}");
+        let response_object = response
+            .as_object()
+            .ok_or_else(|| format!("{rcontext} is not an object"))?;
         if let Some(sync) = response.get("sync_response") {
             if sync.as_bool() != Some(true) {
                 return Err(format!(
                     "{rcontext} carries non-boolean or false sync_response state"
                 ));
             }
-            if response.as_object().is_some_and(|o| o.len() > 2) {
+            for key in response_object.keys() {
+                if !matches!(key.as_str(), "sync_response" | "received_at") {
+                    return Err(format!(
+                        "{rcontext} sync_response carries unexpected/update/delete field '{key}'"
+                    ));
+                }
+            }
+            if response_object.len() != 2 {
                 return Err(format!(
-                    "{rcontext} sync_response carries update/delete material"
+                    "{rcontext} terminal sync response lacks exact lossless receipt timestamp"
                 ));
             }
+            parse_timestamp(response.get("received_at"), &format!("{rcontext} receipt"))?;
             continue;
         }
         response_count += 1;
-        if response.get("atomic").and_then(Value::as_bool) == Some(true) {
-            return Err(format!(
-                "{rcontext} uses unsupported atomic notification semantics"
-            ));
+        for key in response_object.keys() {
+            if !matches!(
+                key.as_str(),
+                "timestamp" | "received_at" | "update" | "atomic" | "prefix" | "delete"
+            ) {
+                return Err(format!("{rcontext} has unexpected response field '{key}'"));
+            }
         }
-        if response
-            .get("delete")
-            .and_then(Value::as_array)
-            .is_some_and(|v| !v.is_empty())
-        {
-            return Err(format!(
-                "{rcontext} carries delete semantics unsupported by the retained ONCE object contract"
-            ));
+        match response.get("atomic") {
+            None => {}
+            Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => {
+                return Err(format!(
+                    "{rcontext} uses unsupported atomic notification semantics"
+                ));
+            }
+            Some(_) => return Err(format!("{rcontext} atomicity metadata is not boolean")),
+        }
+        match response.get("delete") {
+            None => {}
+            Some(Value::Array(v)) if v.is_empty() => {}
+            Some(Value::Array(_)) => {
+                return Err(format!(
+                    "{rcontext} carries delete semantics unsupported by the retained ONCE object contract"
+                ));
+            }
+            Some(_) => return Err(format!("{rcontext} delete metadata is not an array")),
         }
         let timestamp = parse_timestamp(response.get("timestamp"), &rcontext)?;
+        parse_timestamp(response.get("received_at"), &format!("{rcontext} receipt"))?;
         min_ts = Some(min_ts.map_or(timestamp, |v: u64| v.min(timestamp)));
         max_ts = Some(max_ts.map_or(timestamp, |v: u64| v.max(timestamp)));
         let updates = response
@@ -372,6 +410,14 @@ fn decode_family_capture(
             .ok_or_else(|| format!("{rcontext} lacks update array"))?;
         for (update_index, update) in updates.iter().enumerate() {
             let ucontext = format!("{rcontext} update {update_index}");
+            let update_object = update
+                .as_object()
+                .ok_or_else(|| format!("{ucontext} is not an object"))?;
+            for key in update_object.keys() {
+                if !matches!(key.as_str(), "path" | "val" | "duplicates") {
+                    return Err(format!("{ucontext} has unexpected update field '{key}'"));
+                }
+            }
             if update.get("duplicates").and_then(Value::as_u64) != Some(0) {
                 return Err(format!(
                     "{ucontext} uses coalesced duplicates; lifecycle interpretation unsupported"
@@ -426,29 +472,61 @@ fn decode_family_capture(
 fn module_key<'a>(
     object: &'a Value,
     local: &str,
-    module: Option<&str>,
+    expected_module: &str,
+    unqualified_valid: bool,
 ) -> Result<Option<&'a Value>, String> {
-    let plain = object.get(local);
-    let prefixed = module.and_then(|m| object.get(format!("{m}:{local}")));
-    match (plain, prefixed) {
-        (Some(_), Some(_)) => Err(format!(
-            "both plain and module-qualified '{local}' keys are present"
+    let mut matches = Vec::new();
+    if let Some(map) = object.as_object() {
+        for (key, value) in map {
+            let is_local = key == local
+                || key
+                    .rsplit_once(':')
+                    .is_some_and(|(_, suffix)| suffix == local);
+            if !is_local {
+                continue;
+            }
+            if key == local && !unqualified_valid {
+                return Err(format!(
+                    "unqualified '{local}' is not valid at this augmented native path; '{expected_module}:{local}' is required"
+                ));
+            }
+            if let Some((prefix, _)) = key.rsplit_once(':')
+                && prefix != expected_module
+            {
+                return Err(format!(
+                    "foreign module representation '{key}' cannot satisfy consumed native field '{expected_module}:{local}'"
+                ));
+            }
+            matches.push((key, value));
+        }
+    }
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matches[0].1)),
+        _ => Err(format!(
+            "contradictory qualified/unqualified representations of consumed native field '{local}'"
         )),
-        (Some(v), None) | (None, Some(v)) => Ok(Some(v)),
-        (None, None) => Ok(None),
     }
 }
 
-fn string_leaf<'a>(object: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
-    match object.get(key) {
+fn leaf_value<'a>(object: &'a Value, key: &str, module: &str) -> Result<Option<&'a Value>, String> {
+    module_key(object, key, module, true)
+}
+
+fn string_leaf_module<'a>(
+    object: &'a Value,
+    key: &str,
+    module: &str,
+) -> Result<Option<&'a str>, String> {
+    match leaf_value(object, key, module)? {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
         Some(_) => Err(format!("leaf '{key}' is not a string")),
     }
 }
 
-fn u32_leaf(object: &Value, key: &str) -> Result<Option<u32>, String> {
-    match object.get(key) {
+fn u32_leaf_module(object: &Value, key: &str, module: &str) -> Result<Option<u32>, String> {
+    match leaf_value(object, key, module)? {
         None => Ok(None),
         Some(Value::Number(n)) => n
             .as_u64()
@@ -459,8 +537,44 @@ fn u32_leaf(object: &Value, key: &str) -> Result<Option<u32>, String> {
     }
 }
 
-fn strip_type_module(value: &str) -> &str {
-    value.rsplit_once(':').map_or(value, |(_, local)| local)
+fn native_identity_local<'a>(value: &'a str, allowed_modules: &[&str]) -> Result<&'a str, String> {
+    match value.rsplit_once(':') {
+        None => Ok(value),
+        Some((prefix, local)) if allowed_modules.contains(&prefix) => Ok(local),
+        Some((prefix, _)) => Err(format!(
+            "foreign-module type identity prefix '{prefix}' is outside native ownership"
+        )),
+    }
+}
+
+fn strict_object_container<'a>(
+    object: &'a Value,
+    local: &str,
+    expected_module: &str,
+    unqualified_valid: bool,
+) -> Result<Option<&'a Value>, String> {
+    match module_key(object, local, expected_module, unqualified_valid)? {
+        None => Ok(None),
+        Some(v) if v.is_object() => Ok(Some(v)),
+        Some(_) => Err(format!(
+            "present native container '{local}' is malformed (not an object)"
+        )),
+    }
+}
+
+fn strict_array_field<'a>(
+    object: &'a Value,
+    local: &str,
+    expected_module: &str,
+    unqualified_valid: bool,
+) -> Result<Option<&'a Vec<Value>>, String> {
+    match module_key(object, local, expected_module, unqualified_valid)? {
+        None => Ok(None),
+        Some(Value::Array(items)) => Ok(Some(items)),
+        Some(_) => Err(format!(
+            "present native list '{local}' is malformed (not an array)"
+        )),
+    }
 }
 
 fn admin_field(
@@ -558,21 +672,13 @@ fn interface_kind(base_name: &str) -> InterfaceType {
     }
 }
 
-fn base_identity_kind(base_name: &str) -> InterfaceIdentityKind {
-    if matches!(interface_kind(base_name), InterfaceType::Physical) {
-        InterfaceIdentityKind::Physical
-    } else {
-        InterfaceIdentityKind::Logical
-    }
-}
-
 fn base_fact(
     obs: &SrlinuxNativeObservation<'_>,
     entry: &DecodedEntity,
     evidence: Vec<EvidenceRef>,
 ) -> Result<(TypedFact, InterfaceDiagnostic, usize), String> {
     let value = &entry.payload;
-    let payload_name = string_leaf(value, "name")?
+    let payload_name = string_leaf_module(value, "name", IFACE_ORIGIN)?
         .ok_or_else(|| "interface entry lacks payload name identity leaf".to_string())?;
     if payload_name != entry.key {
         return Err(format!(
@@ -582,33 +688,62 @@ fn base_fact(
     }
     let name = entry.key.clone();
     let admin = admin_field(
-        string_leaf(value, "admin-state")?,
+        string_leaf_module(value, "admin-state", IFACE_ORIGIN)?,
         "interface admin-state not observed",
     )?;
     let oper = oper_field(
-        string_leaf(value, "oper-state")?,
+        string_leaf_module(value, "oper-state", IFACE_ORIGIN)?,
         "interface oper-state not observed",
     )?;
-    let ifindex = u32_leaf(value, "ifindex")?.map(|v| v as u64).map_or_else(
-        || unavailable(FieldAvailability::Unknown, Some("ifindex not observed")),
-        ObservedField::known,
+    let ifindex = u32_leaf_module(value, "ifindex", IFACE_ORIGIN)?
+        .map(|v| v as u64)
+        .map_or_else(
+            || unavailable(FieldAvailability::Unknown, Some("ifindex not observed")),
+            ObservedField::known,
+        );
+    let mtu = numeric_mtu(
+        u32_leaf_module(value, "mtu", IFACE_ORIGIN)?,
+        "interface MTU not observed",
     );
-    let mtu = numeric_mtu(u32_leaf(value, "mtu")?, "interface MTU not observed");
-    let ethernet = module_key(value, "ethernet", None)?.and_then(Value::as_object);
+    let ethernet = strict_object_container(value, "ethernet", IFACE_ORIGIN, true)?;
     let speed = if let Some(ethernet) = ethernet {
-        native_speed(ethernet.get("port-speed"))?
+        native_speed(leaf_value(ethernet, "port-speed", IFACE_ORIGIN)?)?
     } else {
         unavailable(
             FieldAvailability::Unsupported,
             Some("speed is not exposed for this interface kind in the bounded native contract"),
         )
     };
+    let mut mac_conflicts = Vec::new();
     let mac = if let Some(ethernet) = ethernet {
-        let raw = ethernet
-            .get("mac-address")
-            .or_else(|| ethernet.get("hw-mac-address"))
-            .and_then(Value::as_str);
-        mac_field(raw)
+        let configured_value = leaf_value(ethernet, "mac-address", IFACE_ORIGIN)?;
+        let hardware_value = leaf_value(ethernet, "hw-mac-address", IFACE_ORIGIN)?;
+        let configured = configured_value.and_then(Value::as_str);
+        let hardware = hardware_value.and_then(Value::as_str);
+        if configured_value.is_some_and(|v| !v.is_string())
+            || hardware_value.is_some_and(|v| !v.is_string())
+        {
+            return Err("present native MAC leaf is malformed (not a string)".into());
+        }
+        match (configured, hardware) {
+            (Some(a), Some(b))
+                if crate::interface_facts::normalize_mac(a)
+                    != crate::interface_facts::normalize_mac(b) =>
+            {
+                mac_conflicts.push(crate::interface_facts::SourceFieldConflict {
+                    field: "mac_address".into(),
+                    effective_source: "hw-mac-address".into(),
+                    effective_value: b.into(),
+                    alternate_source: "mac-address".into(),
+                    alternate_value: a.into(),
+                    resolution: crate::interface_facts::ConflictResolution::AlternatePreferred,
+                });
+                mac_field(hardware)
+            }
+            (_, Some(hw)) => mac_field(Some(hw)),
+            (Some(cfg), None) => mac_field(Some(cfg)),
+            (None, None) => mac_field(None),
+        }
     } else {
         unavailable(
             FieldAvailability::Unsupported,
@@ -617,21 +752,21 @@ fn base_fact(
             ),
         )
     };
-    let description = string_leaf(value, "description")?.map(|s| sanitize_bounded(s, 240));
-    let interface_type = interface_kind(&name);
-    let identity = InterfaceSubjectIdentity {
-        kind: base_identity_kind(&name),
-        parent_entity: None,
-        subinterface_index: None,
-        vendor_native_name: Some(name.clone()),
-    };
+    let description =
+        string_leaf_module(value, "description", IFACE_ORIGIN)?.map(|s| sanitize_bounded(s, 240));
+    let name_derived_type = interface_kind(&name);
     let typed = InterfaceStatePayload {
         interface_name: name.clone(),
         normalized_name: None,
         administrative_state: admin,
         operational_state: oper,
         ifindex,
-        interface_type: ObservedField::known(interface_type),
+        interface_type: unavailable(
+            FieldAvailability::Unknown,
+            Some(format!(
+                "base interface object has no positively modeled native type leaf; name-derived vendor classification would be {name_derived_type:?} but is not asserted as observed type"
+            )),
+        ),
         mtu,
         speed,
         mac_address: mac,
@@ -641,7 +776,7 @@ fn base_fact(
         lag_members: None,
         parent_relationship: None,
         master_relationship: None,
-        source_conflicts: vec![],
+        source_conflicts: mac_conflicts,
         ip_addresses: None,
         ipv6_addresses: None,
     };
@@ -661,12 +796,12 @@ fn base_fact(
             vrf: None,
             afi_safi: None,
             plane: Some("operational".into()),
-            interface_identity: Some(identity),
+            interface_identity: None,
         },
         source: FactSource {
             collector_id: obs.context.collector_id.into(),
             source_kind: "gnmi_srlinux_native".into(),
-            capture_id: obs.context.capture_id.into(),
+            capture_id: obs.interface_capture_id.into(),
             session_epoch: obs.context.session_epoch,
             sequence: obs.context.sequence,
             exporter_id: None,
@@ -705,17 +840,23 @@ fn base_fact(
         ifname: name.clone(),
         ifname_raw: None,
         vrf: None,
-        ifindex: u32_leaf(value, "ifindex")?.map(|v| v as u64),
-        admin_state_raw: string_leaf(value, "admin-state")?.map(str::to_string),
-        oper_state_raw: string_leaf(value, "oper-state")?.map(str::to_string),
-        type_raw: Some(format!("{interface_type:?}")),
-        mtu_raw: u32_leaf(value, "mtu")?.map(|v| v.to_string()),
+        ifindex: u32_leaf_module(value, "ifindex", IFACE_ORIGIN)?.map(|v| v as u64),
+        admin_state_raw: string_leaf_module(value, "admin-state", IFACE_ORIGIN)?
+            .map(str::to_string),
+        oper_state_raw: string_leaf_module(value, "oper-state", IFACE_ORIGIN)?.map(str::to_string),
+        type_raw: Some(format!("name_derived:{name_derived_type:?}")),
+        mtu_raw: u32_leaf_module(value, "mtu", IFACE_ORIGIN)?.map(|v| v.to_string()),
         speed_raw: ethernet
-            .and_then(|e| e.get("port-speed"))
+            .and_then(|e| leaf_value(e, "port-speed", IFACE_ORIGIN).ok().flatten())
             .and_then(Value::as_str)
             .map(str::to_string),
         mac_raw: ethernet
-            .and_then(|e| e.get("mac-address").or_else(|| e.get("hw-mac-address")))
+            .and_then(|e| {
+                leaf_value(e, "mac-address", IFACE_ORIGIN)
+                    .ok()
+                    .flatten()
+                    .or_else(|| leaf_value(e, "hw-mac-address", IFACE_ORIGIN).ok().flatten())
+            })
             .and_then(Value::as_str)
             .map(str::to_string),
         master_raw: None,
@@ -729,12 +870,9 @@ fn base_fact(
 }
 
 fn subinterface_entries(value: &Value) -> Result<Vec<&Value>, String> {
-    let Some(v) = value.get("subinterface") else {
+    let Some(arr) = strict_array_field(value, "subinterface", IFACE_ORIGIN, true)? else {
         return Ok(vec![]);
     };
-    let arr = v
-        .as_array()
-        .ok_or_else(|| "subinterface list is not an array".to_string())?;
     if arr.len() > MAX_SUBINTERFACES_PER_INTERFACE {
         return Err(format!(
             "interface carries {} subinterfaces, exceeding per-interface bound {MAX_SUBINTERFACES_PER_INTERFACE}",
@@ -747,13 +885,13 @@ fn subinterface_entries(value: &Value) -> Result<Vec<&Value>, String> {
         if !entry.is_object() {
             return Err("subinterface entry is not an object".into());
         }
-        let index =
-            u32_leaf(entry, "index")?.ok_or_else(|| "subinterface lacks index key".to_string())?;
+        let index = u32_leaf_module(entry, "index", IFACE_ORIGIN)?
+            .ok_or_else(|| "subinterface lacks index key".to_string())?;
         if !seen.insert(index) {
             return Err(format!("duplicate subinterface index {index}"));
         }
-        if let Some(name) = string_leaf(entry, "name")? {
-            let parent = string_leaf(value, "name")?.unwrap_or_default();
+        if let Some(name) = string_leaf_module(entry, "name", IFACE_ORIGIN)? {
+            let parent = string_leaf_module(value, "name", IFACE_ORIGIN)?.unwrap_or_default();
             let expected = format!("{parent}.{index}");
             if name != expected {
                 return Err(format!(
@@ -767,16 +905,14 @@ fn subinterface_entries(value: &Value) -> Result<Vec<&Value>, String> {
 }
 
 fn address_values(subinterface: &Value, family: &str) -> Result<Vec<String>, String> {
-    let container = module_key(subinterface, family, Some("srl_nokia-if-ip"))?;
+    let container = strict_object_container(subinterface, family, "srl_nokia-if-ip", false)?;
     let Some(container) = container else {
         return Ok(vec![]);
     };
-    let Some(list) = container.get("address") else {
-        return Ok(vec![]);
+    let arr = match strict_array_field(container, "address", "srl_nokia-if-ip", true)? {
+        Some(items) => items,
+        None => return Ok(vec![]),
     };
-    let arr = list
-        .as_array()
-        .ok_or_else(|| format!("{family} address list is not an array"))?;
     if arr.len() > MAX_ADDRESSES_PER_FAMILY {
         return Err(format!(
             "{family} carries {} addresses, exceeding bounded native model ceiling",
@@ -786,7 +922,7 @@ fn address_values(subinterface: &Value, family: &str) -> Result<Vec<String>, Str
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for entry in arr {
-        let prefix = string_leaf(entry, "ip-prefix")?
+        let prefix = string_leaf_module(entry, "ip-prefix", "srl_nokia-if-ip")?
             .ok_or_else(|| format!("{family} address lacks ip-prefix key"))?;
         if !seen.insert(prefix.to_string()) {
             return Err(format!("duplicate {family} address identity '{prefix}'"));
@@ -808,10 +944,10 @@ fn subinterface_fact(
     timestamp_ns: u64,
     evidence: Vec<EvidenceRef>,
 ) -> Result<TypedFact, String> {
-    let index = u32_leaf(subinterface, "index")?
+    let index = u32_leaf_module(subinterface, "index", IFACE_ORIGIN)?
         .ok_or_else(|| "subinterface lacks index key".to_string())?;
     let native_name = format!("{base_name}.{index}");
-    if let Some(observed_name) = string_leaf(subinterface, "name")?
+    if let Some(observed_name) = string_leaf_module(subinterface, "name", IFACE_ORIGIN)?
         && observed_name != native_name
     {
         return Err(format!(
@@ -819,14 +955,14 @@ fn subinterface_fact(
         ));
     }
     let admin = admin_field(
-        string_leaf(subinterface, "admin-state")?,
+        string_leaf_module(subinterface, "admin-state", IFACE_ORIGIN)?,
         "subinterface admin-state not observed",
     )?;
     let oper = oper_field(
-        string_leaf(subinterface, "oper-state")?,
+        string_leaf_module(subinterface, "oper-state", IFACE_ORIGIN)?,
         "subinterface oper-state not observed",
     )?;
-    let ifindex = u32_leaf(subinterface, "ifindex")?
+    let ifindex = u32_leaf_module(subinterface, "ifindex", IFACE_ORIGIN)?
         .map(|v| v as u64)
         .map_or_else(
             || {
@@ -838,7 +974,7 @@ fn subinterface_fact(
             ObservedField::known,
         );
     let mtu = numeric_mtu(
-        u32_leaf(subinterface, "ip-mtu")?,
+        u32_leaf_module(subinterface, "ip-mtu", IFACE_ORIGIN)?,
         "subinterface IP MTU not observed; distinct from base-interface MTU",
     );
     let v4 = address_values(subinterface, "ipv4")?;
@@ -855,11 +991,14 @@ fn subinterface_fact(
         0,
         "IPv6 container/address population not positively observed",
     ));
-    let sub_type = string_leaf(subinterface, "type")?.map(strip_type_module);
+    let sub_type = match string_leaf_module(subinterface, "type", IFACE_ORIGIN)? {
+        Some(raw) => Some(native_identity_local(raw, &[IFACE_ORIGIN, "srl_nokia-if"])?),
+        None => None,
+    };
     let detail = match sub_type {
         Some("routed") => InterfaceType::Routed,
         Some("bridged") => InterfaceType::Virtual,
-        Some(_) => InterfaceType::Unknown,
+        Some(_) => return Err("subinterface type identity is recognized as native but outside the bounded routed/bridged feature contract".into()),
         None => InterfaceType::Unknown,
     };
     let identity = InterfaceSubjectIdentity {
@@ -919,7 +1058,7 @@ fn subinterface_fact(
         source: FactSource {
             collector_id: obs.context.collector_id.into(),
             source_kind: "gnmi_srlinux_native".into(),
-            capture_id: obs.context.capture_id.into(),
+            capture_id: obs.interface_capture_id.into(),
             session_epoch: obs.context.session_epoch,
             sequence: obs.context.sequence,
             exporter_id: None,
@@ -970,7 +1109,7 @@ fn network_instance_facts(
     evidence: Vec<EvidenceRef>,
 ) -> Result<Vec<TypedFact>, String> {
     let value = &entry.payload;
-    let payload_name = string_leaf(value, "name")?
+    let payload_name = string_leaf_module(value, "name", NETINST_ORIGIN)?
         .ok_or_else(|| "network-instance entry lacks payload name identity leaf".to_string())?;
     if payload_name != entry.key {
         return Err(format!(
@@ -979,16 +1118,19 @@ fn network_instance_facts(
         ));
     }
     let ni_name = entry.key.clone();
-    let ni_type = string_leaf(value, "type")?.map(strip_type_module);
+    let ni_type = match string_leaf_module(value, "type", NETINST_ORIGIN)? {
+        Some(raw) => Some(native_identity_local(raw, &[NETINST_ORIGIN])?),
+        None => None,
+    };
     let state_payload = NetworkInstanceStatePayload {
         network_instance_name: ni_name.clone(),
         instance_type: string_availability(ni_type, "network-instance type not observed"),
         administrative_state: string_availability(
-            string_leaf(value, "admin-state")?,
+            string_leaf_module(value, "admin-state", NETINST_ORIGIN)?,
             "network-instance admin-state not observed",
         ),
         operational_state: string_availability(
-            string_leaf(value, "oper-state")?,
+            string_leaf_module(value, "oper-state", NETINST_ORIGIN)?,
             "network-instance oper-state not observed",
         ),
     };
@@ -1018,13 +1160,17 @@ fn network_instance_facts(
                 entity,
                 vrf,
                 afi_safi: None,
-                plane: Some("operational".into()),
+                plane: Some(if fact_kind == FACT_KIND_NETWORK_INSTANCE_ATTACHMENT {
+                    "configured".into()
+                } else {
+                    "operational".into()
+                }),
                 interface_identity: identity,
             },
             source: FactSource {
                 collector_id: obs.context.collector_id.into(),
                 source_kind: "gnmi_srlinux_native".into(),
-                capture_id: obs.context.capture_id.into(),
+                capture_id: obs.network_instance_capture_id.into(),
                 session_epoch: obs.context.session_epoch,
                 sequence: obs.context.sequence,
                 exporter_id: None,
@@ -1071,7 +1217,7 @@ fn network_instance_facts(
         ],
     ));
 
-    let attachments = value.get("interface").and_then(Value::as_array);
+    let attachments = strict_array_field(value, "interface", NETINST_ORIGIN, true)?;
     if let Some(attachments) = attachments {
         if attachments.len() > 4096 {
             return Err(
@@ -1083,14 +1229,16 @@ fn network_instance_facts(
             if !attachment.is_object() {
                 return Err("network-instance interface attachment is not an object".into());
             }
-            let legacy_name = string_leaf(attachment, "name")?;
-            let structured = attachment.get("interface-ref");
+            let legacy_name = string_leaf_module(attachment, "name", NETINST_ORIGIN)?;
+            let structured =
+                strict_object_container(attachment, "interface-ref", NETINST_ORIGIN, true)?;
             let (base, index, source_kind) = if let Some(reference) = structured {
-                let base = string_leaf(reference, "interface")?
+                let base = string_leaf_module(reference, "interface", NETINST_ORIGIN)?
                     .ok_or_else(|| "interface-ref attachment lacks interface leaf".to_string())?;
-                let index = u32_leaf(reference, "subinterface")?.ok_or_else(|| {
-                    "interface-ref attachment lacks subinterface leaf".to_string()
-                })?;
+                let index = u32_leaf_module(reference, "subinterface", NETINST_ORIGIN)?
+                    .ok_or_else(|| {
+                        "interface-ref attachment lacks subinterface leaf".to_string()
+                    })?;
                 // The legacy list key is an opaque native key in the pinned
                 // model evidence, not positive composition authority. Do not
                 // split it or require a dotted spelling; the structured
@@ -1109,7 +1257,7 @@ fn network_instance_facts(
                     "duplicate network-instance attachment identity '{base}.{index}'"
                 ));
             }
-            let oper = string_leaf(attachment, "oper-state")?;
+            let oper = string_leaf_module(attachment, "oper-state", NETINST_ORIGIN)?;
             let payload = NetworkInstanceAttachmentPayload {
                 network_instance_name: ni_name.clone(),
                 interface_name: base.clone(),
@@ -1312,22 +1460,15 @@ fn dedupe_entities(
     Ok((by_key.into_values().collect(), omitted))
 }
 
-pub(crate) fn validate_family_capture_for_family(raw: &str, family: &str) -> Result<usize, String> {
-    let (module, list) = match family {
-        "interfaces" => (IFACE_ORIGIN, "interface"),
-        "network-instances" => (NETINST_ORIGIN, "network-instance"),
-        _ => return Err(format!("unknown SR Linux family '{family}'")),
-    };
-    decode_family_capture(raw, family, module, list).and_then(|decoded| {
-        dedupe_entities(decoded, family, MAX_INTERFACE_ENTITIES).map(|(entities, _)| entities.len())
-    })
-}
-
 /// Per-family normalization accounting for independent SR Linux retention.
 /// These counters deliberately remain semantic normalization metadata; they
 /// do not merge the independent capture generations into an atomic snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SrlinuxFamilyNormalizationMetrics {
+    /// Family decoding/deduplication failed or the execution-wide resource
+    /// envelope prevented authoritative family interpretation. This blocks
+    /// positive-empty classification independently of emitted entity counts.
+    pub decode_failed: bool,
     pub invalid_entities: usize,
     pub entities_omitted: usize,
     pub output_facts_omitted: usize,
@@ -1362,7 +1503,16 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
                 ),
                 limits,
             ),
-            SrlinuxNormalizationBreakdown::default(),
+            SrlinuxNormalizationBreakdown {
+                interfaces: SrlinuxFamilyNormalizationMetrics {
+                    decode_failed: true,
+                    ..Default::default()
+                },
+                network_instances: SrlinuxFamilyNormalizationMetrics {
+                    decode_failed: true,
+                    ..Default::default()
+                },
+            },
         );
     }
     if obs.context.device_id.is_empty()
@@ -1375,11 +1525,22 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
                 "observation context identity is incomplete".into(),
                 limits,
             ),
-            SrlinuxNormalizationBreakdown::default(),
+            SrlinuxNormalizationBreakdown {
+                interfaces: SrlinuxFamilyNormalizationMetrics {
+                    decode_failed: true,
+                    ..Default::default()
+                },
+                network_instances: SrlinuxFamilyNormalizationMetrics {
+                    decode_failed: true,
+                    ..Default::default()
+                },
+            },
         );
     }
 
     let mut family_errors: Vec<String> = Vec::new();
+    let mut interface_decode_failed = false;
+    let mut network_instance_decode_failed = false;
     let interfaces_decoded =
         if obs.interface_capture.outcome == crate::interface_normalizer::CaptureOutcome::Complete {
             match decode_family_capture(
@@ -1390,11 +1551,13 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
             ) {
                 Ok(v) => Some(v),
                 Err(e) => {
+                    interface_decode_failed = true;
                     family_errors.push(format!("interface family invalid: {e}"));
                     None
                 }
             }
         } else {
+            interface_decode_failed = true;
             family_errors.push("interface family acquisition did not complete within scope".into());
             None
         };
@@ -1409,11 +1572,13 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
         ) {
             Ok(v) => Some(v),
             Err(e) => {
+                network_instance_decode_failed = true;
                 family_errors.push(format!("network-instance family invalid: {e}"));
                 None
             }
         }
     } else {
+        network_instance_decode_failed = true;
         family_errors
             .push("network-instance family acquisition did not complete within scope".into());
         None
@@ -1440,6 +1605,7 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
         ) {
             Ok(v) => v,
             Err(e) => {
+                interface_decode_failed = true;
                 family_errors.push(format!("interface family invalid: {e}"));
                 (Vec::new(), 0)
             }
@@ -1454,6 +1620,7 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
         ) {
             Ok(v) => v,
             Err(e) => {
+                network_instance_decode_failed = true;
                 family_errors.push(format!("network-instance family invalid: {e}"));
                 (Vec::new(), 0)
             }
@@ -1487,10 +1654,7 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
                         continue;
                     }
                 };
-                if fact.validate().is_ok() {
-                    facts.push(fact);
-                    diagnostics.push(diagnostic);
-                } else {
+                if fact.validate().is_err() {
                     interface_invalid_entities += 1;
                     rejected.push(format!(
                         "interface '{}' failed canonical validation",
@@ -1499,6 +1663,12 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
                     continue;
                 }
                 let subinterface_count = subinterfaces.len();
+                if facts.len() >= limits.max_output_facts {
+                    interface_output_facts_omitted += 1 + subinterface_count;
+                    continue;
+                }
+                facts.push(fact);
+                diagnostics.push(diagnostic);
                 for (sub_index, sub) in subinterfaces.into_iter().enumerate() {
                     if facts.len() >= limits.max_output_facts {
                         interface_output_facts_omitted += subinterface_count - sub_index;
@@ -1541,14 +1711,15 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
                     ni_output_facts_omitted += generated.len() - remaining_capacity;
                 }
                 for fact in generated.drain(..).take(remaining_capacity) {
-                    if fact.validate().is_ok() {
-                        facts.push(fact);
-                    } else {
-                        ni_invalid_entities += 1;
-                        rejected.push(format!(
-                            "network-instance '{}' generated invalid typed fact",
-                            entry.key
-                        ));
+                    match fact.validate() {
+                        Ok(()) => facts.push(fact),
+                        Err(error) => {
+                            ni_invalid_entities += 1;
+                            rejected.push(format!(
+                                "network-instance '{}' generated invalid typed fact: {error:?}",
+                                entry.key
+                            ));
+                        }
                     }
                 }
             }
@@ -1750,6 +1921,7 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
     };
     let breakdown = SrlinuxNormalizationBreakdown {
         interfaces: SrlinuxFamilyNormalizationMetrics {
+            decode_failed: interface_decode_failed,
             invalid_entities: interface_invalid_entities,
             entities_omitted: interface_entities_omitted,
             output_facts_omitted: interface_output_facts_omitted,
@@ -1757,6 +1929,7 @@ pub fn normalize_srlinux_native_interfaces_with_breakdown(
             facts_emitted: interface_fact_count,
         },
         network_instances: SrlinuxFamilyNormalizationMetrics {
+            decode_failed: network_instance_decode_failed,
             invalid_entities: ni_invalid_entities,
             entities_omitted: ni_entities_omitted,
             output_facts_omitted: ni_output_facts_omitted,
@@ -1864,12 +2037,18 @@ mod tests {
                 outcome: ni_outcome,
                 captured_at: Some("2023-11-14T22:13:21Z"),
             },
-            context: ObservationContext::minimal(
-                "dev1",
-                "collector1",
-                "cap1",
-                "2023-11-14T22:13:22Z",
-            ),
+            interface_capture_id: "cap1-interfaces",
+            network_instance_capture_id: "cap1-network-instances",
+            context: {
+                let mut context = ObservationContext::minimal(
+                    "dev1",
+                    "collector1",
+                    "cap1",
+                    "2023-11-14T22:13:22Z",
+                );
+                context.network_namespace = Some("default");
+                context
+            },
         }
     }
 
@@ -2204,8 +2383,8 @@ mod tests {
         let duplicate = br#"{"name":"ethernet-1/1","name":"ethernet-1/2"}"#;
         let encoded = base64::engine::general_purpose::STANDARD.encode(duplicate);
         let raw = json!({"ok":true,"error":null,"count":2,"responses":[
-            {"timestamp":"1700000000000000000","update":[{"path":{"origin":IFACE_ORIGIN,"elem":[{"name":"interface","key":{"name":"ethernet-1/1"}}]},"val":{"json_ietf_val":encoded},"duplicates":0}],"atomic":false},
-            {"sync_response":true}
+            {"timestamp":"1700000000000000000","received_at":"1700000000000000001","update":[{"path":{"origin":IFACE_ORIGIN,"elem":[{"name":"interface","key":{"name":"ethernet-1/1"}}]},"val":{"json_ietf_val":encoded},"duplicates":0}],"atomic":false},
+            {"sync_response":true,"received_at":"1700000000000000002"}
         ]}).to_string();
         let empty = empty_capture(NETINST_ORIGIN);
         let out = normalized(&raw, &empty);
@@ -2218,5 +2397,248 @@ mod tests {
             "notes={:?}",
             out.report.notes
         );
+    }
+
+    #[test]
+    fn foreign_or_invalid_path_module_representation_of_consumed_leaf_is_not_missing() {
+        for key in ["foreign:admin-state", "srl_nokia-if-ip:admin-state"] {
+            let mut bad = interface_payload();
+            bad.as_object_mut().unwrap().remove("admin-state");
+            bad[key] = json!("enable");
+            let interfaces = capture(vec![("ethernet-1/1", bad)], IFACE_ORIGIN, "interface");
+            let empty = empty_capture(NETINST_ORIGIN);
+            let out = normalized(&interfaces, &empty);
+            assert!(
+                !out.facts.iter().any(|f| f.fact_kind == "interface.state"),
+                "{key} must not be treated as absent native evidence: {:?}",
+                out.report.notes
+            );
+            assert!(out.report.invalid_entities > 0);
+        }
+    }
+
+    #[test]
+    fn simultaneous_qualified_and_unqualified_consumed_leaf_is_contradictory() {
+        let mut bad = interface_payload();
+        bad["srl_nokia-interfaces:admin-state"] = json!("enable");
+        let interfaces = capture(vec![("ethernet-1/1", bad)], IFACE_ORIGIN, "interface");
+        let empty = empty_capture(NETINST_ORIGIN);
+        let out = normalized(&interfaces, &empty);
+        assert!(!out.facts.iter().any(|f| f.fact_kind == "interface.state"));
+        assert!(out.report.invalid_entities > 0);
+    }
+
+    #[test]
+    fn foreign_module_type_identity_is_not_recognized_by_local_suffix() {
+        let mut bad = interface_payload();
+        bad["subinterface"][0]["type"] = json!("foreign-module:routed");
+        let interfaces = capture(vec![("ethernet-1/1", bad)], IFACE_ORIGIN, "interface");
+        let empty = empty_capture(NETINST_ORIGIN);
+        let out = normalized(&interfaces, &empty);
+        assert!(
+            out.facts
+                .iter()
+                .filter(|f| f.fact_kind == "interface.state")
+                .count()
+                < 3
+        );
+        assert!(out.report.invalid_entities > 0);
+    }
+
+    #[test]
+    fn malformed_attachment_containers_are_distinct_from_absent_or_empty_population() {
+        let interfaces = capture(
+            vec![("ethernet-1/1", interface_payload())],
+            IFACE_ORIGIN,
+            "interface",
+        );
+        for mutation in [
+            "missing",
+            "empty",
+            "wrong-type",
+            "malformed-entry",
+            "missing-ref",
+        ] {
+            let mut ni = network_instance_payload();
+            match mutation {
+                "missing" => {
+                    ni.as_object_mut().unwrap().remove("interface");
+                }
+                "empty" => ni["interface"] = json!([]),
+                "wrong-type" => ni["interface"] = json!({}),
+                "malformed-entry" => ni["interface"] = json!(["not-an-object"]),
+                "missing-ref" => {
+                    for attachment in ni["interface"].as_array_mut().unwrap() {
+                        attachment.as_object_mut().unwrap().remove("interface-ref");
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let instances = capture(vec![("default", ni)], NETINST_ORIGIN, "network-instance");
+            let out = normalized(&interfaces, &instances);
+            let state = out
+                .facts
+                .iter()
+                .filter(|fact| fact.fact_kind == FACT_KIND_NETWORK_INSTANCE_STATE)
+                .count();
+            let attachments = out
+                .facts
+                .iter()
+                .filter(|fact| fact.fact_kind == FACT_KIND_NETWORK_INSTANCE_ATTACHMENT)
+                .count();
+            match mutation {
+                "missing" | "empty" => {
+                    assert_eq!((state, attachments), (1, 0), "{mutation}");
+                    assert_eq!(out.report.invalid_entities, 0, "{mutation}");
+                }
+                _ => {
+                    assert_eq!(attachments, 0, "{mutation}");
+                    assert!(
+                        out.report.invalid_entities > 0,
+                        "{mutation}: {:?}",
+                        out.report.notes
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_ip_ethernet_and_optional_field_semantics_are_explicit() {
+        let empty = empty_capture(NETINST_ORIGIN);
+        let positive = capture(
+            vec![("ethernet-1/1", interface_payload())],
+            IFACE_ORIGIN,
+            "interface",
+        );
+        let positive_count = normalized(&positive, &empty)
+            .facts
+            .iter()
+            .filter(|f| f.fact_kind == "interface.state")
+            .count();
+        assert_eq!(positive_count, 3);
+
+        for (path, value) in [
+            (vec!["subinterface", "0", "srl_nokia-if-ip:ipv4"], json!([])),
+            (
+                vec!["subinterface", "0", "srl_nokia-if-ip:ipv4", "address"],
+                json!({}),
+            ),
+            (vec!["ethernet"], json!([])),
+            (vec!["ethernet", "port-speed"], json!(25000)),
+            (vec!["ethernet", "mac-address"], json!(42)),
+        ] {
+            let mut bad = interface_payload();
+            let mut cursor = &mut bad;
+            for component in path.iter().take(path.len() - 1) {
+                let index = component.parse::<usize>();
+                cursor = match index {
+                    Ok(i) => &mut cursor[i],
+                    Err(_) => &mut cursor[*component],
+                };
+            }
+            cursor[*path.last().unwrap()] = value;
+            let interfaces = capture(vec![("ethernet-1/1", bad)], IFACE_ORIGIN, "interface");
+            let out = normalized(&interfaces, &empty);
+            assert!(
+                out.facts
+                    .iter()
+                    .filter(|f| f.fact_kind == "interface.state")
+                    .count()
+                    < positive_count,
+                "malformed {path:?} must invalidate affected evidence: {:?}",
+                out.report.notes
+            );
+            assert!(out.report.invalid_entities > 0);
+        }
+    }
+
+    #[test]
+    fn unqualified_foreign_augmentation_and_unknown_extension_contracts_are_distinct() {
+        let mut bad = interface_payload();
+        let ipv4 = bad["subinterface"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("srl_nokia-if-ip:ipv4")
+            .unwrap();
+        bad["subinterface"][0]["ipv4"] = ipv4;
+        let interfaces = capture(vec![("ethernet-1/1", bad)], IFACE_ORIGIN, "interface");
+        let empty = empty_capture(NETINST_ORIGIN);
+        let out = normalized(&interfaces, &empty);
+        assert!(out.report.invalid_entities > 0);
+
+        let mut extension = interface_payload();
+        extension["vendor-unconsumed-extension"] = json!({"ignored": true});
+        let interfaces = capture(vec![("ethernet-1/1", extension)], IFACE_ORIGIN, "interface");
+        let out = normalized(&interfaces, &empty);
+        assert_eq!(
+            out.facts
+                .iter()
+                .filter(|f| f.fact_kind == "interface.state")
+                .count(),
+            3,
+            "unrelated unknown extension must not invalidate bounded consumed evidence"
+        );
+    }
+
+    #[test]
+    fn malformed_envelope_metadata_is_not_equivalent_to_omission() {
+        let base: Value = serde_json::from_str(&capture(
+            vec![("ethernet-1/1", interface_payload())],
+            IFACE_ORIGIN,
+            "interface",
+        ))
+        .unwrap();
+        let empty = empty_capture(NETINST_ORIGIN);
+        for mutate in ["atomic", "delete", "sync-extra", "unexpected"] {
+            let mut envelope = base.clone();
+            match mutate {
+                "atomic" => envelope["responses"][0]["atomic"] = json!("false"),
+                "delete" => envelope["responses"][0]["delete"] = json!({}),
+                "sync-extra" => envelope["responses"][1]["update"] = json!([]),
+                "unexpected" => envelope["responses"][0]["unexpected"] = json!(true),
+                _ => unreachable!(),
+            }
+            let out = normalized(&envelope.to_string(), &empty);
+            assert!(
+                !out.facts.iter().any(|f| f.fact_kind == "interface.state"),
+                "{mutate} malformed envelope metadata was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn output_fact_budget_is_enforced_before_base_and_family_accounting_is_local() {
+        let interfaces = capture(
+            vec![("ethernet-1/1", interface_payload())],
+            IFACE_ORIGIN,
+            "interface",
+        );
+        let instances = capture(
+            vec![("default", network_instance_payload())],
+            NETINST_ORIGIN,
+            "network-instance",
+        );
+        let obs = observation(
+            &interfaces,
+            &instances,
+            crate::interface_normalizer::CaptureOutcome::Complete,
+            crate::interface_normalizer::CaptureOutcome::Complete,
+        );
+        let (out, breakdown) = normalize_srlinux_native_interfaces_with_breakdown(
+            &obs,
+            NormalizerLimits {
+                max_output_facts: 2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out.facts.len(), 2);
+        assert_eq!(
+            out.report.output_facts_omitted,
+            breakdown.interfaces.output_facts_omitted
+                + breakdown.network_instances.output_facts_omitted
+        );
+        assert!(breakdown.interfaces.output_facts_omitted > 0);
+        assert!(!breakdown.interfaces.decode_failed);
     }
 }

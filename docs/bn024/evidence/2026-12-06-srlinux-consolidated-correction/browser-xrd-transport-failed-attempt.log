@@ -1,0 +1,114 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test -p bonsai --test bn024_xrd_openconfig_browser --profile ci --offline -- --nocapture
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `current_eligibility_json` is never used
+   --> src/http_server/eos_interfaces.rs:231:4
+    |
+231 | fn current_eligibility_json(target: &crate::config::TargetConfig, local_collector: &str) -> Value {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 0.26s
+     Running tests/bn024_xrd_openconfig_browser.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bn024_xrd_openconfig_browser-9a1f838bf4200883)
+
+running 1 test
+
+thread 'xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi' (840467) panicked at tests/bn024_xrd_openconfig_browser.rs:585:5:
+XRd controlled browser acceptance failed
+stdout:
+
+Running 1 test using 1 worker
+
+[1/1] xrd-openconfig-controlled.spec.js:14:1 › operator collects and inspects controlled XRd shadow evidence through production API
+[2/1] (retries) xrd-openconfig-controlled.spec.js:14:1 › operator collects and inspects controlled XRd shadow evidence through production API (retry #1)
+  1) xrd-openconfig-controlled.spec.js:14:1 › operator collects and inspects controlled XRd shadow evidence through production API 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+    Expected substring: "Capture completed within scope: 2 typed interface facts retained"
+    Received string:    "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection unknown  XRd interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred. shadow only exact artifact unavailable   Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactnot declared Captureno usable retained capture Latest attemptnot attempted Current eligibilityunknown · retained evidence is historical shadow evidence; freshness does not prove current authority Completenessno usable completeness evidence   No usable XRd typed interface facts retained. Missing evidence remains distinct from a positively established empty interface population."
+    Timeout: 20000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'XRd OpenConfig interface evidence' }) with timeout 20000ms
+      - waiting for getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+        3 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+          - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection Collecting…   shadow only exact inventory artifact   Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactios-xr/xrd-control-plane:24.4.2 · requires ios-xr/xrd-control-plane:24.4.2 Captureno usable retained capture Latest attemptnot attempted Current eligibilityeligible · retained evidence is historical shadow evidence; freshness does not prove current authority Completenessno usable completeness evidence   No usable XRd typed interface facts retained. Missing evidence remains distinct from a positively established empty interface population."
+        41 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+           - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection unknown  XRd interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred. shadow only exact artifact unavailable   Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactnot declared Captureno usable retained capture Latest attemptnot attempted Current eligibilityunknown · retained evidence is historical shadow evidence; freshness does not prove current authority Completenessno usable completeness evidence   No usable XRd typed interface facts retained. Missing evidence remains distinct from a positively established empty interface population."
+
+
+      29 |
+      30 |   await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+    > 31 |   await expect(panel).toContainText('Capture completed within scope: 2 typed interface facts retained', { timeout: 20000 });
+         |                       ^
+      32 |   await expect(panel.getByRole('row', { name: /MgmtEth0\/RP0\/CPU0\/0/ })).toContainText('1514');
+      33 |   await expect(panel.getByRole('row', { name: /Null0/ })).toContainText('1500');
+      34 |   await expect(panel).toContainText('1000 Mb/s');
+        at /home/arjuna/Desktop/bonsai-srlinux/tests/ui_driver/xrd-openconfig-controlled.spec.js:31:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/xrd-openconfig-controlled--90a55-ence-through-production-API/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/xrd-openconfig-controlled--90a55-ence-through-production-API/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+    Expected substring: "exact inventory artifact"
+    Received string:    "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection unknown  XRd interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred. shadow only exact artifact unavailable   Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactnot declared Captureno usable retained capture Latest attemptnot attempted Current eligibilityunknown · retained evidence is historical shadow evidence; freshness does not prove current authority Completenessno usable completeness evidence   No usable XRd typed interface facts retained. Missing evidence remains distinct from a positively established empty interface population."
+    Timeout: 5000ms
+
+    Call log:
+      - Expect "toContainText" getByRole('region', { name: 'XRd OpenConfig interface evidence' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'XRd OpenConfig interface evidence' })
+        14 × locator resolved to <section class="native-iface-panel svelte-5gfhcc" aria-label="XRd OpenConfig interface evidence">…</section>
+           - unexpected value "XRd OpenConfig interface evidence model-driven Subscribe ONCE · exact XRd 24.4.2 artifact · shadow-only · no authoritative projection unknown  XRd interface evidence returned a malformed or mismatched success response; no empty evidence state was inferred. shadow only exact artifact unavailable   Profilexrd-openconfig-interfaces-subscribe-once Path/openconfig-interfaces:interfaces/interface[name=*] Artifactnot declared Captureno usable retained capture Latest attemptnot attempted Current eligibilityunknown · retained evidence is historical shadow evidence; freshness does not prove current authority Completenessno usable completeness evidence   No usable XRd typed interface facts retained. Missing evidence remains distinct from a positively established empty interface population."
+
+
+      25 |   await expect(panel).toContainText('model-driven Subscribe ONCE');
+      26 |   await expect(panel).toContainText('shadow only');
+    > 27 |   await expect(panel).toContainText('exact inventory artifact');
+         |                       ^
+      28 |   await expect(panel).toContainText('No retained XRd interface evidence yet');
+      29 |
+      30 |   await panel.getByRole('button', { name: 'Collect XRd snapshot' }).click();
+        at /home/arjuna/Desktop/bonsai-srlinux/tests/ui_driver/xrd-openconfig-controlled.spec.js:27:23
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results/xrd-openconfig-controlled--90a55-ence-through-production-API-retry1/test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results/xrd-openconfig-controlled--90a55-ence-through-production-API-retry1/error-context.md
+
+
+  1 failed
+    xrd-openconfig-controlled.spec.js:14:1 › operator collects and inspects controlled XRd shadow evidence through production API 
+
+stderr:
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi ... FAILED
+
+failures:
+
+failures:
+    xrd_openconfig_positive_browser_journey_uses_production_api_and_controlled_gnmi
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.03s
+
+error: test failed, to rerun pass `-p bonsai --test bn024_xrd_openconfig_browser`

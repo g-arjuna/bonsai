@@ -124,6 +124,31 @@ async fn request(
     )
 }
 
+async fn request_text(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    bearer: Option<&str>,
+) -> (StatusCode, String) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(token) = bearer {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let response = router
+        .clone()
+        .oneshot(req.body(Body::empty()).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body bytes");
+    (
+        status,
+        String::from_utf8(bytes.to_vec()).expect("utf8 body"),
+    )
+}
+
 fn rfc3339_ns(ns: i64) -> String {
     chrono::DateTime::from_timestamp_nanos(ns).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -3872,10 +3897,208 @@ async fn eos_l2_inflight_explicit_revocation_and_credential_rotation_are_not_adm
     }
 }
 
+fn srl_valid_fact(
+    family: &str,
+    capture_id: &str,
+    capture_sha256: &str,
+    device_id: &str,
+) -> serde_json::Value {
+    use bonsai::interface_facts::{AdminState, FieldAvailability, ObservedField, OperState};
+    use bonsai::typed_facts::{
+        Completeness, EvidenceRef, FactPayload, FactSource, FactSubject, Lifecycle, Quality,
+        TrustClass, TypedFact,
+    };
+
+    fn unknown<T>() -> ObservedField<T> {
+        ObservedField {
+            state: FieldAvailability::Unknown,
+            value: None,
+            detail: None,
+        }
+    }
+
+    let interfaces = family == "interfaces";
+    let (kind, namespace, entity, vrf, plane, fields) = if interfaces {
+        let payload = bonsai::interface_facts::InterfaceStatePayload {
+            interface_name: "ethernet-1/1".into(),
+            normalized_name: None,
+            administrative_state: ObservedField::known(AdminState::Up),
+            operational_state: ObservedField::known(OperState::Up),
+            ifindex: unknown(),
+            interface_type: unknown(),
+            mtu: unknown(),
+            speed: unknown(),
+            mac_address: unknown(),
+            description: None,
+            parent_interface: None,
+            member_of: None,
+            lag_members: None,
+            parent_relationship: None,
+            master_relationship: None,
+            source_conflicts: vec![],
+            ip_addresses: None,
+            ipv6_addresses: None,
+        };
+        (
+            bonsai::interface_facts::FACT_KIND_INTERFACE_STATE,
+            "interface",
+            "ethernet-1/1",
+            None,
+            "operational",
+            serde_json::to_value(payload).unwrap(),
+        )
+    } else {
+        let payload = bonsai::network_instance_facts::NetworkInstanceStatePayload {
+            network_instance_name: "default".into(),
+            instance_type: ObservedField::known("default".to_string()),
+            administrative_state: ObservedField::known("enable".to_string()),
+            operational_state: ObservedField::known("up".to_string()),
+        };
+        (
+            bonsai::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_STATE,
+            "network_instance",
+            "default",
+            None,
+            "operational",
+            serde_json::to_value(payload).unwrap(),
+        )
+    };
+    let mut fact = TypedFact {
+        schema_version: bonsai::typed_facts::SCHEMA_VERSION,
+        fact_id: String::new(),
+        fact_kind: kind.into(),
+        subject: FactSubject {
+            device_id: device_id.into(),
+            scope: None,
+            namespace: namespace.into(),
+            network_namespace: Some("default".into()),
+            entity: Some(entity.into()),
+            vrf,
+            afi_safi: None,
+            plane: Some(plane.into()),
+            interface_identity: None,
+        },
+        source: FactSource {
+            collector_id: "bonsai-local".into(),
+            source_kind: "gnmi_srlinux_native".into(),
+            capture_id: format!("{capture_id}-{family}"),
+            session_epoch: 1,
+            sequence: 0,
+            exporter_id: None,
+        },
+        observed_at: "1970-01-01T00:00:00.000000001Z".into(),
+        ingested_at: None,
+        valid_from: None,
+        valid_until: None,
+        payload: FactPayload {
+            produced_by: "native_srlinux".into(),
+            parser_revision: bonsai::srlinux_native_interfaces::SRLINUX_PARSER_REVISION.into(),
+            mapping_revision: Some(
+                bonsai::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION.into(),
+            ),
+            fields: Some(fields),
+            state: None,
+        },
+        payload_sha256: String::new(),
+        evidence_sha256: String::new(),
+        quality: Quality {
+            completeness: Completeness::Unknown,
+            missing_fields: vec![],
+            notes: vec![],
+        },
+        trust: TrustClass::DeviceAsserted,
+        authority: None,
+        lifecycle: Lifecycle::Active,
+        withdrawn_reason: None,
+        superseded_by: None,
+        lifecycle_changed_at: None,
+        evidence: vec![EvidenceRef {
+            kind: "raw_gnmi_subscribe_once".into(),
+            sha256: capture_sha256.into(),
+            locator: None,
+        }],
+    };
+    fact.seal();
+    serde_json::to_value(fact).unwrap()
+}
+
+fn srl_mutate_fact_json(
+    value: &serde_json::Value,
+    mutate: impl FnOnce(&mut bonsai::typed_facts::TypedFact),
+) -> serde_json::Value {
+    let mut fact: bonsai::typed_facts::TypedFact =
+        serde_json::from_value(value.clone()).expect("valid fixture typed fact");
+    mutate(&mut fact);
+    fact.seal();
+    serde_json::to_value(fact).expect("resealed fixture typed fact")
+}
+
+fn srl_mutate_first_fact(
+    family: &mut bonsai::srlinux_interface_acquisition::SrlinuxFamilyCapture,
+    mutate: impl FnOnce(&mut bonsai::typed_facts::TypedFact),
+) {
+    family.typed_facts[0] = srl_mutate_fact_json(&family.typed_facts[0], mutate);
+}
+
+fn srl_observation(
+    canonical: &str,
+    capture: &bonsai::srlinux_interface_acquisition::SrlinuxCaptureResult,
+) -> bonsai::srlinux_interface_acquisition::StoredSrlinuxObservation {
+    bonsai::srlinux_interface_acquisition::StoredSrlinuxObservation {
+        observation_id: bonsai::srlinux_interface_acquisition::observation_id(canonical, "default"),
+        device_id: canonical.into(),
+        network_namespace: "default".into(),
+        updated_at_ns: 2,
+        ingested_at: Some("2026-01-01T00:00:02Z".into()),
+        ingested_at_ns: Some(3),
+        last_replayed_at: None,
+        last_replayed_at_ns: None,
+        interface_family: Some(capture.interface_family.clone()),
+        network_instance_family: Some(capture.network_instance_family.clone()),
+        latest_batch_identity: capture.capture_id.clone(),
+        retained_batch_identities: vec![capture.capture_id.clone()],
+        mixed_generation: false,
+    }
+}
+
+async fn srl_insert_observation_and_expect_invalid(
+    h: &Harness,
+    base: &str,
+    viewer: &str,
+    canonical: &str,
+    observation: &bonsai::srlinux_interface_acquisition::StoredSrlinuxObservation,
+    label: &str,
+) {
+    h.store
+        .upsert_config_item(ConfigItemRecord {
+            id: observation.observation_id.clone(),
+            config_class: bonsai::srlinux_interface_acquisition::SRLINUX_OBSERVATION_CLASS.into(),
+            vendor: "srlinux".into(),
+            name: canonical.into(),
+            version: "1".into(),
+            content_json: serde_json::to_string(observation).unwrap(),
+            enabled: true,
+            created_by: "srlinux-native-interface-acquisition".into(),
+        })
+        .await
+        .expect("insert mutated observation");
+    let (status, body) = request(&h.router, "GET", base, Some(viewer), None).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{label}: retained contract mutation must fail closed: {body}"
+    );
+    assert_eq!(
+        body["reason_code"], "stored_srlinux_evidence_invalid",
+        "{label}"
+    );
+}
+
 fn srl_family(
     family: &str,
     capture_id: &str,
     usable: bool,
+    device_id: &str,
 ) -> bonsai::srlinux_interface_acquisition::SrlinuxFamilyCapture {
     let interfaces = family == "interfaces";
     bonsai::srlinux_interface_acquisition::SrlinuxFamilyCapture {
@@ -3891,6 +4114,20 @@ fn srl_family(
         } else {
             bonsai::srlinux_interface_acquisition::SRLINUX_NETWORK_INSTANCE_PATH.into()
         },
+        device_id: device_id.into(),
+        network_namespace: "default".into(),
+        collector_id: "bonsai-local".into(),
+        batch_capture_id: capture_id.into(),
+        profile: bonsai::srlinux_interface_acquisition::SRLINUX_PROFILE.into(),
+        inventory_revision_ns: 1,
+        execution_generation: None,
+        exact_artifact: true,
+        qualification_disposition: "experimental_exact_profile_shadow_only".into(),
+        normalizer_id: usable.then(|| "interface_srlinux_native_normalizer".into()),
+        normalizer_revision: usable
+            .then(|| bonsai::srlinux_native_interfaces::SRLINUX_PARSER_REVISION.into()),
+        mapping_revision: usable
+            .then(|| bonsai::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION.into()),
         outcome: if usable {
             "completed_within_scope"
         } else {
@@ -3936,12 +4173,27 @@ fn srl_family(
             .into_iter()
             .collect()
         },
-        normalization: usable.then(|| serde_json::json!({"facts_emitted": 1})),
+        normalization: usable.then(|| {
+            serde_json::json!({
+                "normalizer_id": "interface_srlinux_native_normalizer",
+                "parser_revision": bonsai::srlinux_native_interfaces::SRLINUX_PARSER_REVISION,
+                "mapping_revision": bonsai::srlinux_native_interfaces::SRLINUX_MAPPING_REVISION,
+                "decode_failed": false,
+                "invalid_entities": 0,
+                "entities_omitted": 0,
+                "output_facts_omitted": 0,
+                "family_records_decoded": 1,
+                "family_facts_emitted": 1,
+                "facts_emitted": 1
+            })
+        }),
         typed_facts: if usable {
-            vec![serde_json::json!({
-                "fact_kind": if interfaces { "interface.state" } else { "network_instance.state" },
-                "subject": {"entity": if interfaces { "ethernet-1/1" } else { "default" }, "network_namespace": "default"}
-            })]
+            vec![srl_valid_fact(
+                family,
+                capture_id,
+                &sha256_text(&format!("{capture_id}-{family}")),
+                device_id,
+            )]
         } else {
             vec![]
         },
@@ -3993,7 +4245,7 @@ fn srl_family(
         .into_iter()
         .collect(),
         usable,
-        raw_capture_sha256: sha256_text(&format!("raw-{capture_id}-{family}")),
+        raw_capture_sha256: sha256_text(&format!("{capture_id}-{family}")),
     }
 }
 
@@ -4023,8 +4275,8 @@ fn srl_capture(
         started_at_ns: 1,
         completed_at: "2026-01-01T00:00:01Z".into(),
         completed_at_ns: 2,
-        interface_family: srl_family("interfaces", capture_id, usable),
-        network_instance_family: srl_family("network-instances", capture_id, usable),
+        interface_family: srl_family("interfaces", capture_id, usable, device_id),
+        network_instance_family: srl_family("network-instances", capture_id, usable, device_id),
         shadow_only: true,
         non_atomic_snapshot_disclosure: "independent families; not an atomic device snapshot"
             .into(),
@@ -4164,7 +4416,15 @@ async fn srlinux_api_authorization_scope_and_independent_shadow_retrieval_are_en
     ] {
         family.completed_at_ns = 3;
         family.typed_facts.clear();
-        family.normalization = Some(serde_json::json!({"facts_emitted": 0}));
+        if let Some(report) = family
+            .normalization
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        {
+            report.insert("facts_emitted".into(), serde_json::json!(0));
+            report.insert("family_records_decoded".into(), serde_json::json!(0));
+            report.insert("family_facts_emitted".into(), serde_json::json!(0));
+        }
         family
             .completeness
             .insert("population_completeness".into(), "positive_empty".into());
@@ -4211,6 +4471,408 @@ async fn srlinux_api_authorization_scope_and_independent_shadow_retrieval_are_en
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["capture"]["outcome"], "unsupported_profile");
+}
+
+#[tokio::test]
+async fn srlinux_lossless_nanosecond_api_transport_uses_decimal_strings() {
+    let h = harness().await;
+    let address = "198.51.100.37";
+    let device = srl_target(
+        &format!("{address}:57400"),
+        Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register srlinux target");
+    let canonical = bonsai::srlinux_interface_acquisition::canonical_device_id(&device);
+    let start = 1_767_225_600_000_000_001u64;
+    let complete = 1_767_225_600_001_000_003u64;
+    let mut capture = srl_capture("srl-lossless-cap", "completed_within_scope", &canonical);
+    capture.started_at_ns = start;
+    capture.completed_at_ns = complete;
+    capture.inventory_revision_ns = start;
+    for family in [
+        &mut capture.interface_family,
+        &mut capture.network_instance_family,
+    ] {
+        family.started_at_ns = start;
+        family.completed_at_ns = complete;
+        family.first_response_received_at_ns = Some(start);
+        family.last_response_received_at_ns = Some(start);
+        family.sync_at_ns = Some(complete);
+        family.transport_completed_at_ns = Some(complete);
+        family.inventory_revision_ns = start;
+        srl_mutate_first_fact(family, |fact| {
+            fact.source.session_epoch = start;
+        });
+    }
+    bonsai::srlinux_interface_acquisition::persist_capture_evidence(&h.store, &capture)
+        .await
+        .expect("persist high-precision evidence");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let base = format!("/api/devices/{address}/native-interfaces/srlinux-native");
+    let (status, text) = request_text(&h.router, "GET", &base, Some(&viewer)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        text.contains(&format!("\"completed_at_ns\":\"{complete}\"")),
+        "raw JSON must carry exact decimal nanoseconds without JavaScript-number rounding: {text}"
+    );
+    assert!(
+        text.contains(&format!("\"started_at_ns\":\"{start}\"")),
+        "raw JSON must carry exact acquisition start nanoseconds"
+    );
+    assert!(!text.contains("1.767225600001e"));
+    assert!(
+        text.contains(&format!("\"session_epoch\":\"{start}\"")),
+        "typed-fact inventory-revision session identity must use lossless decimal-string API transport: {text}"
+    );
+    assert!(
+        !text.contains(&format!("\"session_epoch\":{start}")),
+        "typed-fact session identity must not remain a JavaScript-lossy JSON number"
+    );
+    let parsed: Value = serde_json::from_str(&text).expect("json body");
+    assert_eq!(
+        parsed["evidence"]["interface_family"]["completed_at_ns"],
+        complete.to_string()
+    );
+}
+
+#[tokio::test]
+async fn srlinux_retained_fact_identity_and_family_slots_fail_closed_through_retrieval() {
+    let h = harness().await;
+    let address = "198.51.100.36";
+    let device = srl_target(
+        &format!("{address}:57400"),
+        Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register srlinux target");
+    let canonical = bonsai::srlinux_interface_acquisition::canonical_device_id(&device);
+    let capture = srl_capture("srl-integrity-cap", "completed_within_scope", &canonical);
+    let valid = srl_observation(&canonical, &capture);
+    let base = format!("/api/devices/{address}/native-interfaces/srlinux-native");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+
+    h.store
+        .upsert_config_item(ConfigItemRecord {
+            id: valid.observation_id.clone(),
+            config_class: bonsai::srlinux_interface_acquisition::SRLINUX_OBSERVATION_CLASS.into(),
+            vendor: "srlinux".into(),
+            name: canonical.clone(),
+            version: "1".into(),
+            content_json: serde_json::to_string(&valid).unwrap(),
+            enabled: true,
+            created_by: "srlinux-native-interface-acquisition".into(),
+        })
+        .await
+        .expect("insert valid observation");
+    let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "valid baseline must retrieve: {body}"
+    );
+
+    for scenario in [
+        "foreign-device",
+        "foreign-namespace",
+        "wrong-family-kind",
+        "unsupported-kind",
+        "wrong-capture",
+        "wrong-parser",
+        "wrong-mapping",
+        "wrong-evidence-digest",
+        "invalid-payload",
+        "authoritative-trust",
+        "positive-empty-contradiction",
+        "positive-empty-decoded-contradiction",
+        "fact-accounting-contradiction",
+        "future-observation-time",
+    ] {
+        let mut mutated = valid.clone();
+        match scenario {
+            "foreign-device" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.subject.device_id = "netbox:device:foreign".into();
+                })
+            }
+            "foreign-namespace" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.subject.network_namespace = Some("asic-1".into());
+                })
+            }
+            "wrong-family-kind" => {
+                let interface_digest = mutated
+                    .interface_family
+                    .as_ref()
+                    .unwrap()
+                    .capture_sha256
+                    .clone();
+                let interface_capture = mutated
+                    .interface_family
+                    .as_ref()
+                    .unwrap()
+                    .capture_id
+                    .clone();
+                let foreign_kind = srl_valid_fact(
+                    "network-instances",
+                    "srl-integrity-cap",
+                    &interface_digest,
+                    &canonical,
+                );
+                mutated.interface_family.as_mut().unwrap().typed_facts[0] =
+                    srl_mutate_fact_json(&foreign_kind, |fact| {
+                        fact.source.capture_id = interface_capture;
+                    });
+            }
+            "unsupported-kind" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.fact_kind = "bfd.peer".into();
+                })
+            }
+            "wrong-capture" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.source.capture_id = "srl-integrity-cap-network-instances".into();
+                })
+            }
+            "wrong-parser" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.payload.parser_revision = "wrong-parser".into();
+                })
+            }
+            "wrong-mapping" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.payload.mapping_revision = Some("wrong-mapping".into());
+                })
+            }
+            "wrong-evidence-digest" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.evidence[0].sha256 = "f".repeat(64);
+                })
+            }
+            "invalid-payload" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.payload.fields.as_mut().expect("typed fields")["interface_name"] =
+                        serde_json::json!("");
+                })
+            }
+            "authoritative-trust" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.trust = bonsai::typed_facts::TrustClass::Authoritative;
+                })
+            }
+            "positive-empty-contradiction" => {
+                let family = mutated.interface_family.as_mut().unwrap();
+                family
+                    .completeness
+                    .insert("population_completeness".into(), "positive_empty".into());
+                family.completeness.insert(
+                    "latest_usable_evidence".into(),
+                    "usable_positive_empty_shadow_scope".into(),
+                );
+            }
+            "positive-empty-decoded-contradiction" => {
+                let family = mutated.interface_family.as_mut().unwrap();
+                family.typed_facts.clear();
+                family
+                    .completeness
+                    .insert("population_completeness".into(), "positive_empty".into());
+                family.completeness.insert(
+                    "latest_usable_evidence".into(),
+                    "usable_positive_empty_shadow_scope".into(),
+                );
+                if let Some(report) = family
+                    .normalization
+                    .as_mut()
+                    .and_then(|v| v.as_object_mut())
+                {
+                    report.insert("facts_emitted".into(), serde_json::json!(0));
+                    report.insert("family_facts_emitted".into(), serde_json::json!(0));
+                }
+            }
+            "fact-accounting-contradiction" => {
+                let family = mutated.interface_family.as_mut().unwrap();
+                if let Some(report) = family
+                    .normalization
+                    .as_mut()
+                    .and_then(|v| v.as_object_mut())
+                {
+                    report.insert("family_facts_emitted".into(), serde_json::json!(0));
+                }
+            }
+            "future-observation-time" => {
+                srl_mutate_first_fact(mutated.interface_family.as_mut().unwrap(), |fact| {
+                    fact.observed_at = "2026-01-01T00:00:10Z".into();
+                })
+            }
+            _ => unreachable!(),
+        }
+        srl_insert_observation_and_expect_invalid(
+            &h, &base, &viewer, &canonical, &mutated, scenario,
+        )
+        .await;
+    }
+
+    let mut swapped = valid.clone();
+    swapped.interface_family = Some(capture.network_instance_family.clone());
+    swapped.network_instance_family = Some(capture.interface_family.clone());
+    srl_insert_observation_and_expect_invalid(
+        &h,
+        &base,
+        &viewer,
+        &canonical,
+        &swapped,
+        "swapped-family-slots",
+    )
+    .await;
+
+    let mut duplicated = valid.clone();
+    duplicated.network_instance_family = Some(capture.interface_family.clone());
+    srl_insert_observation_and_expect_invalid(
+        &h,
+        &base,
+        &viewer,
+        &canonical,
+        &duplicated,
+        "duplicate-family-population",
+    )
+    .await;
+
+    let mut interface_facts_in_network_slot = valid.clone();
+    interface_facts_in_network_slot
+        .network_instance_family
+        .as_mut()
+        .unwrap()
+        .typed_facts = capture.interface_family.typed_facts.clone();
+    srl_insert_observation_and_expect_invalid(
+        &h,
+        &base,
+        &viewer,
+        &canonical,
+        &interface_facts_in_network_slot,
+        "interface-facts-in-network-instance-slot",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn srlinux_bounded_large_retained_population_remains_retrievable() {
+    let h = harness().await;
+    let address = "198.51.100.38";
+    let device = srl_target(
+        &format!("{address}:57400"),
+        Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register srlinux target");
+    let canonical = bonsai::srlinux_interface_acquisition::canonical_device_id(&device);
+    let mut capture = srl_capture("srl-large-cap", "completed_within_scope", &canonical);
+    let mut family_fact_counts = Vec::new();
+    for family in [
+        &mut capture.interface_family,
+        &mut capture.network_instance_family,
+    ] {
+        let family_name = family.family.clone();
+        let digest = family.capture_sha256.clone();
+        let mut facts = Vec::new();
+        for index in 0..1200usize {
+            let fact = srl_mutate_fact_json(
+                &srl_valid_fact(&family_name, "srl-large-cap", &digest, &canonical),
+                |fact| {
+                    let entity = if family_name == "interfaces" {
+                        format!("ethernet-1/{index}")
+                    } else {
+                        format!("instance-{index}")
+                    };
+                    fact.subject.entity = Some(entity.clone());
+                    if let Some(fields) = fact.payload.fields.as_mut() {
+                        if family_name == "interfaces" {
+                            fields["interface_name"] = Value::String(entity);
+                        } else {
+                            fields["network_instance_name"] = Value::String(entity);
+                        }
+                    }
+                    fact.source.sequence = index as u64;
+                    fact.quality.notes.push(format!(
+                        "bounded-population-padding-{index:04x}-{}",
+                        "x".repeat(420)
+                    ));
+                },
+            );
+            facts.push(fact);
+            if serde_json::to_string(&facts).unwrap().len() > 1_750_000 {
+                break;
+            }
+        }
+        assert!(
+            serde_json::to_string(&facts).unwrap().len() > 1_000_000,
+            "large bounded regression must exercise substantial retained evidence"
+        );
+        assert!(
+            serde_json::to_string(&facts).unwrap().len() < 2 * 1024 * 1024,
+            "fixture must remain inside the per-family retained ceiling"
+        );
+        family_fact_counts.push((family_name, facts.len()));
+        family.typed_facts = facts;
+        family.update_count = family.typed_facts.len();
+        if let Some(report) = family
+            .normalization
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        {
+            let count = family.typed_facts.len() as u64;
+            report.insert("facts_emitted".into(), serde_json::json!(count));
+            report.insert("family_facts_emitted".into(), serde_json::json!(count));
+            report.insert("family_records_decoded".into(), serde_json::json!(count));
+        }
+    }
+    assert!(
+        family_fact_counts.iter().all(|(_, count)| *count > 500),
+        "unexpectedly small large-population fixture: {family_fact_counts:?}"
+    );
+    bonsai::srlinux_interface_acquisition::persist_capture_evidence(&h.store, &capture)
+        .await
+        .expect("persist bounded large evidence");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let base = format!("/api/devices/{address}/native-interfaces/srlinux-native");
+    let (status, text) = request_text(&h.router, "GET", &base, Some(&viewer)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "large retained evidence must remain retrievable"
+    );
+    assert!(
+        text.len() < 12 * 1024 * 1024,
+        "combined API response crossed its bounded ceiling: {} bytes",
+        text.len()
+    );
+    assert!(
+        text.len() > 3 * 1024 * 1024,
+        "response fixture did not exercise duplicated observation plus latest-attempt evidence: {} bytes",
+        text.len()
+    );
+    let parsed: Value = serde_json::from_str(&text).expect("json body");
+    for (family_key, fixture_index) in [("interface_family", 0), ("network_instance_family", 1)] {
+        let (family_name, count) = &family_fact_counts[fixture_index];
+        assert_eq!(
+            parsed["evidence"][family_key]["typed_facts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            *count,
+            "{family_name} observation population truncated"
+        );
+        assert_eq!(
+            parsed["latest_attempt"]["capture"][family_key]["typed_facts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            *count,
+            "{family_name} latest-attempt population truncated"
+        );
+    }
 }
 
 #[tokio::test]
@@ -4290,9 +4952,16 @@ async fn srlinux_missing_remote_and_malformed_retained_evidence_fail_closed() {
         ingested_at_ns: Some(3),
         last_replayed_at: None,
         last_replayed_at_ns: None,
-        interface_family: Some(srl_family("interfaces", "foreign", true)),
+        interface_family: Some(srl_family(
+            "interfaces",
+            "foreign",
+            true,
+            "netbox:device:foreign",
+        )),
         network_instance_family: None,
         latest_batch_identity: "foreign".into(),
+        retained_batch_identities: vec!["foreign".into()],
+        mixed_generation: false,
     };
     h.store
         .upsert_config_item(ConfigItemRecord {

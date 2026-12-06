@@ -28,7 +28,7 @@ use crate::nos_features::{
 };
 use crate::srlinux_native_interfaces::{
     SRLINUX_MAPPING_REVISION, SRLINUX_PARSER_REVISION, SrlinuxNativeObservation,
-    normalize_srlinux_native_interfaces,
+    SrlinuxNormalizationBreakdown, normalize_srlinux_native_interfaces_with_breakdown,
 };
 use crate::xrd_openconfig_interfaces::{
     XRD_OC_MAPPING_REVISION, XRD_OC_PARSER_REVISION, XrdOpenConfigInterfaceObservation,
@@ -193,6 +193,9 @@ pub enum ExecutionQualification {
 /// `PromotionState::Active` on profile data.
 pub struct NormalizerRun {
     pub output: NormalizationOutput,
+    /// Exact per-family accounting produced by the same SR Linux normalization
+    /// execution as `output`. `None` for other input formats.
+    pub srlinux_family_breakdown: Option<SrlinuxNormalizationBreakdown>,
     /// Always true: promotion beyond shadow requires the separate
     /// qualification, authorization and projection gates.
     pub shadow_only: bool,
@@ -298,7 +301,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrCli,
             None,
             DispatchMode::Qualified,
-            |limits| normalize_with_limits(obs, limits),
+            |limits| (normalize_with_limits(obs, limits), None),
         )
     }
 
@@ -323,7 +326,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrCli,
             None,
             DispatchMode::Experimental,
-            |limits| normalize_with_limits(obs, limits),
+            |limits| (normalize_with_limits(obs, limits), None),
         )
     }
 
@@ -387,7 +390,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrJson,
             Some(obs.acquisition_contract),
             DispatchMode::Qualified,
-            |limits| normalize_frr_interface_json(obs, limits),
+            |limits| (normalize_frr_interface_json(obs, limits), None),
         )
     }
 
@@ -406,7 +409,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceFrrJson,
             Some(obs.acquisition_contract),
             DispatchMode::Experimental,
-            |limits| normalize_frr_interface_json(obs, limits),
+            |limits| (normalize_frr_interface_json(obs, limits), None),
         )
     }
 
@@ -428,7 +431,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceXrdOpenConfig,
             Some(obs.acquisition_contract),
             DispatchMode::Qualified,
-            |limits| normalize_xrd_openconfig_interfaces(obs, limits),
+            |limits| (normalize_xrd_openconfig_interfaces(obs, limits), None),
         )
     }
 
@@ -447,7 +450,7 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceXrdOpenConfig,
             Some(obs.acquisition_contract),
             DispatchMode::Experimental,
-            |limits| normalize_xrd_openconfig_interfaces(obs, limits),
+            |limits| (normalize_xrd_openconfig_interfaces(obs, limits), None),
         )
     }
 
@@ -467,7 +470,11 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceSrlinuxNative,
             Some(crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT),
             DispatchMode::Qualified,
-            |limits| normalize_srlinux_native_interfaces(obs, limits),
+            |limits| {
+                let (output, breakdown) =
+                    normalize_srlinux_native_interfaces_with_breakdown(obs, limits);
+                (output, Some(breakdown))
+            },
         )
     }
 
@@ -486,7 +493,11 @@ impl NormalizerRegistry {
             NormalizerKind::InterfaceSrlinuxNative,
             Some(crate::srlinux_native_interfaces::SRLINUX_INTERFACE_CONTRACT),
             DispatchMode::Experimental,
-            |limits| normalize_srlinux_native_interfaces(obs, limits),
+            |limits| {
+                let (output, breakdown) =
+                    normalize_srlinux_native_interfaces_with_breakdown(obs, limits);
+                (output, Some(breakdown))
+            },
         )
     }
 
@@ -502,7 +513,7 @@ impl NormalizerRegistry {
         invoke: F,
     ) -> Result<NormalizerRun, DispatchError>
     where
-        F: FnOnce(NormalizerLimits) -> NormalizationOutput,
+        F: FnOnce(NormalizerLimits) -> (NormalizationOutput, Option<SrlinuxNormalizationBreakdown>),
     {
         let Selection::Selected(profile) = receipt.selection() else {
             return Err(DispatchError::NotExecutableSelection);
@@ -714,7 +725,7 @@ impl NormalizerRegistry {
                 .min(usize::try_from(v).unwrap_or(usize::MAX));
         }
 
-        let output = invoke(limits);
+        let (output, srlinux_family_breakdown) = invoke(limits);
         if flag.promotion == PromotionState::Active {
             limitations.push(
                 "declared PromotionState::Active ignored at this stage; output remains shadow-only"
@@ -723,6 +734,7 @@ impl NormalizerRegistry {
         }
         Ok(NormalizerRun {
             output,
+            srlinux_family_breakdown,
             shadow_only: true,
             qualification: match mode {
                 DispatchMode::Qualified => ExecutionQualification::Qualified,

@@ -1171,6 +1171,117 @@ fn validate_vlan_subject_payload_consistency(fact: &TypedFact) -> Result<(), Fac
     Ok(())
 }
 
+/// Cross-check reusable network-instance facts against their semantic
+/// payload. State facts identify the instance itself; attachment facts
+/// identify an exact interface/subinterface occurrence in the configured
+/// plane, with the instance carried in the scoped VRF/context axis.
+fn validate_network_instance_subject_payload_consistency(
+    fact: &TypedFact,
+) -> Result<(), FactError> {
+    use crate::network_instance_facts::{
+        FACT_KIND_NETWORK_INSTANCE_ATTACHMENT, FACT_KIND_NETWORK_INSTANCE_STATE,
+        NetworkInstanceAttachmentPayload, NetworkInstanceStatePayload,
+    };
+
+    if !matches!(
+        fact.fact_kind.as_str(),
+        FACT_KIND_NETWORK_INSTANCE_STATE | FACT_KIND_NETWORK_INSTANCE_ATTACHMENT
+    ) {
+        return Ok(());
+    }
+    let Some(fields) = &fact.payload.fields else {
+        return Ok(());
+    };
+    if fact
+        .subject
+        .network_namespace
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Err(FactError::InvalidField(
+            "network_instance facts require explicit network namespace",
+        ));
+    }
+    match fact.fact_kind.as_str() {
+        FACT_KIND_NETWORK_INSTANCE_STATE => {
+            if fact.subject.namespace != "network_instance" {
+                return Err(FactError::InvalidField(
+                    "network_instance.state subject namespace must be network_instance",
+                ));
+            }
+            if fact.subject.interface_identity.is_some() {
+                return Err(FactError::InvalidField(
+                    "network_instance.state cannot carry interface identity",
+                ));
+            }
+            if fact.subject.vrf.is_some() {
+                return Err(FactError::InvalidField(
+                    "network_instance.state subject must not nest instance context in vrf",
+                ));
+            }
+            let payload: NetworkInstanceStatePayload = serde_json::from_value(fields.clone())
+                .map_err(|_| FactError::InvalidField("payload.fields.network_instance.state"))?;
+            if fact.subject.entity.as_deref() != Some(payload.network_instance_name.as_str()) {
+                return Err(FactError::InvalidField(
+                    "network_instance.state subject entity/name mismatch",
+                ));
+            }
+        }
+        FACT_KIND_NETWORK_INSTANCE_ATTACHMENT => {
+            if fact.subject.namespace != "interface" {
+                return Err(FactError::InvalidField(
+                    "network_instance.attachment subject namespace must be interface",
+                ));
+            }
+            if fact.subject.plane.as_deref() != Some("configured") {
+                return Err(FactError::InvalidField(
+                    "network_instance.attachment subject plane must be configured",
+                ));
+            }
+            let payload: NetworkInstanceAttachmentPayload = serde_json::from_value(fields.clone())
+                .map_err(|_| {
+                    FactError::InvalidField("payload.fields.network_instance.attachment")
+                })?;
+            if fact.subject.vrf.as_deref() != Some(payload.network_instance_name.as_str()) {
+                return Err(FactError::InvalidField(
+                    "network_instance.attachment subject vrf/network-instance mismatch",
+                ));
+            }
+            if fact.subject.entity.as_deref() != Some(payload.interface_name.as_str()) {
+                return Err(FactError::InvalidField(
+                    "network_instance.attachment subject entity/interface mismatch",
+                ));
+            }
+            let identity =
+                fact.subject
+                    .interface_identity
+                    .as_ref()
+                    .ok_or(FactError::InvalidField(
+                        "network_instance.attachment structured identity missing",
+                    ))?;
+            if identity.kind != crate::typed_facts::InterfaceIdentityKind::Subinterface
+                || identity.parent_entity.as_deref() != Some(payload.interface_name.as_str())
+                || identity.subinterface_index != Some(payload.subinterface_index)
+            {
+                return Err(FactError::InvalidField(
+                    "network_instance.attachment structured identity/payload mismatch",
+                ));
+            }
+            if let (Some(identity_name), Some(payload_name)) = (
+                identity.vendor_native_name.as_deref(),
+                payload.vendor_native_name.as_deref(),
+            ) && identity_name != payload_name
+            {
+                return Err(FactError::InvalidField(
+                    "network_instance.attachment native display identity/payload mismatch",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Fact kinds with a registered typed payload validator. Unregistered
 /// kinds still require an object-shaped `fields` payload — the generic
 /// envelope never implies arbitrary JSON is semantically valid.
@@ -1317,6 +1428,7 @@ impl TypedFact {
         validate_lldp_subject_payload_consistency(self)?;
         validate_neighbor_subject_payload_consistency(self)?;
         validate_vlan_subject_payload_consistency(self)?;
+        validate_network_instance_subject_payload_consistency(self)?;
         // A degraded/failed payload can never claim complete coverage.
         if let Some(state) = self.payload.state
             && is_degraded_state(state)
@@ -2767,5 +2879,125 @@ mod tests {
         // grant is issuable — but it binds THIS fact's axes, and any
         // later reuse for another capture breaks binds().
         assert!(AuthorityGrant::for_fact(&res_a, &fact_b).is_none());
+    }
+
+    fn network_instance_state_fact() -> TypedFact {
+        let mut f = sample_fact();
+        f.fact_kind = crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_STATE.into();
+        f.subject.namespace = "network_instance".into();
+        f.subject.network_namespace = Some("default".into());
+        f.subject.entity = Some("default".into());
+        f.subject.vrf = None;
+        f.subject.afi_safi = None;
+        f.subject.plane = Some("operational".into());
+        f.subject.interface_identity = None;
+        f.payload.fields = Some(
+            serde_json::to_value(crate::network_instance_facts::NetworkInstanceStatePayload {
+                network_instance_name: "default".into(),
+                instance_type: crate::interface_facts::ObservedField::known("default".to_string()),
+                administrative_state: crate::interface_facts::ObservedField::known(
+                    "enable".to_string(),
+                ),
+                operational_state: crate::interface_facts::ObservedField::known("up".to_string()),
+            })
+            .unwrap(),
+        );
+        f.seal();
+        f
+    }
+
+    fn network_instance_attachment_fact() -> TypedFact {
+        let mut f = network_instance_state_fact();
+        f.fact_kind = crate::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_ATTACHMENT.into();
+        f.subject.namespace = "interface".into();
+        f.subject.entity = Some("ethernet-1/1".into());
+        f.subject.vrf = Some("default".into());
+        f.subject.plane = Some("configured".into());
+        f.subject.interface_identity = Some(InterfaceSubjectIdentity {
+            kind: InterfaceIdentityKind::Subinterface,
+            parent_entity: Some("ethernet-1/1".into()),
+            subinterface_index: Some(0),
+            vendor_native_name: Some("ethernet-1/1.0".into()),
+        });
+        f.payload.fields = Some(
+            serde_json::to_value(
+                crate::network_instance_facts::NetworkInstanceAttachmentPayload {
+                    network_instance_name: "default".into(),
+                    interface_name: "ethernet-1/1".into(),
+                    subinterface_index: 0,
+                    vendor_native_name: Some("ethernet-1/1.0".into()),
+                    attachment_source: "interface_ref".into(),
+                    membership_authority: "configured".into(),
+                    operational_state: Some(crate::interface_facts::ObservedField::known(
+                        "up".to_string(),
+                    )),
+                },
+            )
+            .unwrap(),
+        );
+        f.seal();
+        f
+    }
+
+    #[test]
+    fn network_instance_subject_payload_consistency_is_enforced() {
+        let state = network_instance_state_fact();
+        state.validate().unwrap();
+
+        for mutate in [
+            (|f: &mut TypedFact| f.subject.entity = Some("blue".into())) as fn(&mut TypedFact),
+            (|f: &mut TypedFact| {
+                f.subject.interface_identity = Some(InterfaceSubjectIdentity {
+                    kind: InterfaceIdentityKind::Logical,
+                    parent_entity: None,
+                    subinterface_index: None,
+                    vendor_native_name: Some("default".into()),
+                })
+            }),
+            (|f: &mut TypedFact| f.subject.network_namespace = None),
+        ] {
+            let mut bad = state.clone();
+            mutate(&mut bad);
+            bad.seal();
+            assert!(bad.validate().is_err());
+        }
+
+        let attachment = network_instance_attachment_fact();
+        attachment.validate().unwrap();
+        for mutate in [
+            (|f: &mut TypedFact| f.subject.vrf = Some("blue".into())) as fn(&mut TypedFact),
+            (|f: &mut TypedFact| f.subject.entity = Some("ethernet-1/2".into())),
+            (|f: &mut TypedFact| f.subject.plane = Some("operational".into())),
+            (|f: &mut TypedFact| {
+                f.subject
+                    .interface_identity
+                    .as_mut()
+                    .unwrap()
+                    .subinterface_index = Some(100)
+            }),
+            (|f: &mut TypedFact| {
+                f.subject
+                    .interface_identity
+                    .as_mut()
+                    .unwrap()
+                    .vendor_native_name = Some("ethernet-1/1.100".into())
+            }),
+        ] {
+            let mut bad = attachment.clone();
+            mutate(&mut bad);
+            bad.seal();
+            assert!(bad.validate().is_err());
+        }
+
+        // Structured index zero is a real occurrence, not absence.
+        assert_eq!(
+            attachment
+                .subject
+                .interface_identity
+                .as_ref()
+                .unwrap()
+                .subinterface_index,
+            Some(0)
+        );
     }
 }
