@@ -1,0 +1,39 @@
+build-lane: waiting for lock on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: lock acquired on /home/arjuna/.cache/bonsai-ci/build-lane
+build-lane: CARGO_TARGET_DIR=/home/arjuna/.cache/bonsai-ci/build-lane lbug=prebuilt bundle=2b38794b29bd cmd: env CARGO_BUILD_JOBS=2 cargo test --profile ci -p bonsai --lib srlinux_interface_acquisition::production_path_tests --offline
+warning: use of deprecated field `proto::gnmi::Path::element`
+   --> src/enrichment/eos_l2.rs:446:9
+    |
+446 |     if !path.element.is_empty() {
+    |         ^^^^^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: function `remove_entity_facts_for_kind` is never used
+    --> src/enrichment/eos_l2.rs:3482:8
+     |
+3482 |     fn remove_entity_facts_for_kind(observation: &mut EosL2Observation, fact_kind: &str) {
+     |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `bonsai` (lib test) generated 2 warnings
+    Finished `ci` profile [optimized] target(s) in 0.40s
+     Running unittests src/lib.rs (/home/arjuna/.cache/bonsai-ci/build-lane/ci/deps/bonsai-07724355d9f0da6c)
+
+running 12 tests
+test srlinux_interface_acquisition::production_path_tests::fixed_manual_snapshot_requires_both_native_family_paths ... ok
+test srlinux_interface_acquisition::production_path_tests::exact_artifact_disabled_and_conflicting_platform_all_reject_before_network ... ok
+test srlinux_interface_acquisition::production_path_tests::cancellation_during_first_family_stops_batch_before_second_family ... ok
+test srlinux_interface_acquisition::production_path_tests::non_admissible_batch_outcome_rejects_newly_usable_family ... ok
+test srlinux_interface_acquisition::production_path_tests::source_time_ahead_of_local_acquisition_clock_remains_structurally_valid ... ok
+test srlinux_interface_acquisition::production_path_tests::missing_required_native_model_fails_closed_before_that_family_subscribes ... ok
+test srlinux_interface_acquisition::production_path_tests::cancellation_after_first_success_during_second_family_blocks_partial_publication ... ok
+test srlinux_interface_acquisition::production_path_tests::malformed_network_instance_family_does_not_poison_valid_interface_family ... ok
+test srlinux_interface_acquisition::production_path_tests::production_once_path_uses_two_exact_native_scopes_and_preserves_independent_facts ... ok
+test srlinux_interface_acquisition::production_path_tests::cancelled_capture_publication_retains_failed_attempt_without_current_evidence ... ok
+test srlinux_interface_acquisition::production_path_tests::durable_independent_family_lifecycle_reopen_replay_and_failed_family_fence ... ok
+test srlinux_interface_acquisition::production_path_tests::durable_positive_empty_family_can_replace_prior_populated_family ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1306 filtered out; finished in 5.09s
+

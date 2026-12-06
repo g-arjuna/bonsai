@@ -1,0 +1,5 @@
+
+Running 1 test using 1 worker
+
+[1/1] eos-l2-controlled.spec.js:13:1 › operator collects and inspects controlled EOS L2 shadow evidence through production API
+  1 passed (3.1s)
