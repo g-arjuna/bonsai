@@ -37,5 +37,14 @@ test('operator collects and inspects controlled XRd shadow evidence through prod
   await expect(panel).toContainText('addressing does not establish VRF attachment');
   await expect(panel).toContainText('shadow only');
   await expect(panel).not.toContainText('authoritative projection active');
+
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toBeVisible({ timeout: 15000 });
+  await expect(assessment).toContainText('complete scoped assessment', { timeout: 15000 });
+  await expect(assessment).toContainText('MgmtEth0/RP0/CPU0/0');
+  await expect(assessment).toContainText('172.100.106.21/24');
+  await expect(assessment).toContainText('Native LLDP evidence is unsupported or not yet acquired');
+  await expect(assessment).toContainText('not a current atomic network snapshot');
+  await expect(assessment).not.toContainText('authoritative projection active');
   await panel.screenshot({ path: path.join(evidenceDir, 'xrd-openconfig-controlled-positive.png') });
 });

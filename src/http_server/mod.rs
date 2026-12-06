@@ -58,6 +58,7 @@ mod igp;
 mod managed_devices;
 mod mcp_routes;
 pub mod ml_jobs;
+mod native_assessment;
 mod native_bgp;
 pub(crate) mod nl_query;
 mod observability;
@@ -1914,6 +1915,10 @@ fn device_routes() -> Router<AppState> {
         .route(
             "/api/devices/{address}/native-interfaces/srlinux-native/collect",
             post(srlinux_interfaces::collect),
+        )
+        .route(
+            "/api/devices/{address}/native-interfaces/assessment",
+            get(native_assessment::assessment),
         )
         .route("/api/devices/{address}/igp-evidence/frr", get(igp::query))
         .route(

@@ -14,13 +14,13 @@ Pinned upstream: `netenglabs/suzieq` `75198b5585ebef91f0659b6b1ec3c964cc2cd1ad` 
 | Functional domain | Upstream capabilities | Ledger-required capabilities | Existing equivalent | Native port implemented | Completed improvement | Planned improvement | Partial | Missing | Unassessed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Neighbor intelligence | 4 | 4 | 0 | 0 | 0 | 0 | 1 | 3 | 0 |
-| Routing | 10 | 12 | 1 | 0 | 0 | 2 | 6 | 5 | 0 |
+| Routing | 10 | 12 | 1 | 0 | 0 | 0 | 6 | 5 | 0 |
 | Assertions | 4 | 5 | 0 | 0 | 0 | 1 | 1 | 3 | 0 |
 | Configuration | 3 | 4 | 0 | 0 | 0 | 0 | 3 | 1 | 0 |
 | Device intelligence | 10 | 10 | 0 | 0 | 0 | 0 | 2 | 8 | 0 |
 | Overlay | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 | 0 |
-| Interface intelligence | 4 | 4 | 0 | 1 | 0 | 0 | 2 | 1 | 0 |
-| Layer 2 | 11 | 11 | 0 | 0 | 0 | 0 | 4 | 7 | 0 |
+| Interface intelligence | 4 | 4 | 0 | 0 | 0 | 0 | 3 | 1 | 0 |
+| Layer 2 | 11 | 11 | 0 | 0 | 0 | 0 | 5 | 6 | 0 |
 | Network reasoning | 4 | 4 | 0 | 0 | 0 | 0 | 2 | 2 | 0 |
 | Path reasoning | 3 | 3 | 0 | 0 | 0 | 0 | 1 | 2 | 0 |
 | Collection assurance | 4 | 4 | 0 | 0 | 0 | 0 | 4 | 0 | 0 |
@@ -33,10 +33,10 @@ Completed-equivalence credit is deliberately narrow: only `EXISTING_EQUIVALENT` 
 | Disposition | Count |
 |---|---:|
 | `EXISTING_EQUIVALENT` | 1 |
-| `EXISTING_PARTIAL` | 26 |
+| `EXISTING_PARTIAL` | 27 |
 | `IMPROVE_UPON_UPSTREAM` | 3 |
 | `NATIVE_PORT_IMPLEMENTED` | 1 |
-| `PORT_REQUIRED` | 37 |
+| `PORT_REQUIRED` | 36 |
 
 ## High-value missing enterprise capabilities
 
@@ -63,7 +63,10 @@ explicit; they are not overall parity percentages:
   acquisition capability because structured subinterfaces, network-instance/VRF
   attachment, broad NOS coverage and live vendor requalification remain missing.
 - Interface assertion requirements: **0 of 1** complete; the corrected offline
-  LAG-consistency slice is partial and not operator-exposed.
+  LAG-consistency slice plus the bounded retained cross-NOS assessment remains
+  partial. The first slice now has typed API/DeviceDrawer exposure, but it is
+  not a complete SuzieQ-style interface assertion matrix or live cross-NOS
+  qualification.
 - Assertion algebra requirements: **0 of 1** completed improvement; the
   deterministic verdict model remains a planned improvement even though typed
   facts now provide stronger completeness inputs.
@@ -76,13 +79,25 @@ explicit; they are not overall parity percentages:
 
 ## Post-ledger implementation movement
 
-`interfaces.assert` moved from `PORT_REQUIRED` to `EXISTING_PARTIAL` in this
-same validated implementation candidate: `src/interface_relationships.rs` implements a narrow
+`interfaces.assert` moved from `PORT_REQUIRED` to `EXISTING_PARTIAL`: `src/interface_relationships.rs` implements a narrow
 offline LAG aggregate/member consistency slice using genuine Cumulus evidence
 plus typed synthetic regressions. The corrective review pass repaired entity
 identity, lifecycle filtering, duplicate accounting, batch-boundary handling
-and unknown-versus-NOT_APPLICABLE semantics. This still does not satisfy the
-broader interface assertion family and has no operator/API exposure yet.
+and unknown-versus-NOT_APPLICABLE semantics.
+
+The 6 December cross-NOS vertical slice adds `src/native_evidence.rs`,
+`src/native_assessment.rs`, `src/http_server/native_assessment.rs` and
+`ui/src/lib/NativeAssessmentPanel.svelte`. It exposes deterministic retained
+interface, configured network-instance attachment and EOS LLDP adjacency
+evidence through one authenticated per-device assessment API and contextual
+DeviceDrawer surface. This is evidence assessment, not a SuzieQ-equivalent
+generic query/filter engine, fleet summary, live qualification, topology
+derivation or authoritative graph projection. Accordingly `lldp.query` is
+conservatively reclassified from `PORT_REQUIRED` to `EXISTING_PARTIAL` because
+scoped per-device adjacency evidence retrieval now exists, while complete typed
+fleet filtering, historical/as-of breadth and denominator-aware summaries
+remain missing. `interfaces.query` and `interfaces.assert` remain partial; no
+completed-equivalence count changes.
 
 ## Interpretation
 

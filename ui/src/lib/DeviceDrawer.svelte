@@ -4,6 +4,7 @@
   import { navigate } from '$lib/router.svelte.js';
   import { selectionKey } from '$lib/pathkey.js';
   import SchemaCollectionWorkspace from './SchemaCollectionWorkspace.svelte';
+  import NativeAssessmentPanel from './NativeAssessmentPanel.svelte';
 
   function displayAddr(a) { return a ? a.replace(/:\d+$/, '') : a; }
 
@@ -74,6 +75,7 @@
   let eosIfaceBusy = $state(false);
   let eosIfaceMessage = $state('');
   let eosIfaceRequestedFor = $state('');
+  let nativeAssessmentRefresh = $state(0);
   // Monotonic fences for asynchronous device/native-evidence requests. They
   // are not rendered state; incrementing one makes every older response stale.
   let deviceGeneration = 0;
@@ -461,6 +463,7 @@
         nativeIfaceRequestedFor = '';
         nativeIfaceBusy = false;
         void loadNativeInterfaces(true);
+        nativeAssessmentRefresh += 1;
       }
     } catch {
       if (generation === nativeIfaceGeneration && requestedAddress === address) {
@@ -681,6 +684,7 @@
       xrdIfaceMessage = outcomeMessage;
       xrdIfaceRequestedFor = '';
       await loadXrdInterfaces(true);
+      nativeAssessmentRefresh += 1;
       if (generation === xrdIfaceCollectGeneration && requestedAddress === address) {
         const refreshError = xrdIfaceEvidenceResponse === null ? xrdIfaceError : '';
         xrdIfaceError = outcomeError || refreshError;
@@ -947,6 +951,7 @@
       }
       srlIfaceRequestedFor = '';
       await loadSrlInterfaces(true);
+      nativeAssessmentRefresh += 1;
       if (generation === srlIfaceCollectGeneration && requestedAddress === address) {
         const refreshError = srlIfaceEvidenceResponse === null ? srlIfaceError : '';
         srlIfaceError = outcomeError || refreshError;
@@ -1204,6 +1209,7 @@
       }
       eosIfaceRequestedFor = '';
       await loadEosInterfaces(true);
+      nativeAssessmentRefresh += 1;
       if (generation === eosIfaceCollectGeneration && requestedAddress === address) {
         const refreshError = eosIfaceEvidenceResponse === null ? eosIfaceError : '';
         eosIfaceError = outcomeError || refreshError;
@@ -1542,6 +1548,8 @@
             </tbody>
           </table>
         {/if}
+
+        <NativeAssessmentPanel {address} refreshToken={nativeAssessmentRefresh} />
 
         {#if isStandaloneFrrDevice()}
           <section class="native-iface-panel" aria-label="Native FRR interface evidence">

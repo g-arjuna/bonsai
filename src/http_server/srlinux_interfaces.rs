@@ -320,7 +320,7 @@ fn decode_item<T: serde::de::DeserializeOwned>(
         .map_err(|_| evidence_integrity_error())
 }
 
-async fn load_evidence(
+pub(super) async fn load_evidence(
     state: &AppState,
     target: &crate::config::TargetConfig,
 ) -> Result<
@@ -558,6 +558,19 @@ pub(super) async fn latest(
         .max()
         .unwrap_or(observation.updated_at_ns);
     let age_seconds = now.saturating_sub(oldest_completed) / 1_000_000_000;
+    let mut evidence_envelopes = Vec::new();
+    for family in [
+        observation.interface_family.as_ref(),
+        observation.network_instance_family.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        evidence_envelopes.push(
+            crate::native_evidence::envelope_from_srlinux_family(family)
+                .map_err(|_| evidence_integrity_error())?,
+        );
+    }
     bounded_json(json!({
         "state": "available",
         "support": support_json(&target),
@@ -565,6 +578,7 @@ pub(super) async fn latest(
         "freshness": if age_seconds > 3600 { "stale" } else { "fresh" },
         "age_seconds": age_seconds,
         "stale_after_seconds": 3600,
+        "evidence_envelopes": evidence_envelopes,
         "retained_evidence": {
             "oldest_family_completed_at_ns": oldest_completed.to_string(),
             "newest_family_completed_at_ns": newest_completed.to_string(),

@@ -22,8 +22,8 @@
   },
   "summary_counts": {
     "by_disposition": {
-      "EXISTING_PARTIAL": 26,
-      "PORT_REQUIRED": 37,
+      "EXISTING_PARTIAL": 27,
+      "PORT_REQUIRED": 36,
       "NATIVE_PORT_IMPLEMENTED": 1,
       "EXISTING_EQUIVALENT": 1,
       "IMPROVE_UPON_UPSTREAM": 3
@@ -6149,7 +6149,10 @@
           "src/srlinux_native_interfaces.rs",
           "src/srlinux_interface_acquisition.rs",
           "src/network_instance_facts.rs",
-          "src/http_server/srlinux_interfaces.rs"
+          "src/http_server/srlinux_interfaces.rs",
+          "src/native_assessment.rs (bounded cross-NOS retained interface assessment composition)",
+          "src/http_server/native_assessment.rs (authenticated read-only per-device assessment API)",
+          "ui/src/lib/NativeAssessmentPanel.svelte (contextual DeviceDrawer evidence rendering)"
         ],
         "actual_qualification_evidence": [
           "tests/fixtures/bn024/interface-cumulus",
@@ -6292,7 +6295,10 @@
           "src/interface_normalizer.rs",
           "src/interface_facts.rs",
           "docs/bn024/interface-relationship-assessment.md",
-          "tests/fixtures/bn024/interface-cumulus"
+          "tests/fixtures/bn024/interface-cumulus",
+          "src/native_assessment.rs (cross-NOS interface relationship and configured network-instance attachment assessment composition)",
+          "src/http_server/native_assessment.rs (typed operator/API exposure of assessment)",
+          "ui/src/lib/NativeAssessmentPanel.svelte (contextual operator rendering)"
         ],
         "actual_qualification_evidence": [
           "genuine offline Cumulus interface fixture: peerlink aggregate/member evidence is assessed only for narrow observed link-state consistency",
@@ -6302,9 +6308,8 @@
         "missing_functionality": [
           "complete interface assertion matrix beyond the initial LAG consistency slice",
           "MTU/speed/address/VLAN/LLDP assertions",
-          "operator/API query exposure",
-          "production acquisition integration",
-          "cross-NOS qualification"
+          "cross-NOS qualification",
+          "complete interface assertion matrix, broad cross-NOS/live qualification and MTU/speed/address/VLAN/LLDP assertions"
         ],
         "beyond_upstream": [
           "typed FieldAvailability",
@@ -6510,7 +6515,8 @@
           "src/lldp_operational.rs (identity-keyed operational projection entries)",
           "src/graph/mod.rs and src/collector/graph.rs (multi-neighbor persistence, withdrawal lifecycle, supersession of legacy collapsed rows)",
           "src/http_server/device.rs (authorized device-detail operational LLDP exposure)",
-          "tests/bn024_lldp_operational.rs (XR-shaped multi-neighbor and withdrawal regressions)"
+          "tests/bn024_lldp_operational.rs (XR-shaped multi-neighbor and withdrawal regressions)",
+          "src/native_assessment.rs (retained LLDP adjacency evidence assessment consumer; not additional acquisition)"
         ],
         "actual_qualification_evidence": [
           "genuine pinned upstream Cumulus Linux 4.3.0 leaf02 net show lldp json slice sha256:2370a6e4119487393fd50976956baf7ef3bbc75636cd275b6e6172103912336b: exactly two neighbor-bearing interfaces normalized with independent expected values",
@@ -6596,15 +6602,20 @@
       "historical_lifecycle_requirements": "as-of/latest/all time semantics without silently mixing snapshots",
       "known_upstream_defaults_and_limitations": "Pinned upstream often selects all-version commands, executes shell/TextFSM fallbacks, drops rows missing ifname or peerHostname, mutates peerIfname during query-time resolution, uses locally assigned numeric values as ifindexes without carrying resolver evidence, strips FQDNs heuristically, can merge CDP and LLDP into one table, and resolves bonds by replacement. Bonsai must not copy those silent defaults: unresolved subtype, resolver miss, protocol mixing, poll gaps and aggregate-versus-member layering must remain explicit.",
       "bonsai": {
-        "disposition": "PORT_REQUIRED",
+        "disposition": "EXISTING_PARTIAL",
         "implementation_source_locations": [
-          "src/http_server/device.rs (bounded existing device-detail exposure of operational LLDP lifecycle rows; not a complete typed fleet filter API)"
+          "src/http_server/device.rs (bounded existing device-detail exposure of operational LLDP lifecycle rows; not a complete typed fleet filter API)",
+          "src/lldp_relationships.rs (deterministic adjacency evidence assessment)",
+          "src/native_assessment.rs (composition into cross-NOS retained assessment)",
+          "src/http_server/native_assessment.rs (authenticated scoped per-device adjacency evidence assessment API)",
+          "ui/src/lib/NativeAssessmentPanel.svelte (operator evidence rendering)"
         ],
         "actual_qualification_evidence": [],
         "missing_functionality": [
           "coverage/error/unknown states",
           "multi-NOS unified behavior",
-          "complete typed fleet filter semantics and denominator-aware summary remain unimplemented; current exposure is per-device detail only"
+          "complete typed fleet filter semantics and denominator-aware summary remain unimplemented; current exposure is per-device detail only",
+          "complete typed fleet filter semantics, historical/as-of query breadth and denominator-aware fleet summary"
         ],
         "beyond_upstream": [],
         "implementation_state": "partially_implemented",

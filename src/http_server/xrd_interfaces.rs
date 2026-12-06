@@ -412,7 +412,7 @@ fn decode_item<T: serde::de::DeserializeOwned>(
         .map_err(|_| evidence_integrity_error())
 }
 
-async fn load_evidence(
+pub(super) async fn load_evidence(
     state: &AppState,
     target: &crate::config::TargetConfig,
 ) -> Result<
@@ -634,6 +634,11 @@ pub(super) async fn latest(
         .as_nanos() as u64;
     let completed = observation.latest_capture.completed_at_ns;
     let age_seconds = now.saturating_sub(completed) / 1_000_000_000;
+    let envelope = crate::native_evidence::envelope_from_xrd_capture(
+        &observation.latest_capture,
+        &observation.network_namespace,
+    )
+    .map_err(|_| evidence_integrity_error())?;
     bounded_json(json!({
         "state": "available",
         "support": support_json(&target),
@@ -642,6 +647,7 @@ pub(super) async fn latest(
         "age_seconds": age_seconds,
         "stale_after_seconds": 3600,
         "evidence": observation,
+        "evidence_envelopes": [envelope],
         "latest_attempt": attempt,
         "promotion": "shadow_only",
         "authoritative_projection": "none"

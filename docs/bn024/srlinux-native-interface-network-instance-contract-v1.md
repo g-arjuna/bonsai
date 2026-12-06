@@ -128,15 +128,19 @@ evidence. Mixed-generation family evidence is not combined into a claimed
 current relationship snapshot; top-level revision/ingestion metadata is derived
 from retained per-family provenance rather than implying one common batch.
 
-Cancellation is a batch admission boundary. Cancellation during either family,
-or after acquisition but before durable publication is dispatched, prevents
-newly acquired facts from becoming current evidence; a bounded failed/cancelled
-attempt remains retrievable and previously retained usable evidence is intact.
-Once the atomic compare/write durable publication has been dispatched, that
-transaction remains admission-accounted and is allowed to finish rather than
-being corrupted halfway. Exact replay is a durable no-op except for bounded
-latest-attempt replay metadata; contradictory replay and malformed historical
-evidence fail closed.
+Cancellation is a batch admission boundary with an explicit publication state
+machine. Cancellation during either family, or after acquisition but before
+durable publication is dispatched, prevents newly acquired facts from becoming
+current evidence; a bounded failed/cancelled attempt remains retrievable and
+previously retained usable evidence is intact. Once the atomic compare/write
+durable publication has been dispatched, that transaction remains
+admission-accounted and is allowed to finish rather than being corrupted
+halfway. A client whose request future has been dropped is therefore merely no
+longer awaiting the result; it is not proof that the already-dispatched write
+did not complete. Exact replay is observation-preserving replay: original
+observation time, source identity, fact population and qualification are
+preserved, while bounded latest-attempt replay metadata may be updated.
+Contradictory replay and malformed historical evidence fail closed.
 
 ## API/UI and qualification boundary
 

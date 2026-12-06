@@ -2010,6 +2010,82 @@ fn xrd_normalization() -> bonsai::xrd_interface_acquisition::XrdNormalizationSum
     }
 }
 
+fn xrd_valid_fact(capture_id: &str, capture_sha256: &str, device_id: &str) -> serde_json::Value {
+    use bonsai::typed_facts::{
+        Completeness, EvidenceRef, FactPayload, FactSource, FactSubject, Lifecycle, Quality,
+        TrustClass, TypedFact,
+    };
+    let fields = serde_json::json!({
+        "interface_name": "MgmtEth0/RP0/CPU0/0",
+        "administrative_state": {"state":"known","value":"up"},
+        "operational_state": {"state":"known","value":"up"},
+        "ifindex": {"state":"known","value":1},
+        "interface_type": {"state":"known","value":"physical"},
+        "mtu": {"state":"known","value":1514},
+        "speed": {"state":"unknown"},
+        "mac_address": {"state":"unknown"},
+        "ip_addresses": {"state":"known","value":[]},
+        "ipv6_addresses": {"state":"known","value":[]}
+    });
+    let mut fact = TypedFact {
+        schema_version: bonsai::typed_facts::SCHEMA_VERSION,
+        fact_id: String::new(),
+        fact_kind: bonsai::interface_facts::FACT_KIND_INTERFACE_STATE.into(),
+        subject: FactSubject {
+            device_id: device_id.into(),
+            scope: None,
+            namespace: "interface".into(),
+            network_namespace: Some("default".into()),
+            entity: Some("MgmtEth0/RP0/CPU0/0".into()),
+            vrf: None,
+            afi_safi: None,
+            plane: Some("operational".into()),
+            interface_identity: None,
+        },
+        source: FactSource {
+            collector_id: "bonsai-local".into(),
+            source_kind: "gnmi_openconfig".into(),
+            capture_id: capture_id.into(),
+            session_epoch: 1,
+            sequence: 0,
+            exporter_id: None,
+        },
+        observed_at: "2026-01-01T00:00:00.000000001Z".into(),
+        ingested_at: None,
+        valid_from: None,
+        valid_until: None,
+        payload: FactPayload {
+            produced_by: "native_xrd_openconfig".into(),
+            parser_revision: bonsai::xrd_openconfig_interfaces::XRD_OC_PARSER_REVISION.into(),
+            mapping_revision: Some(
+                bonsai::xrd_openconfig_interfaces::XRD_OC_MAPPING_REVISION.into(),
+            ),
+            fields: Some(fields),
+            state: None,
+        },
+        payload_sha256: String::new(),
+        evidence_sha256: String::new(),
+        quality: Quality {
+            completeness: Completeness::Complete,
+            missing_fields: vec![],
+            notes: vec![],
+        },
+        trust: TrustClass::DeviceAsserted,
+        authority: None,
+        lifecycle: Lifecycle::Active,
+        withdrawn_reason: None,
+        superseded_by: None,
+        lifecycle_changed_at: None,
+        evidence: vec![EvidenceRef {
+            kind: "raw_gnmi_subscribe_once".into(),
+            sha256: capture_sha256.into(),
+            locator: None,
+        }],
+    };
+    fact.seal();
+    serde_json::to_value(fact).expect("valid XRd fixture fact")
+}
+
 fn xrd_capture(
     capture_id: &str,
     outcome: &str,
@@ -2064,12 +2140,11 @@ fn xrd_capture(
             durable_publication: "not_attempted".into(),
             latest_usable_evidence: "usable_within_shadow_scope".into(),
         },
-        typed_facts: vec![serde_json::json!({
-            "fact_id": "xrd-test-fact",
-            "subject": {"entity": "MgmtEth0/RP0/CPU0/0", "network_namespace": "default"},
-            "payload": {"mtu": {"state": "known", "value": 1514}},
-            "quality": {"completeness": "partial"}
-        })],
+        typed_facts: vec![xrd_valid_fact(
+            capture_id,
+            &sha256_text(capture_id),
+            device_id,
+        )],
         shadow_only: true,
     }
 }
@@ -2118,6 +2193,37 @@ async fn xrd_openconfig_api_authorization_scope_and_shadow_retrieval_are_enforce
         "xrd-api-cap"
     );
     assert_eq!(body["support"]["exact_inventory_artifact"], true);
+
+    let assessment_uri = format!("/api/devices/{address}/native-interfaces/assessment");
+    let (status, assessment) =
+        request(&h.router, "GET", &assessment_uri, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{assessment}");
+    assert_eq!(assessment["vendor"], "cisco.xrd");
+    assert_eq!(assessment["feature_states"]["interface_state"], "available");
+    assert_eq!(
+        assessment["feature_states"]["lldp_adjacency"],
+        "unsupported_no_native_lldp_population"
+    );
+    assert!(
+        assessment["envelopes"]
+            .as_array()
+            .expect("envelopes")
+            .iter()
+            .any(|envelope| {
+                envelope["evidence_family"] == "interfaces"
+                    && envelope["clock_qualification"]["alignment"] == "unknown_offset"
+            }),
+        "XRd interface evidence must use the shared clock-qualified envelope: {assessment}"
+    );
+    assert!(
+        assessment["assessment"]["interfaces"]
+            .as_array()
+            .expect("interfaces")
+            .iter()
+            .any(|row| row["canonical_interface"] == "MgmtEth0/RP0/CPU0/0"),
+        "validated XRd interface fact must be summarized: {assessment}"
+    );
+    assert_eq!(assessment["authoritative_projection"], "none");
 
     let (_, wrong_read_key) = h
         .store
@@ -2845,6 +2951,70 @@ async fn xrd_openconfig_collect_follows_inventory_acquisition_authority() {
 }
 
 #[tokio::test]
+async fn native_assessment_api_input_budget_is_total_and_explicitly_incomplete() {
+    let h = harness().await;
+    let address = "198.51.100.29";
+    let device = xrd_target(
+        &format!("{address}:57400"),
+        Some(bonsai::xrd_interface_acquisition::XRD_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register xrd budget target");
+    let canonical = bonsai::xrd_interface_acquisition::canonical_device_id(&device);
+    let mut capture = xrd_capture("xrd-budget-cap", "completed_within_scope", &canonical);
+    let base_fact: bonsai::typed_facts::TypedFact = serde_json::from_value(xrd_valid_fact(
+        "xrd-budget-cap",
+        &sha256_text("xrd-budget-cap"),
+        &canonical,
+    ))
+    .expect("decode budget fixture fact");
+    capture.typed_facts = (0..2_050usize)
+        .map(|index| {
+            let mut fact = base_fact.clone();
+            let name = format!("GigabitEthernet0/0/0/{index}");
+            fact.subject.entity = Some(name.clone());
+            fact.payload
+                .fields
+                .as_mut()
+                .expect("interface payload fields")["interface_name"] =
+                serde_json::Value::String(name);
+            fact.seal();
+            serde_json::to_value(fact).expect("serialize budget fact")
+        })
+        .collect();
+    capture.response_count = capture.typed_facts.len();
+    capture.update_count = capture.typed_facts.len();
+    bonsai::xrd_interface_acquisition::persist_capture_evidence(&h.store, &capture)
+        .await
+        .expect("persist oversized xrd evidence");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let (status, body) = request(
+        &h.router,
+        "GET",
+        &format!("/api/devices/{address}/native-interfaces/assessment"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "incomplete_bounded_scan", "{body}");
+    assert_eq!(body["output_truncated"], true, "{body}");
+    assert_eq!(body["resource_bounds"]["max_input_facts"], 2048, "{body}");
+    assert_eq!(body["resource_bounds"]["input_facts_omitted"], 2, "{body}");
+    assert!(
+        body["assessment"]["limitations"]
+            .as_array()
+            .expect("limitations")
+            .iter()
+            .any(|v| v
+                .as_str()
+                .is_some_and(|s| s.contains("bounded API input omitted 2 retained facts"))),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn xrd_openconfig_legitimate_failed_attempts_remain_retrievable() {
     let scenarios = [
         ("disabled", "authorization_denied"),
@@ -3434,6 +3604,33 @@ async fn eos_l2_authenticated_api_collects_exact_fixed_gnmi_cli_contract_and_ret
             .all(|family| family.get("raw_output").is_none()),
         "latest attempt must not expose raw command payloads: {body}"
     );
+
+    let assessment_uri = format!("/api/devices/{host}/native-interfaces/assessment");
+    let (status, assessment) =
+        request(&h.router, "GET", &assessment_uri, Some(&read_key), None).await;
+    assert_eq!(status, StatusCode::OK, "{assessment}");
+    assert_eq!(assessment["vendor"], "arista.eos");
+    assert_eq!(assessment["feature_states"]["lldp_adjacency"], "available");
+    assert!(
+        assessment["envelopes"]
+            .as_array()
+            .expect("envelopes")
+            .iter()
+            .any(|envelope| {
+                envelope["fact_kind"] == "lldp.neighbor"
+                    && envelope["clock_qualification"]["alignment"] == "local_acquisition_only"
+            }),
+        "EOS LLDP evidence must use the shared local-acquisition clock envelope: {assessment}"
+    );
+    assert!(
+        assessment["assessment"]["lldp_adjacency"]["assessments"]
+            .as_array()
+            .expect("LLDP assessments")
+            .len()
+            > 0,
+        "retained EOS LLDP facts must produce bounded adjacency assessments: {assessment}"
+    );
+    assert_eq!(assessment["authoritative_projection"], "none");
 }
 
 #[tokio::test]
@@ -4145,6 +4342,16 @@ fn srl_family(
         last_response_received_at_ns: usable.then_some(1),
         sync_at_ns: usable.then_some(2),
         transport_completed_at_ns: usable.then_some(2),
+        // Synthetic usable families contain one source-timestamped fact at
+        // 1970-01-01T00:00:00.000000001Z. Its clock domain is deliberately
+        // not compared with local acquisition completion.
+        source_event_min_ns: usable.then_some(1),
+        source_event_max_ns: usable.then_some(1),
+        clock_qualification: if usable {
+            bonsai::native_evidence::EvidenceClockQualification::unknown_device_offset()
+        } else {
+            bonsai::native_evidence::EvidenceClockQualification::local_acquisition_only()
+        },
         response_count: if usable { 2 } else { 0 },
         update_count: if usable { 1 } else { 0 },
         capture_bytes: 128,
@@ -4416,6 +4623,10 @@ async fn srlinux_api_authorization_scope_and_independent_shadow_retrieval_are_en
     ] {
         family.completed_at_ns = 3;
         family.typed_facts.clear();
+        family.source_event_min_ns = None;
+        family.source_event_max_ns = None;
+        family.clock_qualification =
+            bonsai::native_evidence::EvidenceClockQualification::no_source_events();
         if let Some(report) = family
             .normalization
             .as_mut()
@@ -5030,4 +5241,218 @@ async fn srlinux_missing_remote_and_malformed_retained_evidence_fail_closed() {
     let (status, body) = request(&h.router, "GET", &base, Some(&viewer), None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body["reason_code"], "stored_srlinux_evidence_invalid");
+}
+
+#[tokio::test]
+async fn native_assessment_api_enforces_authorization_and_assesses_frr_retained_evidence() {
+    let h = harness().await;
+    let observation = fresh_evidence();
+    let address = observation.device_address.clone();
+    let device = target(&address, None, None);
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register target");
+    persist_observation(&h.store, &observation)
+        .await
+        .expect("persist retained FRR evidence");
+    let canonical = canonical_device_id(&device);
+    let uri = format!("/api/devices/{address}/native-interfaces/assessment");
+
+    let (status, _) = request(&h.router, "GET", &uri, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let (status, body) = request(&h.router, "GET", &uri, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["schema"], "bonsai-native-interface-assessment-v1");
+    assert_eq!(body["canonical_device"], canonical);
+    assert_eq!(body["vendor"], "frr");
+    assert_eq!(body["promotion"], "shadow_only");
+    assert_eq!(body["authoritative_projection"], "none");
+    assert_eq!(body["evidence_available"], true);
+    assert!(
+        body["envelopes"]
+            .as_array()
+            .expect("envelopes")
+            .iter()
+            .any(|envelope| {
+                envelope["schema"] == "bonsai-native-evidence-envelope-v1"
+                    && envelope["fact_kind"] == "interface.state"
+                    && envelope["evidence_family"] == "interfaces.frr_json"
+                    && envelope["usable"] == true
+                    && envelope["shadow_only"] == true
+            }),
+        "FRR interface family must be exposed through the shared validated envelope: {body}"
+    );
+    assert!(
+        body["assessment"]["interfaces"]
+            .as_array()
+            .expect("interface rows")
+            .len()
+            >= 2,
+        "validated FRR interface facts must be summarized without acquisition: {body}"
+    );
+    assert_eq!(
+        body["assessment"]["assessment_disposition"],
+        "complete_scoped_assessment"
+    );
+    assert!(
+        body["assessment"]["limitations"]
+            .as_array()
+            .expect("limitations")
+            .iter()
+            .any(|v| {
+                v.as_str()
+                    .is_some_and(|s| s.contains("not a current atomic network snapshot"))
+            }),
+        "mixed-generation qualification must remain visible: {body}"
+    );
+
+    let (_, wrong_key) = h
+        .store
+        .auth_store
+        .create_api_key(
+            "assessment-wrong-reader",
+            "routing:read:speaker=netbox:device:other",
+            0,
+        )
+        .expect("wrong scoped reader");
+    let (status, _) = request(&h.router, "GET", &uri, Some(&wrong_key), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (_, exact_key) = h
+        .store
+        .auth_store
+        .create_api_key(
+            "assessment-exact-reader",
+            &format!("routing:read:speaker={canonical}"),
+            0,
+        )
+        .expect("exact scoped reader");
+    let (status, scoped) = request(&h.router, "GET", &uri, Some(&exact_key), None).await;
+    assert_eq!(status, StatusCode::OK, "{scoped}");
+    assert_eq!(scoped["authorization_scope"]["restricted_key"], true);
+}
+
+#[tokio::test]
+async fn native_assessment_api_preserves_srlinux_subinterface_zero_and_attachment_qualification() {
+    let h = harness().await;
+    let address = "198.51.100.44";
+    let device = srl_target(
+        &format!("{address}:57400"),
+        Some(bonsai::srlinux_interface_acquisition::SRLINUX_EXACT_ARTIFACT),
+    );
+    h.registry
+        .add_device_with_audit(device.clone(), "bn02404-test", "test_add")
+        .expect("register srlinux target");
+    let canonical = bonsai::srlinux_interface_acquisition::canonical_device_id(&device);
+    let mut capture = srl_capture("srl-assessment-cap", "completed_within_scope", &canonical);
+
+    // Make the otherwise minimal fixture an exact structured subinterface-zero
+    // occurrence. The canonical entity remains the base interface; index zero
+    // is a distinct structured refinement, not a dotted-name inference.
+    srl_mutate_first_fact(&mut capture.interface_family, |fact| {
+        fact.subject.interface_identity = Some(bonsai::typed_facts::InterfaceSubjectIdentity {
+            kind: bonsai::typed_facts::InterfaceIdentityKind::Subinterface,
+            parent_entity: Some("ethernet-1/1".into()),
+            subinterface_index: Some(0),
+            vendor_native_name: Some("ethernet-1/1.0".into()),
+        });
+        let mut fields = fact.payload.fields.take().expect("fields");
+        fields["interface_name"] = serde_json::json!("ethernet-1/1.0");
+        fields["parent_interface"] = serde_json::json!("ethernet-1/1");
+        fields["ip_addresses"] = serde_json::json!({"state":"known","value":["192.0.2.1/31"]});
+        fact.payload.fields = Some(fields);
+    });
+
+    let attachment_template = capture.network_instance_family.typed_facts[0].clone();
+    let attachment = srl_mutate_fact_json(&attachment_template, |fact| {
+        fact.fact_kind =
+            bonsai::network_instance_facts::FACT_KIND_NETWORK_INSTANCE_ATTACHMENT.into();
+        fact.subject.namespace = "interface".into();
+        fact.subject.entity = Some("ethernet-1/1".into());
+        fact.subject.vrf = Some("default".into());
+        fact.subject.plane = Some("configured".into());
+        fact.subject.interface_identity = Some(bonsai::typed_facts::InterfaceSubjectIdentity {
+            kind: bonsai::typed_facts::InterfaceIdentityKind::Subinterface,
+            parent_entity: Some("ethernet-1/1".into()),
+            subinterface_index: Some(0),
+            vendor_native_name: Some("ethernet-1/1.0".into()),
+        });
+        fact.payload.fields = Some(serde_json::json!({
+            "network_instance_name": "default",
+            "interface_name": "ethernet-1/1",
+            "subinterface_index": 0,
+            "vendor_native_name": "ethernet-1/1.0",
+            "attachment_source": "interface_ref",
+            "membership_authority": "configured",
+            "operational_state": {"state":"known","value":"up"}
+        }));
+    });
+    capture.network_instance_family.typed_facts.push(attachment);
+    capture.network_instance_family.update_count = 2;
+    if let Some(report) = capture
+        .network_instance_family
+        .normalization
+        .as_mut()
+        .and_then(|v| v.as_object_mut())
+    {
+        report.insert("facts_emitted".into(), serde_json::json!(2));
+        report.insert("family_records_decoded".into(), serde_json::json!(2));
+        report.insert("family_facts_emitted".into(), serde_json::json!(2));
+    }
+
+    bonsai::srlinux_interface_acquisition::persist_capture_evidence(&h.store, &capture)
+        .await
+        .expect("persist structured SR Linux evidence");
+    let viewer = token(&h.store, "bn024-viewer", "viewer").await;
+    let uri = format!("/api/devices/{address}/native-interfaces/assessment");
+    let (status, text) = request_text(&h.router, "GET", &uri, Some(&viewer)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let body: Value = serde_json::from_str(&text).expect("assessment json");
+    assert_eq!(body["vendor"], "nokia.srlinux");
+    assert_eq!(
+        body["feature_states"]["network_instance_attachment"],
+        "available"
+    );
+    assert!(
+        body["envelopes"]
+            .as_array()
+            .expect("envelopes")
+            .iter()
+            .any(|envelope| {
+                envelope["evidence_family"] == "network-instances"
+                    && envelope["clock_qualification"]["alignment"] == "unknown_offset"
+                    && envelope["source_event_min_ns"] == "1"
+            }),
+        "SR Linux network-instance family must expose source-time and clock qualification losslessly: {body}"
+    );
+    let interfaces = body["assessment"]["interfaces"]
+        .as_array()
+        .expect("interfaces");
+    let zero = interfaces
+        .iter()
+        .find(|row| row["subinterface_index"] == 0)
+        .expect("subinterface zero row");
+    assert_eq!(zero["canonical_interface"], "ethernet-1/1");
+    assert_eq!(zero["native_name"], "ethernet-1/1.0");
+    assert_eq!(zero["ipv4_addresses"][0], "192.0.2.1/31");
+    let attachments = body["assessment"]["network_instance_attachments"]
+        .as_array()
+        .expect("attachments");
+    assert_eq!(attachments.len(), 1, "{body}");
+    assert_eq!(attachments[0]["subinterface_index"], 0);
+    assert_eq!(attachments[0]["network_instance"], "default");
+    assert_eq!(
+        attachments[0]["disposition"],
+        "configured_attachment_observed_unknown_temporal_compatibility"
+    );
+    assert!(
+        attachments[0]["detail"]
+            .as_str()
+            .expect("detail")
+            .contains("not operational membership"),
+        "configured attachment must not become operational membership: {body}"
+    );
+    assert_eq!(body["authoritative_projection"], "none");
 }

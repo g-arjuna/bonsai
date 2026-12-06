@@ -85,6 +85,57 @@ function body(state = {}) {
   };
 }
 
+function assessmentBody(state = {}, externalId = 'netbox:device:xrd1', address = DEVICE_ADDR) {
+  const interfaceName = 'MgmtEth0/RP0/CPU0/0';
+  const interfaces = state.noEvidence ? [] : [{
+    interface: interfaceName,
+    canonical_interface: interfaceName,
+    network_namespace: 'default',
+    identity_kind: 'physical',
+    native_name: interfaceName,
+    administrative_state: 'up',
+    operational_state: 'up',
+    interface_type: 'physical',
+    ipv4_addresses: ['172.100.106.21/24'],
+    ipv6_addresses: [],
+    fact_id: 'xrd-assessment-browser-fact',
+    capture_id: 'xrd-assessment-browser-cap',
+    collector_id: 'bonsai-local',
+    observed_at: '2026-01-01T00:00:00Z',
+    lifecycle: 'active',
+    evidence_disposition: 'validated_retained_shadow_fact_mixed_generation_possible',
+  }];
+  return {
+    schema: 'bonsai-native-interface-assessment-v1',
+    state: 'complete_scoped_assessment',
+    canonical_device: externalId,
+    device_address: address,
+    vendor: 'cisco.xrd',
+    profile: 'xrd-openconfig-interfaces-subscribe-once',
+    namespace: 'default',
+    evidence_available: !state.noEvidence,
+    authorization_scope: { restricted_key: false, candidate_inventory_enrichment_scope: 'authorized_inventory' },
+    feature_states: {
+      interface_state: state.noEvidence ? 'not_acquired' : 'available',
+      network_instance_attachment: 'unsupported_no_structured_network_instance_population',
+      lldp_adjacency: 'unsupported_no_native_lldp_population',
+    },
+    envelopes: [],
+    assessment: {
+      interfaces,
+      interface_relationships: { scopes: [] },
+      network_instance_attachments: [],
+      lldp_adjacency: null,
+      assessment_disposition: 'complete_scoped_assessment',
+      limitations: ['retained shadow evidence assessment only; not a current atomic network snapshot'],
+      truncated: false,
+    },
+    output_truncated: false,
+    authoritative_projection: 'none',
+    promotion: 'shadow_only',
+  };
+}
+
 function device(artifact = ARTIFACT, address = DEVICE_ADDR, hostname = 'xrd1', externalId = 'netbox:device:xrd1') {
   return {
     address, hostname, vendor: 'xrd', role: 'router', site: 'lab', enabled: true,
@@ -127,6 +178,10 @@ async function install(page, state = {}) {
     }
     return route.fulfill({ json: payload });
   });
+  await page.route(`**/api/devices/${ENC_ADDR}/native-interfaces/assessment`, (route) => {
+    if (state.denied) return route.fulfill({ status: 403, json: { error: 'routing_scope_violation' } });
+    return route.fulfill({ json: assessmentBody(state) });
+  });
 }
 
 async function openPanel(page) {
@@ -164,6 +219,10 @@ test('viewer can inspect but cannot collect', async ({ page }) => {
   await expect(panel).toContainText('operator role required');
   await expect(panel.getByRole('button', { name: 'Collect XRd snapshot' })).toHaveCount(0);
   await expect(panel).toContainText('MgmtEth0/RP0/CPU0/0');
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('complete scoped assessment');
+  await expect(assessment).toContainText('MgmtEth0/RP0/CPU0/0');
+  await expect(assessment).toContainText('Native LLDP evidence is unsupported or not yet acquired');
 });
 
 test('unsupported artifact is explicit and collection action is withheld', async ({ page }) => {
@@ -212,6 +271,8 @@ test('denied XRd evidence access remains explicit rather than empty or healthy',
   await expect(panel).toContainText('denied for this scope or role');
   await expect(panel).toContainText('operator role required');
   await expect(panel).not.toContainText('positively established an empty interface population');
+  await expect(page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' }))
+    .toContainText('Native assessment evidence is denied for this scope or role');
 });
 
 test('switching devices fences stale XRd facts out of the next device view', async ({ page }) => {
@@ -225,8 +286,13 @@ test('switching devices fences stale XRd facts out of the next device view', asy
   await page.route(`**/api/devices/${encOther}/native-interfaces/xrd-openconfig`, (route) => route.fulfill({
     json: body({ noEvidence: true }),
   }));
+  await page.route(`**/api/devices/${encOther}/native-interfaces/assessment`, (route) => route.fulfill({
+    json: assessmentBody({ noEvidence: true }, 'netbox:device:xrd2', other),
+  }));
   const firstPanel = await openPanel(page);
   await expect(firstPanel).toContainText('MgmtEth0/RP0/CPU0/0');
+  const firstAssessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(firstAssessment).toContainText('MgmtEth0/RP0/CPU0/0');
 
   await page.goto(`/#/devices/${encOther}`);
   const panel = page.getByRole('region', { name: 'XRd OpenConfig interface evidence' });
@@ -234,6 +300,10 @@ test('switching devices fences stale XRd facts out of the next device view', asy
   await expect(panel).toContainText('No retained XRd interface evidence yet');
   await expect(panel).not.toContainText('MgmtEth0/RP0/CPU0/0');
   await expect(panel).not.toContainText('172.100.106.21/24');
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toContainText('No usable retained native evidence is available for assessment');
+  await expect(assessment).not.toContainText('MgmtEth0/RP0/CPU0/0');
+  await expect(assessment).not.toContainText('172.100.106.21/24');
 });
 
 

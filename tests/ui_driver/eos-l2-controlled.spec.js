@@ -35,5 +35,17 @@ test('operator collects and inspects controlled EOS L2 shadow evidence through p
   await expect(panel).toContainText('not verified physical topology, measured reachability or independent installed forwarding proof');
   await expect(panel).toContainText('not atomic across the device');
   await expect(panel).not.toContainText('authoritative projection active');
+
+  const assessment = page.getByRole('region', { name: 'Cross-NOS retained evidence assessment' });
+  await expect(assessment).toBeVisible({ timeout: 15000 });
+  await expect(assessment).toContainText('complete scoped assessment', { timeout: 15000 });
+  await expect(assessment).toContainText('spine01');
+  await expect(assessment).toContainText('mac_address:44:38:39:ba:d2:34');
+  await expect(assessment).toContainText('interface_name');
+  await expect(assessment).toContainText('unresolved');
+  await expect(assessment).toContainText('stale');
+  await expect(assessment).toContainText('not a current atomic network snapshot');
+  await expect(assessment).not.toContainText('authoritative projection active');
+  await assessment.screenshot({ path: path.join(evidenceDir, 'eos-cross-nos-assessment-positive.png') });
   await panel.screenshot({ path: path.join(evidenceDir, 'eos-l2-controlled-positive.png') });
 });
