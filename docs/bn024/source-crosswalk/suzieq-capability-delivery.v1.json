@@ -1,6 +1,6 @@
 {
   "ledger_version": "suzieq-capability-delivery.v1",
-  "generated_at": "2026-12-05T00:00:00Z",
+  "generated_at": "2026-12-06T00:00:00Z",
   "upstream": {
     "repository": "https://github.com/netenglabs/suzieq",
     "revision": "75198b5585ebef91f0659b6b1ec3c964cc2cd1ad",
@@ -6069,7 +6069,7 @@
           "tests/fixtures/bn024/interface-frr-json",
           "tests/fixtures/bn025/xrd-openconfig-interfaces",
           "controlled XRd 24.4.2 production-path acquisition regression: typed protobuf ONCE replay through recording gNMI server",
-          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; synthetic model-contract payloads, not live vendor capture"
+          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; canonical L0-L3 PASS on frozen implementation 411257a67225e983b51bf522f2c74755163be735; synthetic model-contract payloads, not live vendor capture"
         ],
         "missing_functionality": [
           "broad NOS coverage",
@@ -6155,7 +6155,7 @@
           "tests/fixtures/bn024/interface-cumulus",
           "tests/fixtures/bn024/interface-frr-json",
           "tests/fixtures/bn025/xrd-openconfig-interfaces",
-          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; synthetic model-contract payloads, not live vendor capture"
+          "controlled SR Linux 26.3.1 virtual-artifact production-path acquisition regression: two independent typed-protobuf ONCE families through recording gNMI server; canonical L0-L3 PASS on frozen implementation 411257a67225e983b51bf522f2c74755163be735; synthetic model-contract payloads, not live vendor capture"
         ],
         "missing_functionality": [
           "broad NOS coverage",

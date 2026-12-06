@@ -1,6 +1,6 @@
 # BN-024 SR Linux consolidated correction evidence
 
-Status: PRE_CANONICAL_FOCUSED_PASS. This directory preserves the focused correction evidence for PR #114 before the frozen canonical L0–L3 run. Canonical evidence and final SHAs are appended after gate execution; do not treat pre-canonical status as merge readiness.
+Status: **CANONICAL_L0_L3_PASS / MERGE_READY evidence**. This directory preserves the focused correction evidence and the canonical trusted-local L0–L3 evidence for PR #114. Merge remains subject to explicit owner authorization; L4/live vendor qualification is not established.
 
 ## Focused validation executed on the consolidated correction working tree
 
@@ -32,4 +32,6 @@ Failed attempts are retained as evidence and are not counted as passes:
 
 ## Canonical status
 
-Canonical L0–L3: NOT_EXECUTED at this pre-gate checkpoint. L4/live vendor qualification: NOT_EXECUTED / NOT_ESTABLISHED. The controlled result does not establish physical Nokia hardware support, complete native SR Linux support, operational network-instance membership, forwarding, reachability or authoritative topology.
+Canonical L0–L3: **PASS** on frozen implementation `411257a67225e983b51bf522f2c74755163be735` with integration base `abb13e22b26a184c8a8efdcc51fb955240c9243a`. The trusted-local run completed in 3,255 s with exit 0 and printed `ALL REQUESTED GATES PASSED`. Aggregate canonical accounting is 69 Rust target-execution result lines totaling 2,200 passed / 0 failed / 18 ignored, plus Python suites totaling 381 passed / 28 skipped / 1 deselected. Required target results include complete `bn02404_native_interface_api` 43 passed / 0 failed / 1 explicitly ignored live-FRR control and `bn024_xrd_openconfig_browser` 1/1. The canonical summary, raw log, timing, pre/postflight state and resource samples are in `canonical-411257a-2026-12-06/`; the canonical summary is `canonical-411257a-2026-12-06/canonical-summary.md`.
+
+L4/live vendor qualification: NOT_EXECUTED / NOT_ESTABLISHED. The controlled result does not establish physical Nokia hardware support, complete native SR Linux support, operational network-instance membership, forwarding, reachability or authoritative topology.

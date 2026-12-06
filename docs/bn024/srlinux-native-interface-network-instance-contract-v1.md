@@ -171,7 +171,8 @@ retained, so full historical raw replay is explicitly unsupported.
 Current qualification ceiling:
 
 - controlled production-path wiring: PASS (typed-protobuf controlled server through production acquisition and authenticated API);
-- shadow persistence/API/UI exposure: focused validation PASS;
+- shadow persistence/API/UI exposure: focused and canonical validation PASS;
+- canonical L0-L3 for frozen implementation `411257a67225e983b51bf522f2c74755163be735`: PASS in 3,255 s with exit 0; evidence `docs/bn024/evidence/2026-12-06-srlinux-consolidated-correction/canonical-411257a-2026-12-06/`;
 - genuine live interface/network-instance payload validation: NOT_EXECUTED;
-- authoritative projection: NOT_PROMOTED;
-- canonical L0-L3 for this increment: NOT_EXECUTED pending independent review.
+- L4/live vendor qualification: NOT_EXECUTED / NOT_ESTABLISHED;
+- authoritative projection: NOT_PROMOTED.
